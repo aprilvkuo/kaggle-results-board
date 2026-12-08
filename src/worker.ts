@@ -8,7 +8,12 @@ import {
   type CommandExecFn
 } from './probe'
 import { buildStatusBarSummary, clampInteger } from './scoring'
-import type { KaggleBoardSnapshot, PluginSettings, StatusBarMode } from './types'
+import type {
+  DefaultAccountScope,
+  KaggleBoardSnapshot,
+  PluginSettings,
+  StatusBarMode
+} from './types'
 
 export const PANEL_ID = 'board'
 export const STATUS_BAR_ITEM_ID = 'summary'
@@ -25,7 +30,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   refreshIntervalSec: 300,
   sshTimeoutSec: 12,
   statusBarMode: 'summary',
-  dbUsername: ''
+  dbUsername: '',
+  defaultAccountScope: 'primary',
+  defaultAccount: ''
 }
 
 export interface WorkerDeps {
@@ -41,6 +48,11 @@ function parseStatusBarMode(raw: unknown): StatusBarMode {
   return DEFAULT_SETTINGS.statusBarMode
 }
 
+function parseDefaultAccountScope(raw: unknown): DefaultAccountScope {
+  if (raw === 'primary' || raw === 'non-test' || raw === 'all') return raw
+  return DEFAULT_SETTINGS.defaultAccountScope
+}
+
 function sanitizeUrl(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback
   const trimmed = raw.trim()
@@ -50,25 +62,46 @@ function sanitizeUrl(raw: unknown, fallback: string): string {
 
 export async function readPluginSettings(orca: OrcaWorkerApi): Promise<PluginSettings> {
   try {
-    const [sshHosts, dbPath, dashboardUrl, refreshIntervalSec, sshTimeoutSec, statusBarMode, dbUsername] =
-      await Promise.all([
-        orca.settings.get('sshHosts'),
-        orca.settings.get('dbPath'),
-        orca.settings.get('dashboardUrl'),
-        orca.settings.get('refreshIntervalSec'),
-        orca.settings.get('sshTimeoutSec'),
-        orca.settings.get('statusBarMode'),
-        orca.settings.get('dbUsername')
-      ])
+    const [
+      sshHosts,
+      dbPath,
+      dashboardUrl,
+      refreshIntervalSec,
+      sshTimeoutSec,
+      statusBarMode,
+      dbUsername,
+      defaultAccountScope,
+      defaultAccount
+    ] = await Promise.all([
+      orca.settings.get('sshHosts'),
+      orca.settings.get('dbPath'),
+      orca.settings.get('dashboardUrl'),
+      orca.settings.get('refreshIntervalSec'),
+      orca.settings.get('sshTimeoutSec'),
+      orca.settings.get('statusBarMode'),
+      orca.settings.get('dbUsername'),
+      orca.settings.get('defaultAccountScope'),
+      orca.settings.get('defaultAccount')
+    ])
 
     return {
-      sshHosts: typeof sshHosts === 'string' && sshHosts.trim() ? sshHosts.trim() : DEFAULT_SETTINGS.sshHosts,
+      sshHosts:
+        typeof sshHosts === 'string' && sshHosts.trim()
+          ? sshHosts.trim()
+          : DEFAULT_SETTINGS.sshHosts,
       dbPath: typeof dbPath === 'string' && dbPath.trim() ? dbPath.trim() : DEFAULT_SETTINGS.dbPath,
       dashboardUrl: sanitizeUrl(dashboardUrl, DEFAULT_SETTINGS.dashboardUrl),
-      refreshIntervalSec: clampInteger(refreshIntervalSec, DEFAULT_SETTINGS.refreshIntervalSec, 0, 3600),
+      refreshIntervalSec: clampInteger(
+        refreshIntervalSec,
+        DEFAULT_SETTINGS.refreshIntervalSec,
+        0,
+        3600
+      ),
       sshTimeoutSec: clampInteger(sshTimeoutSec, DEFAULT_SETTINGS.sshTimeoutSec, 3, 60),
       statusBarMode: parseStatusBarMode(statusBarMode),
-      dbUsername: typeof dbUsername === 'string' ? dbUsername.trim() : ''
+      dbUsername: typeof dbUsername === 'string' ? dbUsername.trim() : '',
+      defaultAccountScope: parseDefaultAccountScope(defaultAccountScope),
+      defaultAccount: typeof defaultAccount === 'string' ? defaultAccount.trim() : ''
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
@@ -102,7 +135,9 @@ function settingsKey(s: PluginSettings): string {
     s.refreshIntervalSec,
     s.sshTimeoutSec,
     s.statusBarMode,
-    s.dbUsername
+    s.dbUsername,
+    s.defaultAccountScope,
+    s.defaultAccount
   ])
 }
 
@@ -137,7 +172,12 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
     settings: PluginSettings
   ): Promise<void> {
     if (disposed) return
-    const summary = buildStatusBarSummary(snapshot, settings.statusBarMode)
+    const summary = buildStatusBarSummary(
+      snapshot,
+      settings.statusBarMode,
+      settings.defaultAccountScope,
+      settings.defaultAccount
+    )
     const sig = JSON.stringify(summary)
     if (sig === lastStatusBarSig) return
     lastStatusBarSig = sig
@@ -203,7 +243,9 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
             lastAttemptAt: fresh.lastAttemptAt,
             attemptedTargets: fresh.attemptedTargets,
             dashboardUrl: settings.dashboardUrl,
-            refreshIntervalSec: settings.refreshIntervalSec
+            refreshIntervalSec: settings.refreshIntervalSec,
+            defaultAccountScope: settings.defaultAccountScope,
+            defaultAccount: settings.defaultAccount
           })
         } else {
           effective = toStrictJson(fresh)

@@ -6,13 +6,21 @@ import type {
   BoardMode,
   CompetitionAccountView,
   CompetitionRecord,
+  DefaultAccountResolution,
+  DefaultAccountScope,
   EvaluatedCompetition,
+  EvaluatedIterationPoint,
   FilterState,
+  IterationPointRaw,
+  IterationSummary,
   KaggleAccount,
   KaggleBoardSnapshot,
   KpiSummary,
   MedalCounts,
+  MedalCutoffLine,
+  MedalGapSummary,
   MedalTier,
+  MedalTierGap,
   ScoreDirection,
   SortKey,
   SotaComparison,
@@ -36,6 +44,9 @@ const MEDAL_PRIORITY: Record<MedalTier, number> = {
   silver: 1,
   bronze: 2
 }
+
+const SPARKLINE_BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'] as const
+const SCORE_EPS = 1e-12
 
 export function emptyMedalCounts(): MedalCounts {
   return { gold: 0, silver: 0, bronze: 0, total: 0 }
@@ -134,6 +145,565 @@ function hasBoardResult(board: AccountBoardResult | undefined): boolean {
   return board.rank !== null || board.bestScore !== null
 }
 
+export function isScoreBetter(
+  candidate: number,
+  baseline: number,
+  direction: ScoreDirection
+): boolean {
+  if (direction === 'higher') return candidate > baseline + SCORE_EPS
+  if (direction === 'lower') return candidate < baseline - SCORE_EPS
+  return false
+}
+
+/**
+ * Resolve the authoritative effective leaderboard score for an account on a board.
+ * Whenever official `ranks.score` exists and is finite, it takes precedence over raw
+ * `submissions` best scores (protecting against rescored/invalidated public submissions
+ * or unselected private submissions).
+ */
+export function resolveEffectiveBoardScore(board: AccountBoardResult): number | null {
+  if (board.rank && typeof board.rank.score === 'number' && Number.isFinite(board.rank.score)) {
+    return board.rank.score
+  }
+  if (typeof board.bestScore === 'number' && Number.isFinite(board.bestScore)) {
+    return board.bestScore
+  }
+  return null
+}
+
+/**
+ * Resolve the primary account without hardcoding any real account name.
+ * Priority:
+ * 1. Explicit `overrideAccount` matching account ID, name, or teamName (case-insensitive).
+ * 2. First non-test (`isTest === false`) account in workspace creation order that has activity.
+ * 3. First non-test account in workspace creation order.
+ * 4. First account with activity, or `accounts[0]`.
+ */
+export function resolvePrimaryAccount(
+  accounts: readonly KaggleAccount[],
+  competitions: readonly CompetitionRecord[],
+  overrideAccount = ''
+): KaggleAccount | null {
+  if (accounts.length === 0) return null
+
+  const query = overrideAccount.trim()
+  if (query) {
+    const qLower = query.toLowerCase()
+    const exactId = accounts.find((a) => a.id === query)
+    if (exactId) return exactId
+    const byName = accounts.find((a) => a.name.trim().toLowerCase() === qLower)
+    if (byName) return byName
+    const byTeam = accounts.find((a) => a.teamName.trim().toLowerCase() === qLower)
+    if (byTeam) return byTeam
+  }
+
+  const activeAccountIds = new Set<string>()
+  for (const comp of competitions) {
+    for (const [aid, entry] of Object.entries(comp.accounts)) {
+      if (hasBoardParticipation(entry.public) || hasBoardParticipation(entry.private)) {
+        activeAccountIds.add(aid)
+      }
+    }
+  }
+
+  const nonTest = accounts.filter((a) => !a.isTest)
+  const firstActiveNonTest = nonTest.find((a) => activeAccountIds.has(a.id))
+  if (firstActiveNonTest) return firstActiveNonTest
+  if (nonTest.length > 0) return nonTest[0]
+
+  const firstActiveAny = accounts.find((a) => activeAccountIds.has(a.id))
+  if (firstActiveAny) return firstActiveAny
+  return accounts[0]
+}
+
+export function resolveDefaultAccountFilter(
+  snapshot: Pick<
+    KaggleBoardSnapshot,
+    'accounts' | 'competitions' | 'defaultAccountScope' | 'defaultAccount'
+  >,
+  scopeOverride?: DefaultAccountScope,
+  accountOverride?: string
+): DefaultAccountResolution {
+  const scope: DefaultAccountScope = scopeOverride ?? snapshot.defaultAccountScope ?? 'primary'
+  const override = accountOverride ?? snapshot.defaultAccount ?? ''
+  const primaryAccount = resolvePrimaryAccount(snapshot.accounts, snapshot.competitions, override)
+
+  if (scope === 'all') {
+    return {
+      accountFilterId: 'all',
+      primaryAccount,
+      scope,
+      scopeLabel: '全部账号'
+    }
+  }
+
+  if (scope === 'non-test') {
+    const hasNonTest = snapshot.accounts.some((a) => !a.isTest)
+    return {
+      accountFilterId: hasNonTest ? 'non-test' : 'all',
+      primaryAccount,
+      scope,
+      scopeLabel: hasNonTest ? '全部非测试账号' : '全部账号'
+    }
+  }
+
+  if (primaryAccount) {
+    return {
+      accountFilterId: primaryAccount.id,
+      primaryAccount,
+      scope,
+      scopeLabel: primaryAccount.name
+    }
+  }
+
+  return {
+    accountFilterId: 'all',
+    primaryAccount: null,
+    scope,
+    scopeLabel: '全部账号'
+  }
+}
+
+/**
+ * Deduplicate consecutive identical snapshots (same score, rank, total, board, anomaly flag)
+ * while always preserving the first record, every state change / personal best,
+ * and the latest record (when timestamp differs).
+ */
+export function compressIterationPoints(
+  rawPoints: readonly IterationPointRaw[],
+  defaultBoard: BoardKind,
+  direction: ScoreDirection,
+  maxPoints = 24
+): IterationPointRaw[] {
+  const valid = rawPoints
+    .filter((pt) => typeof pt.score === 'number' && Number.isFinite(pt.score) && Boolean(pt.at))
+    .map((pt) => ({
+      ...pt,
+      rank: pt.rank ?? null,
+      total: pt.total ?? null,
+      board: pt.board ?? defaultBoard,
+      collapsedCount: pt.collapsedCount ?? 0,
+      anomalous: Boolean(pt.anomalous)
+    }))
+    .sort((a, b) => {
+      if (a.at !== b.at) return a.at.localeCompare(b.at)
+      return (a.ref || '').localeCompare(b.ref || '')
+    })
+
+  if (valid.length === 0) return []
+
+  const deduped: IterationPointRaw[] = []
+  for (let i = 0; i < valid.length; i += 1) {
+    const cur = valid[i]
+    if (deduped.length === 0) {
+      deduped.push({ ...cur })
+      continue
+    }
+    const prev = deduped[deduped.length - 1]
+    const sameState =
+      Math.abs(prev.score - cur.score) <= SCORE_EPS &&
+      prev.rank === cur.rank &&
+      prev.total === cur.total &&
+      (prev.board ?? defaultBoard) === (cur.board ?? defaultBoard) &&
+      Boolean(prev.anomalous) === Boolean(cur.anomalous)
+    const isLast = i === valid.length - 1
+    if (sameState) {
+      if (isLast && cur.at !== prev.at) {
+        deduped.push({ ...cur })
+      } else {
+        prev.collapsedCount = (prev.collapsedCount ?? 0) + 1 + (cur.collapsedCount ?? 0)
+      }
+    } else {
+      deduped.push({ ...cur })
+    }
+  }
+
+  if (deduped.length <= maxPoints) return deduped
+
+  const mustKeep = new Set<number>([0, deduped.length - 1])
+  let runningBest: number | null = null
+  const bestIndices: number[] = []
+  for (let i = 0; i < deduped.length; i += 1) {
+    if (deduped[i].anomalous) continue
+    if (runningBest === null) {
+      runningBest = deduped[i].score
+      mustKeep.add(i)
+    } else if (isScoreBetter(deduped[i].score, runningBest, direction)) {
+      runningBest = deduped[i].score
+      bestIndices.push(i)
+    }
+  }
+
+  if (mustKeep.size + bestIndices.length <= maxPoints) {
+    for (const idx of bestIndices) mustKeep.add(idx)
+    for (let i = deduped.length - 2; i >= 1 && mustKeep.size < maxPoints; i -= 1) {
+      mustKeep.add(i)
+    }
+  } else {
+    const budget = Math.max(0, maxPoints - mustKeep.size)
+    for (const idx of bestIndices.slice(-budget)) mustKeep.add(idx)
+  }
+
+  return Array.from(mustKeep)
+    .sort((a, b) => a - b)
+    .map((idx) => deduped[idx])
+}
+
+/**
+ * Build a direction-normalized Unicode sparkline where higher bars ALWAYS
+ * indicate better performance (left = earliest, right = latest).
+ */
+export function buildSparkline(
+  scores: readonly number[],
+  direction: ScoreDirection,
+  maxChars = 24
+): string {
+  const finite = scores.filter((v) => typeof v === 'number' && Number.isFinite(v))
+  if (finite.length === 0) return ''
+  if (finite.length === 1) return SPARKLINE_BLOCKS[4]
+
+  let sampled = finite
+  if (finite.length > maxChars) {
+    const step = (finite.length - 1) / (maxChars - 1)
+    sampled = []
+    for (let i = 0; i < maxChars; i += 1) {
+      const idx = Math.min(finite.length - 1, Math.round(i * step))
+      sampled.push(finite[idx])
+    }
+  }
+
+  const oriented = direction === 'lower' ? sampled.map((v) => -v) : sampled
+  const min = Math.min(...oriented)
+  const max = Math.max(...oriented)
+  const span = max - min
+  if (span <= SCORE_EPS) {
+    return SPARKLINE_BLOCKS[3].repeat(oriented.length)
+  }
+
+  return oriented
+    .map((v) => {
+      const norm = (v - min) / span
+      const level = Math.max(0, Math.min(7, Math.round(norm * 7)))
+      return SPARKLINE_BLOCKS[level]
+    })
+    .join('')
+}
+
+export function computeIterationSummary(
+  boardResult: AccountBoardResult | undefined,
+  board: BoardKind,
+  direction: ScoreDirection
+): IterationSummary | null {
+  if (!boardResult) return null
+
+  const officialScore =
+    boardResult.rank &&
+    typeof boardResult.rank.score === 'number' &&
+    Number.isFinite(boardResult.rank.score)
+      ? boardResult.rank.score
+      : null
+
+  const fallbackScore = resolveEffectiveBoardScore(boardResult)
+  const fallbackAt = boardResult.bestAt ?? boardResult.rank?.rankedAt ?? null
+
+  const rawSource: IterationPointRaw[] =
+    boardResult.iterations && boardResult.iterations.length > 0
+      ? boardResult.iterations.map((pt) => {
+          const exceedsOfficial =
+            officialScore !== null &&
+            direction !== null &&
+            isScoreBetter(pt.score, officialScore, direction)
+          const anomalous = Boolean(pt.anomalous) || exceedsOfficial
+          return anomalous
+            ? { ...pt, anomalous: true, rank: null, total: null, rankEstimated: false }
+            : pt
+        })
+      : fallbackScore !== null && fallbackAt
+        ? [
+            {
+              at: fallbackAt,
+              score: fallbackScore,
+              rank: boardResult.rank?.rank ?? null,
+              total: boardResult.rank?.total ?? null,
+              rankEstimated: false
+            }
+          ]
+        : []
+
+  const compressed = compressIterationPoints(rawSource, board, direction)
+  if (compressed.length === 0) return null
+
+  const points: EvaluatedIterationPoint[] = []
+  let runningBest: number | null = null
+  let bestPoint: EvaluatedIterationPoint | null = null
+  let prevValid: EvaluatedIterationPoint | null = null
+  let changeCount = 0
+  let newBestCount = 0
+  let anomalousCount = 0
+
+  for (let i = 0; i < compressed.length; i += 1) {
+    const raw = compressed[i]
+    const isAnomalous = Boolean(raw.anomalous)
+    const ptRank = raw.rank ?? null
+    const ptTotal = raw.total ?? null
+    const pct = computePercent(ptRank, ptTotal)
+
+    if (isAnomalous) {
+      anomalousCount += 1
+      points.push({
+        index: i,
+        at: raw.at,
+        ref: raw.ref ?? null,
+        board: raw.board ?? board,
+        score: raw.score,
+        deltaScore: null,
+        improvedFromPrev: null,
+        rank: null,
+        total: null,
+        percent: null,
+        rankEstimated: false,
+        deltaRank: null,
+        isNewBest: false,
+        collapsedCount: raw.collapsedCount ?? 0,
+        anomalous: true
+      })
+      continue
+    }
+
+    const deltaScore = prevValid ? raw.score - prevValid.score : null
+
+    let improvedFromPrev: boolean | null = null
+    if (
+      prevValid &&
+      deltaScore !== null &&
+      Math.abs(deltaScore) > SCORE_EPS &&
+      direction !== null
+    ) {
+      improvedFromPrev = isScoreBetter(raw.score, prevValid.score, direction)
+    }
+
+    const deltaRank =
+      prevValid && ptRank !== null && prevValid.rank !== null ? prevValid.rank - ptRank : null
+
+    const stateChanged =
+      prevValid !== null &&
+      (Math.abs(raw.score - prevValid.score) > SCORE_EPS ||
+        ptRank !== prevValid.rank ||
+        ptTotal !== prevValid.total ||
+        (raw.board ?? board) !== prevValid.board)
+    if (stateChanged) {
+      changeCount += 1
+    }
+
+    let isNewBest = false
+    if (runningBest === null) {
+      runningBest = raw.score
+    } else if (isScoreBetter(raw.score, runningBest, direction)) {
+      runningBest = raw.score
+      isNewBest = true
+      newBestCount += 1
+    }
+
+    const evaluatedPt: EvaluatedIterationPoint = {
+      index: i,
+      at: raw.at,
+      ref: raw.ref ?? null,
+      board: raw.board ?? board,
+      score: raw.score,
+      deltaScore,
+      improvedFromPrev,
+      rank: ptRank,
+      total: ptTotal,
+      percent: pct,
+      rankEstimated: Boolean(raw.rankEstimated),
+      deltaRank,
+      isNewBest,
+      collapsedCount: raw.collapsedCount ?? 0,
+      anomalous: false
+    }
+
+    if (bestPoint === null || isNewBest || direction === null) {
+      bestPoint = evaluatedPt
+    }
+    prevValid = evaluatedPt
+    points.push(evaluatedPt)
+  }
+
+  const validPoints = points.filter((p) => !p.anomalous)
+  const effectivePoints = validPoints.length > 0 ? validPoints : points
+  const first = effectivePoints[0] ?? null
+  const latest = effectivePoints[effectivePoints.length - 1] ?? null
+  const best = bestPoint ?? first
+
+  const firstMs = first ? Date.parse(first.at) : Number.NaN
+  const latestMs = latest ? Date.parse(latest.at) : Number.NaN
+  const spanDays =
+    effectivePoints.length >= 2 && Number.isFinite(firstMs) && Number.isFinite(latestMs)
+      ? Math.max(0, (latestMs - firstMs) / 86_400_000)
+      : null
+
+  const deltaScoreBestFromFirst =
+    effectivePoints.length >= 2 && first && best ? best.score - first.score : null
+  const deltaScoreLatestFromFirst =
+    effectivePoints.length >= 2 && first && latest ? latest.score - first.score : null
+
+  const bestImproved =
+    deltaScoreBestFromFirst !== null &&
+    Math.abs(deltaScoreBestFromFirst) > SCORE_EPS &&
+    direction &&
+    first &&
+    best
+      ? isScoreBetter(best.score, first.score, direction)
+      : null
+  const latestImproved =
+    deltaScoreLatestFromFirst !== null &&
+    Math.abs(deltaScoreLatestFromFirst) > SCORE_EPS &&
+    direction &&
+    first &&
+    latest
+      ? isScoreBetter(latest.score, first.score, direction)
+      : null
+
+  const deltaRankBestFromFirst =
+    effectivePoints.length >= 2 && first && best && first.rank !== null && best.rank !== null
+      ? first.rank - best.rank
+      : null
+  const deltaRankLatestFromFirst =
+    effectivePoints.length >= 2 && first && latest && first.rank !== null && latest.rank !== null
+      ? first.rank - latest.rank
+      : null
+  const deltaPercentBestFromFirst =
+    effectivePoints.length >= 2 &&
+    first &&
+    best &&
+    first.percent !== null &&
+    best.percent !== null
+      ? best.percent - first.percent
+      : null
+
+  const totalRawScored = Math.max(
+    boardResult.scoredSubmissionCount ?? 0,
+    points.reduce((sum, pt) => sum + 1 + pt.collapsedCount, 0)
+  )
+
+  return {
+    board,
+    totalRawScored,
+    pointCount: points.length,
+    validPointCount: validPoints.length,
+    anomalousCount,
+    changeCount,
+    newBestCount,
+    spanDays,
+    first,
+    best,
+    latest,
+    deltaScoreBestFromFirst,
+    deltaScoreLatestFromFirst,
+    bestImproved,
+    latestImproved,
+    deltaRankBestFromFirst,
+    deltaRankLatestFromFirst,
+    deltaPercentBestFromFirst,
+    sparkline: buildSparkline(
+      effectivePoints.map((p) => p.score),
+      direction
+    ),
+    points
+  }
+}
+
+export function computeMedalGap(
+  comp: CompetitionRecord,
+  activeBoard: BoardKind,
+  account: CompetitionAccountView | null
+): MedalGapSummary | null {
+  const cutoffs = comp.medalCutoffs?.[activeBoard]
+  if (!cutoffs) return null
+  if (!cutoffs.gold && !cutoffs.silver && !cutoffs.bronze) return null
+
+  const official = comp.awardsMedals === true
+  const currentScore = account?.bestScore ?? null
+  const currentRank = account?.rank ?? null
+  const currentTier: MedalTier | null = account
+    ? account.medal ?? account.unofficialMedal ?? medalForRank(account.rank, account.total)
+    : null
+
+  const buildTierGap = (line: MedalCutoffLine | null): MedalTierGap | null => {
+    if (!line) return null
+    let achieved = false
+    if (currentRank !== null) {
+      achieved = currentRank <= line.rank
+    } else if (currentScore !== null && comp.direction !== null) {
+      achieved =
+        comp.direction === 'higher'
+          ? currentScore >= line.score - SCORE_EPS
+          : currentScore <= line.score + SCORE_EPS
+    }
+
+    const signedScoreDelta = currentScore !== null ? line.score - currentScore : null
+    const scoreMargin =
+      currentScore !== null && comp.direction !== null
+        ? comp.direction === 'higher'
+          ? currentScore - line.score
+          : line.score - currentScore
+        : null
+    const rankGap = currentRank !== null ? currentRank - line.rank : null
+
+    return {
+      tier: line.tier,
+      cutoffRank: line.rank,
+      cutoffScore: line.score,
+      cutoffDisplayScore: line.displayScore,
+      achieved,
+      signedScoreDelta,
+      scoreMargin,
+      rankGap
+    }
+  }
+
+  const gold = buildTierGap(cutoffs.gold)
+  const silver = buildTierGap(cutoffs.silver)
+  const bronze = buildTierGap(cutoffs.bronze)
+
+  let nextTarget: MedalTierGap | null = null
+  let currentLine: MedalTierGap | null = null
+  if (currentTier === 'gold') {
+    currentLine = gold
+    nextTarget = null
+  } else if (currentTier === 'silver') {
+    currentLine = silver
+    nextTarget = gold
+  } else if (currentTier === 'bronze') {
+    currentLine = bronze
+    nextTarget = silver ?? gold
+  } else {
+    currentLine = null
+    nextTarget = bronze ?? silver ?? gold
+  }
+
+  return {
+    official,
+    total: cutoffs.total,
+    currentTier,
+    gold,
+    silver,
+    bronze,
+    nextTarget,
+    currentLine
+  }
+}
+
+function selectScopedEntries(
+  comp: CompetitionRecord,
+  accountFilterId?: string
+): AccountCompetitionEntry[] {
+  const all = Object.values(comp.accounts)
+  if (!accountFilterId || accountFilterId === 'all') return all
+  if (accountFilterId === 'non-test') return all.filter((e) => !e.isTest)
+  return comp.accounts[accountFilterId] ? [comp.accounts[accountFilterId]] : []
+}
+
 /**
  * Determine which board (public vs private) is active for a competition under `boardMode`.
  * - `public` / `private`: strictly that board.
@@ -150,12 +720,7 @@ export function resolveActiveBoard(
 
   if (comp.status !== 'closed') return 'public'
 
-  const entries: AccountCompetitionEntry[] =
-    accountFilterId && accountFilterId !== 'all'
-      ? comp.accounts[accountFilterId]
-        ? [comp.accounts[accountFilterId]]
-        : []
-      : Object.values(comp.accounts)
+  const entries = selectScopedEntries(comp, accountFilterId)
 
   const hasPrivateRank = entries.some((entry) => entry.private.rank !== null)
   if (hasPrivateRank) return 'private'
@@ -183,12 +748,9 @@ export function buildAccountView(
   const medal = comp.awardsMedals === true ? (active.medal ?? tier) : null
   const unofficialMedal = comp.awardsMedals === false ? (active.unofficialMedal ?? tier) : null
 
-  const bestScore =
-    active.bestScore !== null
-      ? active.bestScore
-      : active.rank && typeof active.rank.score === 'number'
-        ? active.rank.score
-        : null
+  // Authoritative effective leaderboard score: prefer ranks.score over raw submissions bestScore.
+  const bestScore = resolveEffectiveBoardScore(active)
+  const iteration = computeIterationSummary(active, activeBoard, comp.direction)
 
   return {
     accountId: entry.accountId,
@@ -209,8 +771,9 @@ export function buildAccountView(
     otherBoard,
     otherRank: other.rank ? other.rank.rank : null,
     otherTotal: other.rank ? other.rank.total : null,
-    otherScore: other.bestScore ?? (other.rank ? other.rank.score : null),
-    lastSyncAt: entry.lastSyncAt
+    otherScore: resolveEffectiveBoardScore(other),
+    lastSyncAt: entry.lastSyncAt,
+    iteration
   }
 }
 
@@ -222,14 +785,16 @@ export function compareScores(
   if (a === null && b === null) return 0
   if (a === null) return 1
   if (b === null) return -1
-  if (Math.abs(a - b) <= 1e-12) return 0
+  if (Math.abs(a - b) <= SCORE_EPS) return 0
   if (direction === 'lower') return a < b ? -1 : 1
   if (direction === 'higher') return a > b ? -1 : 1
   return 0
 }
 
 /**
- * Compare two account views within the same competition (returns < 0 if `a` is better than `b`).
+ * Compare two account views within the same competition and board (returns < 0 if `a` is better than `b`).
+ * Score-first among ranked accounts prevents stale smaller-team-count rank snapshots
+ * from outranking a strictly better effective leaderboard score.
  */
 export function compareAccountViews(
   a: CompetitionAccountView,
@@ -241,11 +806,13 @@ export function compareAccountViews(
   if (aRanked !== bRanked) return aRanked ? -1 : 1
 
   if (aRanked && bRanked) {
+    if (direction !== null && a.bestScore !== null && b.bestScore !== null) {
+      const scoreCmp = compareScores(a.bestScore, b.bestScore, direction)
+      if (scoreCmp !== 0) return scoreCmp
+    }
     const pctDiff = a.percent! - b.percent!
     if (Math.abs(pctDiff) > 1e-9) return pctDiff
     if (a.rank! !== b.rank!) return a.rank! - b.rank!
-    const scoreCmp = compareScores(a.bestScore, b.bestScore, direction)
-    if (scoreCmp !== 0) return scoreCmp
     if (a.isTest !== b.isTest) return a.isTest ? 1 : -1
     return a.accountName.localeCompare(b.accountName)
   }
@@ -279,13 +846,27 @@ export function compareWithSota(
     return { sota, delta: null, surpassed: null, tied: false }
   }
   const delta = bestScore - sota.score
-  const tied = Math.abs(delta) <= 1e-12
+  const tied = Math.abs(delta) <= SCORE_EPS
   const surpassed = tied
     ? false
     : comp.direction === 'higher'
       ? bestScore > sota.score
       : bestScore < sota.score
   return { sota, delta, surpassed, tied }
+}
+
+function areViewsTiedForBest(
+  a: CompetitionAccountView,
+  b: CompetitionAccountView,
+  direction: ScoreDirection
+): boolean {
+  if (direction !== null && a.bestScore !== null && b.bestScore !== null) {
+    return Math.abs(a.bestScore - b.bestScore) <= SCORE_EPS
+  }
+  if (a.rank !== null && b.rank !== null && a.total !== null && b.total !== null) {
+    return a.rank === b.rank && a.total === b.total
+  }
+  return false
 }
 
 export function evaluateCompetition(
@@ -301,15 +882,37 @@ export function evaluateCompetition(
     .map((entry) => buildAccountView(entry, comp, activeBoard))
     .sort((a, b) => compareAccountViews(a, b, comp.direction))
 
-  const candidatesForBest =
-    accountFilterId && accountFilterId !== 'all'
-      ? participatingAccounts.filter(
-          (v) => v.accountId === accountFilterId && (v.rank !== null || v.bestScore !== null)
+  const allScoredOrRanked = participatingAccounts.filter(
+    (v) => v.rank !== null || v.bestScore !== null
+  )
+  const overallBestAccount = allScoredOrRanked.length > 0 ? allScoredOrRanked[0] : null
+  const overallBestTiedNames = overallBestAccount
+    ? allScoredOrRanked
+        .filter(
+          (v) =>
+            v.accountId !== overallBestAccount.accountId &&
+            areViewsTiedForBest(v, overallBestAccount, comp.direction)
         )
-      : participatingAccounts.filter((v) => v.rank !== null || v.bestScore !== null)
+        .map((v) => v.accountName)
+    : []
 
-  const bestAccount = candidatesForBest.length > 0 ? candidatesForBest[0] : null
+  const scopedViews =
+    accountFilterId === 'all' || !accountFilterId
+      ? participatingAccounts
+      : accountFilterId === 'non-test'
+        ? participatingAccounts.filter((v) => !v.isTest)
+        : participatingAccounts.filter((v) => v.accountId === accountFilterId)
+
+  const candidatesForBest = scopedViews.filter((v) => v.rank !== null || v.bestScore !== null)
+  const bestAccount =
+    candidatesForBest.length > 0
+      ? candidatesForBest[0]
+      : accountFilterId && accountFilterId !== 'all' && accountFilterId !== 'non-test'
+        ? scopedViews[0] ?? null
+        : null
+
   const sotaComparison = compareWithSota(comp, activeBoard, bestAccount?.bestScore ?? null)
+  const medalGap = computeMedalGap(comp, activeBoard, bestAccount)
   const leader = comp.leader[activeBoard] ?? null
   const pct = bestAccount?.percent ?? null
 
@@ -317,8 +920,11 @@ export function evaluateCompetition(
     comp,
     activeBoard,
     bestAccount,
+    overallBestAccount,
+    overallBestTiedNames,
     participatingAccounts,
     sotaComparison,
+    medalGap,
     leader,
     top1: pct !== null && pct <= 1,
     top5: pct !== null && pct <= 5,
@@ -384,6 +990,19 @@ export function sortEvaluatedCompetitions(
 ): EvaluatedCompetition[] {
   const sorted = [...items]
   sorted.sort((a, b) => {
+    if (sortBy === 'iterations') {
+      const ac = a.bestAccount?.iteration?.changeCount ?? -1
+      const bc = b.bestAccount?.iteration?.changeCount ?? -1
+      if (ac !== bc) return bc - ac
+      const an = a.bestAccount?.iteration?.totalRawScored ?? 0
+      const bn = b.bestAccount?.iteration?.totalRawScored ?? 0
+      if (an !== bn) return bn - an
+      const ap = a.bestAccount?.percent ?? Number.POSITIVE_INFINITY
+      const bp = b.bestAccount?.percent ?? Number.POSITIVE_INFINITY
+      if (ap !== bp) return ap - bp
+      return a.comp.title.localeCompare(b.comp.title)
+    }
+
     if (sortBy === 'rank') {
       const ar = a.bestAccount?.rank ?? Number.POSITIVE_INFINITY
       const br = b.bestAccount?.rank ?? Number.POSITIVE_INFINITY
@@ -410,7 +1029,7 @@ export function sortEvaluatedCompetitions(
       if (aHas !== bHas) return aHas ? -1 : 1
       if (aHas && bHas) {
         const diff = b.bestAccount!.bestScore! - a.bestAccount!.bestScore!
-        if (Math.abs(diff) > 1e-12) return diff
+        if (Math.abs(diff) > SCORE_EPS) return diff
       }
       const ap = a.bestAccount?.percent ?? Number.POSITIVE_INFINITY
       const bp = b.bestAccount?.percent ?? Number.POSITIVE_INFINITY
@@ -433,8 +1052,10 @@ export function sortEvaluatedCompetitions(
     }
 
     if (sortBy === 'recent') {
-      const at = a.bestAccount?.bestAt || a.comp.lastUpdatedAt || ''
-      const bt = b.bestAccount?.bestAt || b.comp.lastUpdatedAt || ''
+      const at =
+        a.bestAccount?.iteration?.latest?.at || a.bestAccount?.bestAt || a.comp.lastUpdatedAt || ''
+      const bt =
+        b.bestAccount?.iteration?.latest?.at || b.bestAccount?.bestAt || b.comp.lastUpdatedAt || ''
       if (at !== bt) return bt.localeCompare(at)
       return a.comp.title.localeCompare(b.comp.title)
     }
@@ -463,12 +1084,12 @@ export function filterAndEvaluateCompetitions(
     if (!matchesOrthogonalFilters(comp, filters)) continue
     const evaluated = evaluateCompetition(comp, filters.boardMode, filters.accountId)
     if (filters.accountId && filters.accountId !== 'all') {
-      const entry = comp.accounts[filters.accountId]
-      if (!entry) continue
-      const participated =
+      const entries = selectScopedEntries(comp, filters.accountId)
+      const participated = entries.some((entry) =>
         filters.boardMode === 'auto'
           ? hasBoardParticipation(entry.public) || hasBoardParticipation(entry.private)
           : hasBoardParticipation(entry[filters.boardMode])
+      )
       if (!participated) continue
     }
     result.push(evaluated)
@@ -498,7 +1119,7 @@ export function computeKpiSummary(
     else if (item.comp.status === 'closed') closedCount += 1
     else unknownCount += 1
 
-    if (item.bestAccount) {
+    if (item.bestAccount && (item.bestAccount.rank !== null || item.bestAccount.bestScore !== null)) {
       participatedCount += 1
       if (item.bestAccount.rank !== null) rankedCount += 1
       addMedal(officialMedals, item.bestAccount.medal)
@@ -509,7 +1130,7 @@ export function computeKpiSummary(
     if (item.top5) top5 += 1
     if (item.top10) top10 += 1
 
-    if (item.sotaComparison && item.bestAccount?.bestScore !== null) {
+    if (item.sotaComparison && item.bestAccount?.bestScore !== null && item.bestAccount) {
       withSota += 1
       if (item.sotaComparison.surpassed) surpassedSota += 1
     }
@@ -640,9 +1261,23 @@ export function computeAccountSummaries(
   return rows
 }
 
+function compactScopePrefix(resolution: DefaultAccountResolution): string {
+  if (resolution.scope === 'primary' && resolution.primaryAccount) {
+    const name = resolution.primaryAccount.name.trim()
+    const clipped = name.length > 14 ? `${name.slice(0, 13)}…` : name
+    return `${clipped} · `
+  }
+  if (resolution.scope === 'non-test' && resolution.accountFilterId === 'non-test') {
+    return '非测试 · '
+  }
+  return ''
+}
+
 export function buildStatusBarSummary(
   snapshot: KaggleBoardSnapshot | null,
-  mode: StatusBarMode
+  mode: StatusBarMode,
+  scopeOverride?: DefaultAccountScope,
+  accountOverride?: string
 ): StatusBarSummary {
   if (mode === 'off') {
     return { visible: false, text: '', tone: 'neutral', tooltip: '' }
@@ -678,12 +1313,17 @@ export function buildStatusBarSummary(
     }
   }
 
-  const evaluated = filterAndEvaluateCompetitions(snapshot.competitions, DEFAULT_FILTERS)
+  const resolution = resolveDefaultAccountFilter(snapshot, scopeOverride, accountOverride)
+  const scopedFilters: FilterState = {
+    ...DEFAULT_FILTERS,
+    accountId: resolution.accountFilterId
+  }
+  const evaluated = filterAndEvaluateCompetitions(snapshot.competitions, scopedFilters)
   const kpi = computeKpiSummary(evaluated, snapshot.competitions.length)
   const om = kpi.officialMedals
   const um = kpi.unofficialMedals
 
-  const prefix = snapshot.stale ? '⚠ ' : ''
+  const prefix = `${snapshot.stale ? '⚠ ' : ''}${compactScopePrefix(resolution)}`
   const medalPart =
     om.total > 0
       ? `🥇${om.gold} 🥈${om.silver} 🥉${om.bronze}`
@@ -702,12 +1342,17 @@ export function buildStatusBarSummary(
         ? 'accent'
         : 'neutral'
 
+  const scopeTitle =
+    resolution.scope === 'primary' && resolution.primaryAccount
+      ? `主账号 ${resolution.primaryAccount.name}`
+      : resolution.scopeLabel
+
   const tooltipLines = [
-    `Kaggle 成绩看板 (${snapshot.connectedVia || '缓存'})`,
+    `Kaggle 成绩看板 · ${scopeTitle} (${snapshot.connectedVia || '缓存'})`,
     `官方奖牌：金 ${om.gold} / 银 ${om.silver} / 铜 ${om.bronze}`,
     `非官方等值奖牌：金 ${um.gold} / 银 ${um.silver} / 铜 ${um.bronze}`,
     `Top 分布：Top 1% ${kpi.top1} · Top 5% ${kpi.top5} · Top 10% ${kpi.top10}`,
-    `跟踪比赛：${kpi.totalCompetitions} 场（进行中 ${kpi.activeCount} / 已结束 ${kpi.closedCount}）`
+    `命中比赛：${kpi.matchedCompetitions} 场（进行中 ${kpi.activeCount} / 已结束 ${kpi.closedCount}）`
   ]
   if (snapshot.stale && snapshot.error) {
     tooltipLines.push(`最近同步异常（展示缓存）：${snapshot.error}`)
@@ -735,8 +1380,15 @@ export function formatPercent(value: number | null | undefined): string {
 
 export function formatSignedDelta(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (Math.abs(value) <= SCORE_EPS) return '0'
   const sign = value > 0 ? '+' : ''
   return `${sign}${Number(value.toPrecision(4)).toString()}`
+}
+
+export function formatRankDelta(deltaRank: number | null | undefined): string {
+  if (typeof deltaRank !== 'number' || !Number.isFinite(deltaRank)) return '—'
+  if (deltaRank === 0) return '持平'
+  return deltaRank > 0 ? `↑${deltaRank}` : `↓${Math.abs(deltaRank)}`
 }
 
 export function clampInteger(value: unknown, fallback: number, min: number, max: number): number {

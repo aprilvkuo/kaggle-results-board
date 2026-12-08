@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "kaggle-results-board",
   "name": "Kaggle Results Board",
-  "version": "0.1.0",
-  "description": "Read-only Kaggle competition results and medal sidebar dashboard over SSH SQLite snapshots, featuring real account summaries, 4D orthogonal filters, open SOTA comparisons, and a compact status bar.",
+  "version": "0.2.0",
+  "description": "Read-only Kaggle competition results, primary-account focus, and per-competition time-series iteration dashboard over SSH SQLite snapshots, featuring real account summaries, 4D orthogonal filters, open SOTA comparisons, and a compact status bar.",
   "author": {
     "name": "aprilvkuo",
     "url": "https://github.com/aprilvkuo"
@@ -121,6 +121,31 @@
         "type": "string",
         "default": "",
         "placeholder": "Auto (primary admin)"
+      },
+      {
+        "key": "defaultAccountScope",
+        "title": "Default account focus",
+        "description": "Default account perspective when opening the panel and summarizing the status bar: primary non-test account, all non-test accounts, or all accounts.",
+        "type": "string",
+        "default": "primary",
+        "enum": [
+          "primary",
+          "non-test",
+          "all"
+        ],
+        "enumLabels": [
+          "主账号（首个非测试账号）",
+          "全部非测试账号",
+          "全部账号"
+        ]
+      },
+      {
+        "key": "defaultAccount",
+        "title": "Primary account override (optional)",
+        "description": "Optional Kaggle account name or ID to focus when Default account focus is set to primary. Leave empty to auto-detect the primary non-test account.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Auto (first non-test account)"
       }
     ]
   }

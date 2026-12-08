@@ -10,8 +10,17 @@ const STALE_SNAPSHOT: KaggleBoardSnapshot = {
 }
 
 export default defineCheck({
-  loaded: {
+  primaryFocusedDefault: {
     requests: { 'kaggle.snapshot': () => SYNTHETIC_SNAPSHOT }
+  },
+  allAccountsOverviewExpanded: {
+    requests: { 'kaggle.snapshot': () => SYNTHETIC_SNAPSHOT },
+    persisted: {
+      plugin: {
+        'filter.accountScope': 'all',
+        'ui.accountsOverviewOpen': true
+      }
+    }
   },
   filtered4pdOfficial: {
     requests: { 'kaggle.snapshot': () => SYNTHETIC_SNAPSHOT },
@@ -23,19 +32,20 @@ export default defineCheck({
       }
     }
   },
-  accountFiltered: {
+  peerAccountPublicBoard: {
     requests: { 'kaggle.snapshot': () => SYNTHETIC_SNAPSHOT },
     persisted: {
       plugin: {
-        'filter.accountId': 'acc-2',
+        'filter.accountScope': 'acc-2',
         'filter.boardMode': 'public'
       }
     }
   },
-  noLeaderboardPapers: {
+  noLeaderboardPapersAllAccounts: {
     requests: { 'kaggle.snapshot': () => SYNTHETIC_SNAPSHOT },
     persisted: {
       plugin: {
+        'filter.accountScope': 'all',
         'filter.hasLeaderboard': 'no'
       }
     }

@@ -35,15 +35,16 @@ describe('SSH target parsing, safety validation, and read-only SQLite script', (
     assert.ok(jumpArgs.includes('worker@10.0.0.2'))
   })
 
-  test('remote Python reader strictly enforces read-only SQLite URI and PRAGMA query_only', () => {
+  test('remote Python reader strictly enforces read-only SQLite URI, PRAGMA query_only, and iteration builder', () => {
     const script = buildRemoteReadOnlyPythonScript('/tmp/demo.db', '')
     assert.match(script, /\?mode=ro/)
     assert.match(script, /uri=True/)
     assert.match(script, /PRAGMA query_only = ON;/)
     assert.match(script, /PRAGMA busy_timeout = 5000;/)
+    assert.match(script, /build_board_iterations/)
   })
 
-  test('falls back from primary SSH alias to secondary alias on failure', async () => {
+  test('falls back from primary SSH alias to secondary alias and echoes defaultAccountScope settings', async () => {
     const calls: string[][] = []
     const runner: CommandExecFn = async (_file, args) => {
       calls.push(args)
@@ -71,8 +72,10 @@ describe('SSH target parsing, safety validation, and read-only SQLite script', (
     assert.equal(snap.ok, true)
     assert.equal(snap.connectedVia, 'gpu3')
     assert.deepEqual(snap.attemptedTargets, ['gpu3_ali', 'gpu3'])
+    assert.equal(snap.defaultAccountScope, 'primary')
+    assert.equal(snap.defaultAccount, '')
     assert.equal(snap.accounts.length, 3)
-    assert.equal(snap.competitions.length, 3)
+    assert.equal(snap.competitions.length, 4)
   })
 })
 
@@ -108,7 +111,9 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
         refreshIntervalSec: 0,
         sshTimeoutSec: 8,
         statusBarMode: 'summary',
-        dbUsername: ''
+        dbUsername: '',
+        defaultAccountScope: 'primary',
+        defaultAccount: ''
       }
     })
 
@@ -132,7 +137,13 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
     assert.equal(first.ok, true)
     assert.equal(first.stale, false)
     assert.equal(first.connectedVia, 'gpu3_ali')
+    assert.equal(first.defaultAccountScope, 'primary')
     assert.equal(sshInvocations, 1)
+
+    // Settings request returns new v0.2.0 fields
+    const readSettings = await worker.request('kaggle.settings')
+    assert.equal(readSettings.defaultAccountScope, 'primary')
+    assert.equal(readSettings.defaultAccount, '')
 
     // Second fetch within 5s cache TTL does not re-run SSH
     clock += 1000
@@ -146,7 +157,7 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
     const degraded = await worker.request('kaggle.snapshot', { force: true })
     assert.equal(degraded.ok, false)
     assert.equal(degraded.stale, true)
-    assert.equal(degraded.competitions.length, 3)
+    assert.equal(degraded.competitions.length, 4)
     assert.match(degraded.error || '', /network down/)
 
     // Manual refresh command returns clear status string

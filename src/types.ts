@@ -4,8 +4,9 @@ export type BoardMode = 'auto' | 'public' | 'private'
 export type CompetitionPhase = 'active' | 'closed' | 'unknown'
 export type TriFilter = 'all' | 'yes' | 'no'
 export type PhaseFilter = 'all' | 'active' | 'closed'
-export type SortKey = 'percent' | 'rank' | 'medal' | 'score' | 'deadline' | 'recent'
+export type SortKey = 'percent' | 'rank' | 'medal' | 'score' | 'deadline' | 'recent' | 'iterations'
 export type StatusBarMode = 'summary' | 'errors-only' | 'off'
+export type DefaultAccountScope = 'primary' | 'non-test' | 'all'
 export type ScoreDirection = 'higher' | 'lower' | null
 
 export interface PluginSettings {
@@ -16,6 +17,8 @@ export interface PluginSettings {
   sshTimeoutSec: number
   statusBarMode: StatusBarMode
   dbUsername: string
+  defaultAccountScope: DefaultAccountScope
+  defaultAccount: string
 }
 
 export interface SshRoute {
@@ -29,6 +32,7 @@ export interface KaggleAccount {
   name: string
   teamName: string
   isTest: boolean
+  createdAt?: string | null
 }
 
 export interface CompetitionGroup {
@@ -45,6 +49,19 @@ export interface RankRecord {
   source: string | null
 }
 
+export interface IterationPointRaw {
+  at: string
+  ref?: string | null
+  board?: BoardKind
+  score: number
+  rank?: number | null
+  total?: number | null
+  rankEstimated?: boolean
+  collapsedCount?: number
+  /** True when a historical submission exceeds the official leaderboard score (rescored/invalidated on public or unselected on private). */
+  anomalous?: boolean
+}
+
 export interface AccountBoardResult {
   bestScore: number | null
   bestAt: string | null
@@ -52,6 +69,8 @@ export interface AccountBoardResult {
   rank: RankRecord | null
   medal: MedalTier | null
   unofficialMedal: MedalTier | null
+  iterations?: IterationPointRaw[]
+  scoredSubmissionCount?: number
 }
 
 export interface AccountCompetitionEntry {
@@ -86,6 +105,22 @@ export interface LeaderboardLeader {
   total: number | null
 }
 
+export interface MedalCutoffLine {
+  tier: MedalTier
+  rank: number
+  score: number
+  displayScore: string
+}
+
+export interface BoardMedalCutoffs {
+  board: BoardKind
+  total: number
+  capturedAt: string | null
+  gold: MedalCutoffLine | null
+  silver: MedalCutoffLine | null
+  bronze: MedalCutoffLine | null
+}
+
 export interface CompetitionRecord {
   slug: string
   title: string
@@ -108,6 +143,10 @@ export interface CompetitionRecord {
     public: LeaderboardLeader | null
     private: LeaderboardLeader | null
   }
+  medalCutoffs?: {
+    public: BoardMedalCutoffs | null
+    private: BoardMedalCutoffs | null
+  }
   lastUpdatedAt: string | null
 }
 
@@ -125,6 +164,8 @@ export interface KaggleBoardSnapshot {
   dbLastRefreshAt: string | null
   workspaceUser: string | null
   privateAvailable: boolean
+  defaultAccountScope?: DefaultAccountScope
+  defaultAccount?: string
   accounts: KaggleAccount[]
   groups: CompetitionGroup[]
   competitions: CompetitionRecord[]
@@ -148,6 +189,73 @@ export interface SotaComparison {
   tied: boolean
 }
 
+export interface MedalTierGap {
+  tier: MedalTier
+  cutoffRank: number
+  cutoffScore: number
+  cutoffDisplayScore: string
+  achieved: boolean
+  /** Arithmetic change needed to reach cutoff: cutoffScore - currentScore. */
+  signedScoreDelta: number | null
+  /** Direction-aligned margin: positive = ahead of cutoff, negative = behind cutoff. */
+  scoreMargin: number | null
+  /** currentRank - cutoffRank: positive = ranks behind, <= 0 = ranks ahead/at cutoff. */
+  rankGap: number | null
+}
+
+export interface MedalGapSummary {
+  official: boolean
+  total: number
+  currentTier: MedalTier | null
+  gold: MedalTierGap | null
+  silver: MedalTierGap | null
+  bronze: MedalTierGap | null
+  nextTarget: MedalTierGap | null
+  currentLine: MedalTierGap | null
+}
+
+export interface EvaluatedIterationPoint {
+  index: number
+  at: string
+  ref: string | null
+  board: BoardKind
+  score: number
+  deltaScore: number | null
+  improvedFromPrev: boolean | null
+  rank: number | null
+  total: number | null
+  percent: number | null
+  rankEstimated: boolean
+  /** Positive means rank improved (moved toward #1, e.g. #890 -> #134 => +756). */
+  deltaRank: number | null
+  isNewBest: boolean
+  collapsedCount: number
+  anomalous: boolean
+}
+
+export interface IterationSummary {
+  board: BoardKind
+  totalRawScored: number
+  pointCount: number
+  validPointCount: number
+  anomalousCount: number
+  changeCount: number
+  newBestCount: number
+  spanDays: number | null
+  first: EvaluatedIterationPoint | null
+  best: EvaluatedIterationPoint | null
+  latest: EvaluatedIterationPoint | null
+  deltaScoreBestFromFirst: number | null
+  deltaScoreLatestFromFirst: number | null
+  bestImproved: boolean | null
+  latestImproved: boolean | null
+  deltaRankBestFromFirst: number | null
+  deltaRankLatestFromFirst: number | null
+  deltaPercentBestFromFirst: number | null
+  sparkline: string
+  points: EvaluatedIterationPoint[]
+}
+
 export interface CompetitionAccountView {
   accountId: string
   accountName: string
@@ -169,14 +277,18 @@ export interface CompetitionAccountView {
   otherTotal: number | null
   otherScore: number | null
   lastSyncAt: string | null
+  iteration: IterationSummary | null
 }
 
 export interface EvaluatedCompetition {
   comp: CompetitionRecord
   activeBoard: BoardKind
   bestAccount: CompetitionAccountView | null
+  overallBestAccount: CompetitionAccountView | null
+  overallBestTiedNames: string[]
   participatingAccounts: CompetitionAccountView[]
   sotaComparison: SotaComparison | null
+  medalGap: MedalGapSummary | null
   leader: LeaderboardLeader | null
   top1: boolean
   top5: boolean
@@ -225,6 +337,13 @@ export interface AccountSummaryRow {
   bestCompTitle: string | null
   averagePercent: number | null
   surpassedSota: number
+}
+
+export interface DefaultAccountResolution {
+  accountFilterId: string
+  primaryAccount: KaggleAccount | null
+  scope: DefaultAccountScope
+  scopeLabel: string
 }
 
 export interface StatusBarSummary {

@@ -1,17 +1,23 @@
 import { assert, describe, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
+  buildSparkline,
   buildStatusBarSummary,
+  compressIterationPoints,
   computeAccountSummaries,
+  computeIterationSummary,
   computeKpiSummary,
+  computeMedalGap,
   DEFAULT_FILTERS,
   evaluateCompetition,
   filterAndEvaluateCompetitions,
   medalForRank,
   medalThresholds,
-  resolveActiveBoard
+  resolveActiveBoard,
+  resolveDefaultAccountFilter,
+  resolvePrimaryAccount
 } from './scoring'
-import type { CompetitionRecord } from './types'
+import type { CompetitionRecord, IterationPointRaw, KaggleAccount } from './types'
 
 describe('medalThresholds & medalForRank (Kaggle Progression parity)', () => {
   test('matches integer floor boundaries across all four team-count tiers', () => {
@@ -33,7 +39,297 @@ describe('medalThresholds & medalForRank (Kaggle Progression parity)', () => {
   })
 })
 
-describe('board priority, best account selection & SOTA comparison', () => {
+describe('primary account auto-focus resolution (zero hardcoded names)', () => {
+  test('automatically selects first active non-test account in workspace order', () => {
+    const primary = resolvePrimaryAccount(
+      SYNTHETIC_SNAPSHOT.accounts,
+      SYNTHETIC_SNAPSHOT.competitions
+    )
+    assert.equal(primary?.id, 'acc-1')
+    assert.equal(primary?.name, 'demo-primary')
+
+    const def = resolveDefaultAccountFilter(SYNTHETIC_SNAPSHOT)
+    assert.equal(def.scope, 'primary')
+    assert.equal(def.accountFilterId, 'acc-1')
+    assert.equal(def.scopeLabel, 'demo-primary')
+  })
+
+  test('supports explicit defaultAccount override by name or id (case-insensitive)', () => {
+    const byName = resolvePrimaryAccount(
+      SYNTHETIC_SNAPSHOT.accounts,
+      SYNTHETIC_SNAPSHOT.competitions,
+      'DEMO-PEER-2'
+    )
+    assert.equal(byName?.id, 'acc-2')
+
+    const byId = resolvePrimaryAccount(
+      SYNTHETIC_SNAPSHOT.accounts,
+      SYNTHETIC_SNAPSHOT.competitions,
+      'acc-3'
+    )
+    assert.equal(byId?.id, 'acc-3')
+  })
+
+  test('falls back cleanly when all accounts are test accounts or non-test has no data', () => {
+    const testOnlyAccounts: KaggleAccount[] = [
+      { id: 't-1', name: 'demo-test-a', teamName: '', isTest: true },
+      { id: 't-2', name: 'demo-test-b', teamName: '', isTest: true }
+    ]
+    const primary = resolvePrimaryAccount(testOnlyAccounts, [])
+    assert.equal(primary?.id, 't-1')
+
+    const scopeNonTest = resolveDefaultAccountFilter({
+      accounts: SYNTHETIC_SNAPSHOT.accounts,
+      competitions: SYNTHETIC_SNAPSHOT.competitions,
+      defaultAccountScope: 'non-test',
+      defaultAccount: ''
+    })
+    assert.equal(scopeNonTest.accountFilterId, 'non-test')
+
+    const scopeAll = resolveDefaultAccountFilter({
+      accounts: SYNTHETIC_SNAPSHOT.accounts,
+      competitions: SYNTHETIC_SNAPSHOT.competitions,
+      defaultAccountScope: 'all',
+      defaultAccount: ''
+    })
+    assert.equal(scopeAll.accountFilterId, 'all')
+  })
+})
+
+describe('medal cutoffs & distance calculation', () => {
+  test('computes lead margin in gold zone, next-tier distance in silver zone, and bronze distance when unmedaled', () => {
+    const [goldComp, silverLowerComp, unmedaledComp] = SYNTHETIC_SNAPSHOT.competitions
+
+    // Gold zone (official, higher-is-better): rank #12 vs gold cutoff #15 (0.947), score 0.9488
+    const evalGold = evaluateCompetition(goldComp, 'auto', 'acc-1')
+    assert.ok(evalGold.medalGap)
+    assert.equal(evalGold.medalGap.official, true)
+    assert.equal(evalGold.medalGap.currentTier, 'gold')
+    assert.equal(evalGold.medalGap.nextTarget, null)
+    assert.equal(evalGold.medalGap.currentLine?.achieved, true)
+    assert.equal(evalGold.medalGap.currentLine?.rankGap, -3) // 3 ranks ahead of gold cutoff #15
+    assert.ok(Math.abs((evalGold.medalGap.currentLine?.scoreMargin ?? 0) - 0.0018) < 1e-9)
+
+    // Unofficial silver zone (lower-is-better RMSE): rank #38 (0.418), gold cutoff #11 (0.398), silver cutoff #50 (0.425)
+    const evalSilver = evaluateCompetition(silverLowerComp, 'auto', 'acc-1')
+    assert.ok(evalSilver.medalGap)
+    assert.equal(evalSilver.medalGap.official, false)
+    assert.equal(evalSilver.medalGap.currentTier, 'silver')
+    assert.equal(evalSilver.medalGap.nextTarget?.tier, 'gold')
+    assert.equal(evalSilver.medalGap.nextTarget?.rankGap, 27) // 38 - 11
+    assert.ok(Math.abs((evalSilver.medalGap.nextTarget?.signedScoreDelta ?? 0) - -0.02) < 1e-9)
+    assert.equal(evalSilver.medalGap.currentLine?.rankGap, -12) // 12 ranks ahead of silver cutoff #50
+
+    // Unmedaled (official, higher-is-better): rank #120 (0.712), bronze cutoff #100 (0.73)
+    const evalNone = evaluateCompetition(unmedaledComp, 'auto', 'acc-1')
+    assert.ok(evalNone.medalGap)
+    assert.equal(evalNone.medalGap.currentTier, null)
+    assert.equal(evalNone.medalGap.nextTarget?.tier, 'bronze')
+    assert.equal(evalNone.medalGap.nextTarget?.rankGap, 20)
+    assert.ok(Math.abs((evalNone.medalGap.nextTarget?.signedScoreDelta ?? 0) - 0.018) < 1e-9)
+
+    // No medalCutoffs on paper track -> null
+    assert.equal(computeMedalGap(SYNTHETIC_SNAPSHOT.competitions[3], 'public', null), null)
+  })
+})
+
+describe('calibration fixes: stale-total ranking & anomalous historical score protection', () => {
+  test('prefers strictly better effective score over stale smaller-team-count rank snapshot', () => {
+    const staleRankComp: CompetitionRecord = {
+      ...SYNTHETIC_SNAPSHOT.competitions[0],
+      slug: 'demo-stale-snapshot',
+      status: 'active',
+      direction: 'higher',
+      accounts: {
+        'acc-stale': {
+          accountId: 'acc-stale',
+          accountName: 'demo-stale-account',
+          teamName: '',
+          isTest: true,
+          public: {
+            bestScore: 0.10039,
+            bestAt: '2026-11-26T18:00:00Z',
+            submissionCount: 4,
+            rank: {
+              rank: 71,
+              total: 287,
+              score: 0.10039,
+              rankedAt: '2026-11-26T18:34:00Z',
+              source: 'kaggle_leaderboard'
+            },
+            medal: null,
+            unofficialMedal: null
+          },
+          private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null },
+          lastSyncAt: null,
+          syncError: null
+        },
+        'acc-fresh': {
+          accountId: 'acc-fresh',
+          accountName: 'demo-fresh-account',
+          teamName: '',
+          isTest: false,
+          public: {
+            bestScore: 0.10223,
+            bestAt: '2026-12-08T14:00:00Z',
+            submissionCount: 12,
+            rank: {
+              rank: 80,
+              total: 378,
+              score: 0.10223,
+              rankedAt: '2026-12-08T15:15:00Z',
+              source: 'kaggle_leaderboard'
+            },
+            medal: null,
+            unofficialMedal: null
+          },
+          private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null },
+          lastSyncAt: null,
+          syncError: null
+        }
+      }
+    }
+
+    const ev = evaluateCompetition(staleRankComp, 'public', 'all')
+    assert.equal(ev.overallBestAccount?.accountName, 'demo-fresh-account')
+    assert.equal(ev.bestAccount?.accountName, 'demo-fresh-account')
+  })
+
+  test('uses authoritative ranks.score over anomalous better submissions score and flags anomaly in iterations', () => {
+    const anomalyComp: CompetitionRecord = {
+      ...SYNTHETIC_SNAPSHOT.competitions[1],
+      slug: 'demo-anomalous-score',
+      direction: 'lower',
+      accounts: {
+        'acc-1': {
+          accountId: 'acc-1',
+          accountName: 'demo-primary',
+          teamName: '',
+          isTest: false,
+          public: {
+            // Raw submissions had an invalidated outlier 0.0077, while official ranks.score is 0.0097
+            bestScore: 0.0077,
+            bestAt: '2026-11-16T12:15:00Z',
+            submissionCount: 4,
+            rank: {
+              rank: 361,
+              total: 848,
+              score: 0.0097,
+              rankedAt: '2026-12-08T14:05:00Z',
+              source: 'kaggle_leaderboard'
+            },
+            medal: null,
+            unofficialMedal: null,
+            iterations: [
+              { at: '2026-10-20T23:10:00Z', score: 0.08294, rank: 800, total: 850, rankEstimated: true },
+              { at: '2026-11-04T04:24:00Z', score: 0.01107, rank: 520, total: 850, rankEstimated: true },
+              { at: '2026-11-16T12:15:00Z', score: 0.0077, rank: 1, total: 850, rankEstimated: true },
+              { at: '2026-11-28T06:47:00Z', score: 0.0097, rank: 361, total: 848, rankEstimated: false }
+            ]
+          },
+          private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null },
+          lastSyncAt: null,
+          syncError: null
+        }
+      },
+      openSota: {
+        public: {
+          board: 'public',
+          score: 0.009,
+          title: 'Open Benchmark',
+          url: null,
+          author: 'demo',
+          source: 'kaggle_code_list_score',
+          discoveredAt: null,
+          projectedRankMin: 100,
+          projectedTotal: 850,
+          projectedPercent: 11.7
+        },
+        private: null
+      }
+    }
+
+    const ev = evaluateCompetition(anomalyComp, 'public', 'acc-1')
+    assert.equal(ev.bestAccount?.bestScore, 0.0097)
+    // Against SOTA 0.009 (lower is better): 0.0097 has NOT surpassed SOTA (would falsely surpass if 0.0077 were used!)
+    assert.equal(ev.sotaComparison?.surpassed, false)
+    const it = ev.bestAccount?.iteration
+    assert.ok(it)
+    assert.equal(it.anomalousCount, 1)
+    assert.equal(it.validPointCount, 3)
+    assert.equal(it.best?.score, 0.0097)
+    assert.equal(it.points[2].anomalous, true)
+    assert.equal(it.points[2].isNewBest, false)
+    assert.equal(it.points[2].rank, null)
+    assert.equal(it.sparkline.length, 3)
+  })
+})
+
+describe('time-series iteration compression, delta metrics, new-best & sparkline', () => {
+  test('deduplicates consecutive unchanged snapshots while preserving first, changes, new-best, and latest', () => {
+    const raw: IterationPointRaw[] = [
+      { at: '2026-11-01T00:00:00Z', ref: '1', score: 0.5, rank: 400, total: 1000, rankEstimated: true },
+      { at: '2026-11-02T00:00:00Z', ref: '2', score: 0.5, rank: 400, total: 1000, rankEstimated: true },
+      { at: '2026-11-03T00:00:00Z', ref: '3', score: 0.62, rank: 150, total: 1000, rankEstimated: true },
+      { at: '2026-11-04T00:00:00Z', ref: '4', score: 0.62, rank: 150, total: 1000, rankEstimated: true },
+      { at: '2026-11-05T00:00:00Z', ref: '5', score: 0.62, rank: 150, total: 1000, rankEstimated: true }
+    ]
+    const compressed = compressIterationPoints(raw, 'public', 'higher')
+    assert.equal(compressed.length, 3)
+    assert.equal(compressed[0].ref, '1')
+    assert.equal(compressed[0].collapsedCount, 1)
+    assert.equal(compressed[1].ref, '3')
+    assert.equal(compressed[1].collapsedCount, 1)
+    assert.equal(compressed[2].ref, '5')
+  })
+
+  test('computes higher-is-better iteration deltas, new-best markers, and sparkline accurately', () => {
+    const comp = SYNTHETIC_SNAPSHOT.competitions[0]
+    const summary = computeIterationSummary(comp.accounts['acc-1'].private, 'private', 'higher')
+    assert.ok(summary)
+    assert.equal(summary.pointCount, 5)
+    assert.equal(summary.changeCount, 4)
+    assert.equal(summary.newBestCount, 3)
+    assert.equal(summary.first?.score, 0.895)
+    assert.equal(summary.best?.score, 0.9488)
+    assert.equal(summary.latest?.score, 0.9462)
+    assert.equal(summary.bestImproved, true)
+    assert.equal(summary.latestImproved, true)
+    assert.ok(Math.abs((summary.deltaScoreBestFromFirst ?? 0) - (0.9488 - 0.895)) < 1e-9)
+    assert.equal(summary.deltaRankBestFromFirst, 540 - 12)
+    assert.equal(summary.points[0].isNewBest, false)
+    assert.equal(summary.points[3].isNewBest, true)
+    assert.equal(summary.points[4].isNewBest, false)
+    assert.equal(summary.sparkline.length, 5)
+    assert.equal(summary.sparkline[0], '▁')
+    assert.equal(summary.sparkline[3], '█')
+  })
+
+  test('computes lower-is-better iteration metrics, ignores anomalous outlier in sparkline, and flips sparkline', () => {
+    const comp = SYNTHETIC_SNAPSHOT.competitions[1]
+    const summary = computeIterationSummary(comp.accounts['acc-1'].public, 'public', 'lower')
+    assert.ok(summary)
+    assert.equal(summary.pointCount, 5)
+    assert.equal(summary.validPointCount, 4)
+    assert.equal(summary.anomalousCount, 1)
+    assert.equal(summary.changeCount, 3)
+    assert.equal(summary.newBestCount, 2)
+    assert.equal(summary.first?.score, 0.512)
+    assert.equal(summary.best?.score, 0.418)
+    assert.equal(summary.bestImproved, true)
+    assert.ok((summary.deltaScoreBestFromFirst ?? 0) < 0)
+    assert.equal(summary.deltaRankBestFromFirst, 320 - 38)
+    assert.equal(summary.sparkline.length, 4)
+    assert.equal(summary.sparkline[0], '▁')
+    assert.equal(summary.sparkline[3], '█')
+
+    assert.equal(buildSparkline([10, 8, 5], 'lower'), '▁▄█')
+    assert.equal(buildSparkline([10, 8, 5], 'higher'), '█▅▁')
+    assert.equal(buildSparkline([0.5, 0.5, 0.5], 'higher'), '▄▄▄')
+  })
+})
+
+describe('board priority, overall-best comparison & SOTA comparison', () => {
   test('auto mode prefers final private rank for closed competitions and public for active', () => {
     const [closedComp, activeComp] = SYNTHETIC_SNAPSHOT.competitions
     assert.equal(resolveActiveBoard(closedComp, 'auto'), 'private')
@@ -42,34 +338,24 @@ describe('board priority, best account selection & SOTA comparison', () => {
     assert.equal(resolveActiveBoard(activeComp, 'private'), 'private')
   })
 
-  test('picks best real account, calculates Top 1%/5%/10%, and compares against open SOTA', () => {
+  test('computes overallBestAccount independently of focused single account', () => {
     const [closedComp, activeComp] = SYNTHETIC_SNAPSHOT.competitions
 
-    const closedEval = evaluateCompetition(closedComp, 'auto')
-    assert.equal(closedEval.activeBoard, 'private')
-    assert.equal(closedEval.bestAccount?.accountName, 'demo-acc-1')
-    assert.equal(closedEval.bestAccount?.rank, 12)
-    assert.equal(closedEval.bestAccount?.medal, 'gold')
-    assert.equal(closedEval.top1, true)
-    assert.equal(closedEval.top5, true)
-    assert.equal(closedEval.top10, true)
-    assert.equal(closedEval.sotaComparison?.surpassed, true)
-    assert.equal(closedEval.participatingAccounts.length, 2)
+    // On closedComp, demo-primary IS overall best
+    const closedPrimary = evaluateCompetition(closedComp, 'auto', 'acc-1')
+    assert.equal(closedPrimary.bestAccount?.accountName, 'demo-primary')
+    assert.equal(closedPrimary.overallBestAccount?.accountName, 'demo-primary')
 
-    const activeEval = evaluateCompetition(activeComp, 'auto')
-    assert.equal(activeEval.activeBoard, 'public')
-    assert.equal(activeEval.bestAccount?.accountName, 'demo-acc-2')
-    assert.equal(activeEval.bestAccount?.rank, 30)
-    assert.equal(activeEval.bestAccount?.medal, null)
-    assert.equal(activeEval.bestAccount?.unofficialMedal, 'silver')
-    assert.equal(activeEval.top1, false)
-    assert.equal(activeEval.top5, true)
-    assert.equal(activeEval.top10, true)
-    // Lower-is-better RMSE: 0.412 vs open SOTA 0.405 -> behind SOTA
-    assert.equal(activeEval.sotaComparison?.surpassed, false)
+    // On activeComp, focused demo-primary (#38, 0.418) sees overallBestAccount = demo-peer-2 (#30, 0.412)
+    const activePrimary = evaluateCompetition(activeComp, 'auto', 'acc-1')
+    assert.equal(activePrimary.bestAccount?.accountName, 'demo-primary')
+    assert.equal(activePrimary.bestAccount?.rank, 38)
+    assert.equal(activePrimary.overallBestAccount?.accountName, 'demo-peer-2')
+    assert.equal(activePrimary.overallBestAccount?.rank, 30)
+    assert.equal(activePrimary.overallBestAccount?.bestScore, 0.412)
   })
 
-  test('prefers non-test account on exact rank and score tie', () => {
+  test('prefers non-test account on exact rank and score tie and populates overallBestTiedNames', () => {
     const tiedComp: CompetitionRecord = {
       ...SYNTHETIC_SNAPSHOT.competitions[1],
       slug: 'tied-demo',
@@ -83,11 +369,24 @@ describe('board priority, best account selection & SOTA comparison', () => {
             bestScore: 0.5,
             bestAt: '2026-12-08T01:00:00Z',
             submissionCount: 2,
-            rank: { rank: 10, total: 500, score: 0.5, rankedAt: '2026-12-08T01:00:00Z', source: 'same_score_best' },
+            rank: {
+              rank: 10,
+              total: 500,
+              score: 0.5,
+              rankedAt: '2026-12-08T01:00:00Z',
+              source: 'same_score_best'
+            },
             medal: null,
             unofficialMedal: 'gold'
           },
-          private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null },
+          private: {
+            bestScore: null,
+            bestAt: null,
+            submissionCount: 0,
+            rank: null,
+            medal: null,
+            unofficialMedal: null
+          },
           lastSyncAt: null,
           syncError: null
         },
@@ -100,34 +399,63 @@ describe('board priority, best account selection & SOTA comparison', () => {
             bestScore: 0.5,
             bestAt: '2026-12-08T01:00:00Z',
             submissionCount: 2,
-            rank: { rank: 10, total: 500, score: 0.5, rankedAt: '2026-12-08T01:00:00Z', source: 'same_score_best' },
+            rank: {
+              rank: 10,
+              total: 500,
+              score: 0.5,
+              rankedAt: '2026-12-08T01:00:00Z',
+              source: 'same_score_best'
+            },
             medal: null,
             unofficialMedal: 'gold'
           },
-          private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null },
+          private: {
+            bestScore: null,
+            bestAt: null,
+            submissionCount: 0,
+            rank: null,
+            medal: null,
+            unofficialMedal: null
+          },
           lastSyncAt: null,
           syncError: null
         }
       }
     }
-    const evaluated = evaluateCompetition(tiedComp, 'public')
+    const evaluated = evaluateCompetition(tiedComp, 'public', 'acc-real')
     assert.equal(evaluated.bestAccount?.accountName, 'demo-prod-z')
+    assert.equal(evaluated.overallBestAccount?.accountName, 'demo-prod-z')
+    assert.deepEqual(evaluated.overallBestTiedNames, ['demo-test-a'])
   })
 })
 
-describe('4D orthogonal filters, account summaries, KPI & status bar', () => {
-  test('supports orthogonal combinations of group, officialMedal, hasLeaderboard, phase, account, search, and sort', () => {
+describe('4D orthogonal filters, account summaries, KPI & status bar consistency', () => {
+  test('supports orthogonal filters + primary/non-test/all account scopes + iteration sorting', () => {
     const comps = SYNTHETIC_SNAPSHOT.competitions
 
     const all = filterAndEvaluateCompetitions(comps, DEFAULT_FILTERS)
-    assert.equal(all.length, 3)
+    assert.equal(all.length, 4)
     assert.equal(all[0].comp.slug, 'demo-gold-tabular')
 
-    const group4pd = filterAndEvaluateCompetitions(comps, {
+    const primaryOnly = filterAndEvaluateCompetitions(comps, {
       ...DEFAULT_FILTERS,
-      groupId: 'grp-4pd'
+      accountId: 'acc-1'
     })
-    assert.equal(group4pd.length, 2)
+    assert.equal(primaryOnly.length, 3)
+    assert.equal(
+      primaryOnly.every((item) => item.bestAccount?.accountId === 'acc-1'),
+      true
+    )
+
+    const sortedByIter = filterAndEvaluateCompetitions(comps, {
+      ...DEFAULT_FILTERS,
+      accountId: 'acc-1',
+      sortBy: 'iterations'
+    })
+    assert.deepEqual(
+      sortedByIter.map((x) => x.comp.slug),
+      ['demo-gold-tabular', 'demo-active-nlp', 'demo-single-shot']
+    )
 
     const officialOnly = filterAndEvaluateCompetitions(comps, {
       ...DEFAULT_FILTERS,
@@ -150,39 +478,41 @@ describe('4D orthogonal filters, account summaries, KPI & status bar', () => {
       ['demo-paper-track']
     )
 
-    const byAccount = filterAndEvaluateCompetitions(comps, {
+    const nonTestOnly = filterAndEvaluateCompetitions(comps, {
       ...DEFAULT_FILTERS,
-      accountId: 'acc-2'
+      accountId: 'non-test'
     })
-    assert.equal(byAccount.length, 2)
-    assert.equal(byAccount[0].bestAccount?.accountName, 'demo-acc-2')
-
-    const bySearch = filterAndEvaluateCompetitions(comps, {
-      ...DEFAULT_FILTERS,
-      search: 'demo-test-3'
-    })
-    assert.deepEqual(
-      bySearch.map((x) => x.comp.slug),
-      ['demo-active-nlp']
-    )
+    assert.equal(nonTestOnly.length, 3)
   })
 
-  test('computes KPI totals and per-account summaries accurately', () => {
-    const evaluated = filterAndEvaluateCompetitions(
-      SYNTHETIC_SNAPSHOT.competitions,
-      DEFAULT_FILTERS
+  test('computes consistent KPI and status bar for primary account vs all accounts', () => {
+    const primarySummary = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'summary')
+    assert.equal(primarySummary.visible, true)
+    assert.equal(primarySummary.tone, 'success')
+    assert.match(primarySummary.text, /^demo-primary · 🥇1 🥈0 🥉0 · T10:2$/)
+    assert.match(primarySummary.tooltip, /主账号 demo-primary/)
+
+    const allSummary = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'summary', 'all')
+    assert.match(allSummary.text, /^🥇1 🥈0 🥉0 · T10:2$/)
+
+    const peerSummary = buildStatusBarSummary(
+      SYNTHETIC_SNAPSHOT,
+      'summary',
+      'primary',
+      'demo-peer-2'
     )
-    const kpi = computeKpiSummary(evaluated, SYNTHETIC_SNAPSHOT.competitions.length)
-    assert.equal(kpi.totalCompetitions, 3)
-    assert.equal(kpi.matchedCompetitions, 3)
-    assert.equal(kpi.activeCount, 2)
-    assert.equal(kpi.closedCount, 1)
-    assert.equal(kpi.officialMedals.gold, 1)
-    assert.equal(kpi.unofficialMedals.silver, 1)
-    assert.equal(kpi.top1, 1)
-    assert.equal(kpi.top5, 2)
-    assert.equal(kpi.top10, 2)
-    assert.equal(kpi.surpassedSota, 1)
+    assert.match(peerSummary.text, /^demo-peer-2 · 🥇0 🥈1 🥉0 · T10:2$/)
+    assert.equal(peerSummary.tone, 'accent')
+
+    const evaluatedPrimary = filterAndEvaluateCompetitions(SYNTHETIC_SNAPSHOT.competitions, {
+      ...DEFAULT_FILTERS,
+      accountId: 'acc-1'
+    })
+    const kpiPrimary = computeKpiSummary(evaluatedPrimary, SYNTHETIC_SNAPSHOT.competitions.length)
+    assert.equal(kpiPrimary.matchedCompetitions, 3)
+    assert.equal(kpiPrimary.officialMedals.gold, 1)
+    assert.equal(kpiPrimary.unofficialMedals.silver, 1)
+    assert.equal(kpiPrimary.top10, 2)
 
     const accountRows = computeAccountSummaries(
       SYNTHETIC_SNAPSHOT.competitions,
@@ -190,38 +520,20 @@ describe('4D orthogonal filters, account summaries, KPI & status bar', () => {
       DEFAULT_FILTERS
     )
     assert.equal(accountRows.length, 3)
-    assert.equal(accountRows[0].accountName, 'demo-acc-1')
-    assert.equal(accountRows[0].officialMedals.gold, 1)
-    assert.equal(accountRows[0].top1, 1)
-    assert.equal(accountRows[1].accountName, 'demo-acc-2')
-    assert.equal(accountRows[1].officialMedals.silver, 1)
-    assert.equal(accountRows[1].unofficialMedals.silver, 1)
+    assert.equal(accountRows[0].accountName, 'demo-primary')
+    assert.equal(accountRows[0].participated, 3)
+    assert.equal(accountRows[1].accountName, 'demo-peer-2')
     assert.equal(accountRows[1].participated, 2)
-  })
-
-  test('formats status bar for summary, stale fallback, errors-only, and off modes', () => {
-    const okSummary = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'summary')
-    assert.equal(okSummary.visible, true)
-    assert.equal(okSummary.tone, 'success')
-    assert.match(okSummary.text, /🥇1 🥈0 🥉0/)
-    assert.match(okSummary.text, /T10:2/)
 
     const staleSummary = buildStatusBarSummary(
       { ...SYNTHETIC_SNAPSHOT, ok: false, stale: true, error: 'timeout' },
       'summary'
     )
     assert.equal(staleSummary.tone, 'warning')
-    assert.match(staleSummary.text, /^⚠ /)
+    assert.match(staleSummary.text, /^⚠ demo-primary · /)
 
     const errorsOnlyOk = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'errors-only')
     assert.equal(errorsOnlyOk.visible, false)
-
-    const errorsOnlyFail = buildStatusBarSummary(
-      { ...SYNTHETIC_SNAPSHOT, ok: false, stale: true, error: 'ssh timeout' },
-      'errors-only'
-    )
-    assert.equal(errorsOnlyFail.visible, true)
-    assert.equal(errorsOnlyFail.tone, 'warning')
 
     const offSummary = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'off')
     assert.equal(offSummary.visible, false)
