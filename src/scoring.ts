@@ -5,7 +5,10 @@ import type {
   BoardKind,
   BoardMode,
   CompetitionAccountView,
+  CompetitionPhase,
   CompetitionRecord,
+  DeadlineInfo,
+  DeadlineUrgency,
   DefaultAccountResolution,
   DefaultAccountScope,
   EvaluatedCompetition,
@@ -24,6 +27,7 @@ import type {
   ScoreDirection,
   SortKey,
   SotaComparison,
+  SotaStatus,
   StatusBarMode,
   StatusBarSummary
 } from './types'
@@ -36,7 +40,7 @@ export const DEFAULT_FILTERS: FilterState = {
   boardMode: 'auto',
   accountId: 'all',
   search: '',
-  sortBy: 'percent'
+  sortBy: 'official-deadline'
 }
 
 const MEDAL_PRIORITY: Record<MedalTier, number> = {
@@ -835,16 +839,147 @@ export function compareAccountViews(
   return a.accountName.localeCompare(b.accountName)
 }
 
+function formatShortIsoDate(iso: string | null, ts: number | null, nowMs: number): string | null {
+  if (!iso || ts === null) return null
+  const d = new Date(ts)
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(d.getUTCDate()).padStart(2, '0')
+  const nowYear = new Date(nowMs).getUTCFullYear()
+  const diffDays = Math.abs(ts - nowMs) / 86_400_000
+  if (d.getUTCFullYear() !== nowYear && diffDays > 270) {
+    return `${d.getUTCFullYear()}-${mm}-${dd}`
+  }
+  return `${mm}-${dd}`
+}
+
+export function computeDeadlineInfo(
+  deadline: string | null,
+  status: CompetitionPhase,
+  nowMs: number = Date.now()
+): DeadlineInfo {
+  const ts = deadlineTimestamp(deadline)
+  const shortDate = formatShortIsoDate(deadline, ts, nowMs)
+
+  if (status === 'closed') {
+    return {
+      iso: deadline,
+      timestampMs: ts,
+      remainingMs: ts !== null ? ts - nowMs : null,
+      label: '已截止',
+      shortDate,
+      urgency: 'closed'
+    }
+  }
+
+  if (ts === null) {
+    return {
+      iso: deadline,
+      timestampMs: null,
+      remainingMs: null,
+      label: status === 'active' ? '待定截止' : '未知截止',
+      shortDate: null,
+      urgency: 'unknown'
+    }
+  }
+
+  const remainingMs = ts - nowMs
+  if (remainingMs <= 0) {
+    return {
+      iso: deadline,
+      timestampMs: ts,
+      remainingMs,
+      label: '已截止',
+      shortDate,
+      urgency: 'closed'
+    }
+  }
+
+  if (remainingMs < 3_600_000) {
+    const mins = Math.max(1, Math.ceil(remainingMs / 60_000))
+    return {
+      iso: deadline,
+      timestampMs: ts,
+      remainingMs,
+      label: `剩 ${mins} 分钟`,
+      shortDate,
+      urgency: 'urgent'
+    }
+  }
+
+  if (remainingMs < 48 * 3_600_000) {
+    const hours = Math.max(1, Math.ceil(remainingMs / 3_600_000))
+    return {
+      iso: deadline,
+      timestampMs: ts,
+      remainingMs,
+      label: `剩 ${hours} 小时`,
+      shortDate,
+      urgency: 'urgent'
+    }
+  }
+
+  const days = Math.ceil(remainingMs / 86_400_000)
+  const urgency: DeadlineUrgency = days <= 7 ? 'urgent' : days <= 30 ? 'soon' : 'normal'
+  return {
+    iso: deadline,
+    timestampMs: ts,
+    remainingMs,
+    label: `剩 ${days} 天`,
+    shortDate,
+    urgency
+  }
+}
+
 export function compareWithSota(
   comp: CompetitionRecord,
   activeBoard: BoardKind,
   bestScore: number | null
-): SotaComparison | null {
+): SotaComparison {
   const sota = comp.openSota[activeBoard]
-  if (!sota) return null
-  if (bestScore === null || comp.direction === null) {
-    return { sota, delta: null, surpassed: null, tied: false }
+  if (!sota) {
+    return {
+      sota: null,
+      status: 'none',
+      delta: null,
+      deltaScore: null,
+      deltaText: null,
+      advantageDelta: null,
+      surpassed: null,
+      tied: false,
+      sotaScore: null,
+      projectedRank: null,
+      projectedTotal: null,
+      projectedPercent: null,
+      author: null,
+      title: null,
+      url: null
+    }
   }
+
+  const base = {
+    sota,
+    sotaScore: sota.score,
+    projectedRank: sota.projectedRankMin ?? null,
+    projectedTotal: sota.projectedTotal ?? null,
+    projectedPercent: sota.projectedPercent ?? null,
+    author: sota.author ?? null,
+    title: sota.title ?? null,
+    url: sota.url ?? null
+  }
+
+  if (bestScore === null || comp.direction === null) {
+    return {
+      ...base,
+      status: 'unranked',
+      delta: null,
+      deltaScore: null,
+      deltaText: null,
+      advantageDelta: null,
+      surpassed: null,
+      tied: false
+    }
+  }
+
   const delta = bestScore - sota.score
   const tied = Math.abs(delta) <= SCORE_EPS
   const surpassed = tied
@@ -852,7 +987,19 @@ export function compareWithSota(
     : comp.direction === 'higher'
       ? bestScore > sota.score
       : bestScore < sota.score
-  return { sota, delta, surpassed, tied }
+  const advantageDelta = comp.direction === 'higher' ? delta : -delta
+  const status: SotaStatus = tied ? 'tied' : surpassed ? 'beat' : 'behind'
+
+  return {
+    ...base,
+    status,
+    delta,
+    deltaScore: delta,
+    deltaText: formatSignedDelta(delta),
+    advantageDelta,
+    surpassed,
+    tied
+  }
 }
 
 function areViewsTiedForBest(
@@ -872,7 +1019,8 @@ function areViewsTiedForBest(
 export function evaluateCompetition(
   comp: CompetitionRecord,
   boardMode: BoardMode,
-  accountFilterId = 'all'
+  accountFilterId = 'all',
+  nowMs: number = Date.now()
 ): EvaluatedCompetition {
   const activeBoard = resolveActiveBoard(comp, boardMode, accountFilterId)
   const allEntries = Object.values(comp.accounts)
@@ -911,6 +1059,7 @@ export function evaluateCompetition(
         ? scopedViews[0] ?? null
         : null
 
+  const deadlineInfo = computeDeadlineInfo(comp.deadline, comp.status, nowMs)
   const sotaComparison = compareWithSota(comp, activeBoard, bestAccount?.bestScore ?? null)
   const medalGap = computeMedalGap(comp, activeBoard, bestAccount)
   const leader = comp.leader[activeBoard] ?? null
@@ -919,6 +1068,7 @@ export function evaluateCompetition(
   return {
     comp,
     activeBoard,
+    deadlineInfo,
     bestAccount,
     overallBestAccount,
     overallBestTiedNames,
@@ -984,12 +1134,41 @@ function deadlineTimestamp(iso: string | null): number | null {
   return Number.isFinite(ms) ? ms : null
 }
 
+function phaseSortOrder(status: CompetitionPhase): number {
+  if (status === 'active') return 0
+  if (status === 'closed') return 1
+  return 2
+}
+
 export function sortEvaluatedCompetitions(
   items: EvaluatedCompetition[],
   sortBy: SortKey
 ): EvaluatedCompetition[] {
   const sorted = [...items]
   sorted.sort((a, b) => {
+    if (sortBy === 'official-deadline') {
+      const aPhase = phaseSortOrder(a.comp.status)
+      const bPhase = phaseSortOrder(b.comp.status)
+      if (aPhase !== bPhase) return aPhase - bPhase
+
+      const aOfficial = a.comp.awardsMedals === true ? 0 : 1
+      const bOfficial = b.comp.awardsMedals === true ? 0 : 1
+      if (aOfficial !== bOfficial) return aOfficial - bOfficial
+
+      const at = deadlineTimestamp(a.comp.deadline)
+      const bt = deadlineTimestamp(b.comp.deadline)
+      if (at === null && bt !== null) return 1
+      if (at !== null && bt === null) return -1
+      if (at !== null && bt !== null && at !== bt) {
+        return aPhase === 0 ? at - bt : bt - at
+      }
+
+      const ap = a.bestAccount?.percent ?? Number.POSITIVE_INFINITY
+      const bp = b.bestAccount?.percent ?? Number.POSITIVE_INFINITY
+      if (ap !== bp) return ap - bp
+      return a.comp.title.localeCompare(b.comp.title)
+    }
+
     if (sortBy === 'iterations') {
       const ac = a.bestAccount?.iteration?.changeCount ?? -1
       const bc = b.bestAccount?.iteration?.changeCount ?? -1
@@ -1077,12 +1256,13 @@ export function sortEvaluatedCompetitions(
 
 export function filterAndEvaluateCompetitions(
   competitions: readonly CompetitionRecord[],
-  filters: FilterState
+  filters: FilterState,
+  nowMs: number = Date.now()
 ): EvaluatedCompetition[] {
   const result: EvaluatedCompetition[] = []
   for (const comp of competitions) {
     if (!matchesOrthogonalFilters(comp, filters)) continue
-    const evaluated = evaluateCompetition(comp, filters.boardMode, filters.accountId)
+    const evaluated = evaluateCompetition(comp, filters.boardMode, filters.accountId, nowMs)
     if (filters.accountId && filters.accountId !== 'all') {
       const entries = selectScopedEntries(comp, filters.accountId)
       const participated = entries.some((entry) =>
@@ -1130,9 +1310,13 @@ export function computeKpiSummary(
     if (item.top5) top5 += 1
     if (item.top10) top10 += 1
 
-    if (item.sotaComparison && item.bestAccount?.bestScore !== null && item.bestAccount) {
+    if (
+      item.sotaComparison.status !== 'none' &&
+      item.bestAccount?.bestScore !== null &&
+      item.bestAccount
+    ) {
       withSota += 1
-      if (item.sotaComparison.surpassed) surpassedSota += 1
+      if (item.sotaComparison.status === 'beat') surpassedSota += 1
     }
   }
 
@@ -1213,7 +1397,7 @@ export function computeAccountSummaries(
       }
 
       const sotaCmp = compareWithSota(comp, activeBoard, view.bestScore)
-      if (sotaCmp?.surpassed) surpassedSota += 1
+      if (sotaCmp.status === 'beat') surpassedSota += 1
     }
 
     rows.push({

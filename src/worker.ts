@@ -211,13 +211,12 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
     const settings = await readPluginSettings(orca)
     const nextSettingsKey = settingsKey(settings)
 
-    if (
-      !force &&
-      lastSnapshot &&
-      lastSnapshot.ok &&
-      lastSettingsKey === nextSettingsKey &&
-      now() - lastSnapshot.collectedAt < CACHE_TTL_MS
-    ) {
+    if (!force && lastSnapshot && lastSnapshot.ok && lastSettingsKey === nextSettingsKey) {
+      if (now() - lastSnapshot.collectedAt >= CACHE_TTL_MS && !inFlight && !disposed) {
+        void collect(true).catch((err) => {
+          log(`background revalidate error: ${err instanceof Error ? err.message : String(err)}`)
+        })
+      }
       return lastSnapshot
     }
 

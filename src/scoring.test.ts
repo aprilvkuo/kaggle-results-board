@@ -8,8 +8,11 @@ import {
   computeIterationSummary,
   computeKpiSummary,
   computeMedalGap,
+  compareWithSota,
+  computeDeadlineInfo,
   DEFAULT_FILTERS,
   evaluateCompetition,
+  sortEvaluatedCompetitions,
   filterAndEvaluateCompetitions,
   medalForRank,
   medalThresholds,
@@ -433,9 +436,13 @@ describe('4D orthogonal filters, account summaries, KPI & status bar consistency
   test('supports orthogonal filters + primary/non-test/all account scopes + iteration sorting', () => {
     const comps = SYNTHETIC_SNAPSHOT.competitions
 
+    assert.equal(DEFAULT_FILTERS.sortBy, 'official-deadline')
     const all = filterAndEvaluateCompetitions(comps, DEFAULT_FILTERS)
     assert.equal(all.length, 4)
-    assert.equal(all[0].comp.slug, 'demo-gold-tabular')
+    // Default official-deadline puts active competitions before closed ones
+    assert.equal(all[0].comp.status, 'active')
+    const byPercent = filterAndEvaluateCompetitions(comps, { ...DEFAULT_FILTERS, sortBy: 'percent' })
+    assert.equal(byPercent[0].comp.slug, 'demo-gold-tabular')
 
     const primaryOnly = filterAndEvaluateCompetitions(comps, {
       ...DEFAULT_FILTERS,
@@ -537,5 +544,147 @@ describe('4D orthogonal filters, account summaries, KPI & status bar consistency
 
     const offSummary = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'off')
     assert.equal(offSummary.visible, false)
+  })
+})
+
+describe('v0.3.0 official-deadline default sorting, deadline countdown & structured OpenSOTA', () => {
+  function makeStubComp(overrides: Partial<CompetitionRecord>): CompetitionRecord {
+    return {
+      slug: 'stub',
+      title: 'Stub Competition',
+      url: 'https://www.kaggle.com/competitions/stub',
+      metric: 'AUC',
+      direction: 'higher',
+      deadline: '2026-12-20T23:59:00Z',
+      teamCount: 1000,
+      status: 'active',
+      awardsMedals: false,
+      hasLeaderboard: true,
+      groupIds: ['grp-4pd'],
+      groupNames: ['4pd 榜单 v0'],
+      accounts: {},
+      openSota: { public: null, private: null },
+      leader: { public: null, private: null },
+      lastUpdatedAt: '2026-12-08T00:00:00Z',
+      ...overrides
+    }
+  }
+
+  test('sorts active before closed, official medals first, active deadline asc, closed deadline desc, missing deadline last', () => {
+    const nowMs = Date.parse('2026-12-09T00:00:00Z')
+    const comps: CompetitionRecord[] = [
+      makeStubComp({ slug: 'closed-unofficial-old', title: 'Closed Unofficial Old', status: 'closed', awardsMedals: false, deadline: '2026-09-01T00:00:00Z' }),
+      makeStubComp({ slug: 'closed-official-old', title: 'Closed Official Old', status: 'closed', awardsMedals: true, deadline: '2026-10-01T00:00:00Z' }),
+      makeStubComp({ slug: 'closed-official-recent', title: 'Closed Official Recent', status: 'closed', awardsMedals: true, deadline: '2026-11-20T00:00:00Z' }),
+      makeStubComp({ slug: 'active-unofficial-later', title: 'Active Unofficial Later', status: 'active', awardsMedals: false, deadline: '2027-01-15T00:00:00Z' }),
+      makeStubComp({ slug: 'active-unofficial-soon', title: 'Active Unofficial Soon', status: 'active', awardsMedals: false, deadline: '2026-12-12T00:00:00Z' }),
+      makeStubComp({ slug: 'active-unofficial-nodl', title: 'Active Unofficial NoDL', status: 'active', awardsMedals: false, deadline: null }),
+      makeStubComp({ slug: 'active-official-later', title: 'Active Official Later', status: 'active', awardsMedals: true, deadline: '2027-01-20T00:00:00Z' }),
+      makeStubComp({ slug: 'active-official-soon', title: 'Active Official Soon', status: 'active', awardsMedals: true, deadline: '2026-12-14T00:00:00Z' }),
+      makeStubComp({ slug: 'active-official-nodl', title: 'Active Official NoDL', status: 'active', awardsMedals: true, deadline: 'not-a-date' })
+    ]
+
+    const evaluated = comps.map((c) => evaluateCompetition(c, 'auto', 'all', nowMs))
+    const ordered = sortEvaluatedCompetitions(evaluated, 'official-deadline')
+    assert.deepEqual(
+      ordered.map((x) => x.comp.slug),
+      [
+        'active-official-soon',
+        'active-official-later',
+        'active-official-nodl',
+        'active-unofficial-soon',
+        'active-unofficial-later',
+        'active-unofficial-nodl',
+        'closed-official-recent',
+        'closed-official-old',
+        'closed-unofficial-old'
+      ]
+    )
+  })
+
+  test('computes countdown labels and urgency tiers accurately', () => {
+    const nowMs = Date.parse('2026-12-09T00:00:00Z')
+    const d4 = computeDeadlineInfo('2026-12-12T23:59:00Z', 'active', nowMs)
+    assert.equal(d4.urgency, 'urgent')
+    assert.equal(d4.label, '剩 4 天')
+
+    const d12h = computeDeadlineInfo('2026-12-09T12:00:00Z', 'active', nowMs)
+    assert.equal(d12h.urgency, 'urgent')
+    assert.equal(d12h.label, '剩 12 小时')
+
+    const d20 = computeDeadlineInfo('2026-12-29T00:00:00Z', 'active', nowMs)
+    assert.equal(d20.urgency, 'soon')
+    assert.equal(d20.label, '剩 20 天')
+
+    const d90 = computeDeadlineInfo('2027-03-10T00:00:00Z', 'active', nowMs)
+    assert.equal(d90.urgency, 'normal')
+    assert.match(d90.label, /^剩 \d+ 天$/)
+
+    const closed = computeDeadlineInfo('2026-11-01T00:00:00Z', 'closed', nowMs)
+    assert.equal(closed.urgency, 'closed')
+    assert.equal(closed.label, '已截止')
+
+    const missing = computeDeadlineInfo(null, 'active', nowMs)
+    assert.equal(missing.urgency, 'unknown')
+    assert.equal(missing.label, '待定截止')
+  })
+
+  test('produces structured OpenSOTA comparison across beat/tied/behind/unranked/none and both directions', () => {
+    const baseSota = {
+      board: 'public' as const,
+      score: 0.9000,
+      title: 'Baseline Notebook',
+      url: 'https://www.kaggle.com/code/demo-author/baseline',
+      author: 'demo-author',
+      source: 'kaggle',
+      discoveredAt: '2026-12-01T00:00:00Z',
+      projectedRankMin: 42,
+      projectedTotal: 1000,
+      projectedPercent: 4.2
+    }
+
+    const higherComp = makeStubComp({
+      direction: 'higher',
+      openSota: { public: baseSota, private: null }
+    })
+
+    const beatHigher = compareWithSota(higherComp, 'public', 0.90297)
+    assert.equal(beatHigher.status, 'beat')
+    assert.equal(beatHigher.surpassed, true)
+    assert.equal(beatHigher.deltaText, '+0.00297')
+    assert.ok((beatHigher.advantageDelta ?? 0) > 0)
+    assert.equal(beatHigher.projectedRank, 42)
+    assert.equal(beatHigher.author, 'demo-author')
+
+    const behindHigher = compareWithSota(higherComp, 'public', 0.884)
+    assert.equal(behindHigher.status, 'behind')
+    assert.equal(behindHigher.surpassed, false)
+    assert.equal(behindHigher.deltaText, '-0.016')
+    assert.ok((behindHigher.advantageDelta ?? 0) < 0)
+
+    const tiedHigher = compareWithSota(higherComp, 'public', 0.9000)
+    assert.equal(tiedHigher.status, 'tied')
+    assert.equal(tiedHigher.tied, true)
+    assert.equal(tiedHigher.surpassed, false)
+
+    const unranked = compareWithSota(higherComp, 'public', null)
+    assert.equal(unranked.status, 'unranked')
+    assert.equal(unranked.deltaScore, null)
+
+    const none = compareWithSota(higherComp, 'private', 0.95)
+    assert.equal(none.status, 'none')
+    assert.equal(none.sota, null)
+
+    // Lower-is-better metric (e.g. RMSE)
+    const lowerComp = makeStubComp({
+      metric: 'RMSE',
+      direction: 'lower',
+      openSota: { public: { ...baseSota, score: 0.431 }, private: null }
+    })
+    const beatLower = compareWithSota(lowerComp, 'public', 0.418)
+    assert.equal(beatLower.status, 'beat')
+    assert.equal(beatLower.surpassed, true)
+    assert.equal(beatLower.deltaText, '-0.013')
+    assert.ok((beatLower.advantageDelta ?? 0) > 0)
   })
 })

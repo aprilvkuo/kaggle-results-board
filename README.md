@@ -1,30 +1,31 @@
 # Kaggle Results Board (`aprilvkuo.kaggle-results-board`)
 
-Standalone Orca sidebar & status-bar plugin (`ui: "components"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
+Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
-## Highlights (`v0.2.0`)
+## Highlights (`v0.3.0`)
 
-- **Primary-Account Focus by Default (Zero Hardcoding) + All-Accounts Best Comparison**:
-  - Automatically resolves the primary non-test Kaggle account (`is_test = 0`, earliest active account in workspace order) without hardcoding any real account name, while offering optional `defaultAccountScope` (`primary` / `non-test` / `all`) and `defaultAccount` overrides in Orca Plugin Settings.
-  - Top KPI cards, bottom status bar (`<account> · 🥇x 🥈y 🥉z · T10:n`), and competition cards stay 100% consistent with the active perspective, with a one-click toggle between Primary Account and All Accounts.
-  - In single-account focus, every competition card also surfaces the **All-Accounts Best** comparison (either `✓ 当前已是全账号最好` or the best peer's real account name, score, rank, and lead margin).
-- **Gold / Silver / Bronze Medal Cutoffs & Distance on Card Front**:
-  - Extracts exact `medalCutoffs` (Gold / Silver / Bronze cutoff ranks and leaderboard scores) from `open_leaderboards` using Kaggle Progression integer-floor thresholds (distinguishing Official `奖牌线` vs Unofficial `等值牌线`).
-  - Displays current medal-zone margin or exact score/rank gap to the next medal tier right on each card front.
-- **Per-Competition Time-Series Iterations & Visual Sparklines**:
-  - Extracts chronologically ordered per-account score/rank trajectories from `submissions` + `ranks` + `open_leaderboards` (strictly read-only), deduplicating consecutive identical snapshots while always retaining the first record, every change/personal-best breakthrough, and the latest record.
-  - Every competition card front displays a direction-normalized Unicode sparkline (`▁▂▄▆█`, where higher bars always mean better performance), initial → best score/rank deltas, change & personal-best counts, and date span.
-  - Expandable **Time Iteration Trajectory** drawer per competition supports toggling between all compressed checkpoints and personal-best breakthroughs (`★ 新高`), alongside an expandable **All Accounts Comparison** drawer.
-- **Calibration Parity & Safeguards**:
-  - Score-first comparison among ranked accounts on the same competition/board prevents stale smaller-team-count snapshots from outranking newer higher scores.
-  - Authoritative official leaderboard score (`ranks.score`) takes precedence over anomalous/rescored public submissions or unselected private submissions; non-leaderboard historical outliers are clearly flagged in the trajectory table without distorting current score, SOTA comparison, medal gap, or sparkline.
-- **4D Orthogonal Filters + Quick-Filter Chips**:
-  - One-tap quick chips (`仅主账号`, `4PD 榜单`, `官方有牌`, `仅有 LB`, `进行中`) plus full 4D orthogonal selects (Competition Group, Official Medals, Leaderboard Format, Phase), Real Account selector, Board Mode, Keyword Search, Sort (including Iteration Activity & Recent Iteration), and collapsible Real Account Overview (collapsed by default).
+- **Default Sorting: Official Medals First + Approaching Deadline (`official-deadline`)**:
+  - Active competitions always precede closed competitions; within each phase, official-medal competitions (`awardsMedals === true`) always precede non-official ones; active groups sort by deadline ascending (soonest deadline first) and closed groups sort by deadline descending (most recently ended first), with missing deadlines placed last and tie-broken by best percentile then title.
+  - Preserves all previous sort options (`percent`, `rank`, `medal`, `iterations`, `deadline`, `score`, `recent`) and stores UI preferences under versioned key `krb_ui_prefs_v3`.
+- **High-Density Offline `ui: "html"` Interface (Zero External CDNs)**:
+  - Compact topbar (`● SSH · <host>`, sync time, refresh icon, web link), focused perspective bar, 3-column tabular KPI cards, and single-row quick-filter toolbar expose 2–3 competition cards directly above the fold in Orca's sidebar.
+  - 4D orthogonal filter selectors and the Real Accounts Overview collapse by default into `筛选/账号(N)` and expand smoothly on click.
+  - Keyed DOM morphing updates cards in-place during silent background SWR refreshes without losing scroll position, search input focus, or open drawers.
+  - Automatically adapts to Orca light and dark themes (`--orca-*` variables & `html.dark`), 100% offline CSP-compliant.
+- **3-Column OpenSOTA Comparison Matrix**:
+  - Every competition card aligns **我的成绩** (score, rank/total, Top%, medal), **开源 OpenSOTA** (SOTA score, projected rank/Top%, high-contrast `▲ 超` / `▼ 差` / `= 平 SOTA` delta badge, author & clickable Notebook link), and **全账号最好** (`✓ 当前最强` or top peer account name & lead margin) side by side.
+- **Native Inline SVG Time-Series Iteration Curves**:
+  - Renders a crisp direction-normalized inline SVG polyline (up = always better) with gradient area fill, start/personal-best `★`/latest markers, and dashed reference lines for OpenSOTA and next target medal cutoff when in range.
+  - Expandable **时间迭代轨迹** (`全部` / `仅新高 ★`) and **全部账号对比** drawers per card, plus exact Gold/Silver/Bronze medal cutoff lines and distance bars.
+- **Strict Read-Only SQLite & Calibration Safeguards**:
+  - Connects via `file:...?mode=ro` + `PRAGMA query_only = ON;` + `PRAGMA busy_timeout = 5000;` with zero writes to `dashboard.db`.
+  - Authoritative `ranks.score` calibration and anomalous submission flagging stay intact.
 
 ## Minimal Permissions & Privacy
 
 - Execution profile: `trusted-worker` (required to run local `ssh` probes to your configured host aliases).
 - Capabilities: **`settings:own` only** (zero extra host capabilities requested).
+- 100% local offline HTML/CSS/JS; zero external CDN requests, fonts, or inline scripts.
 - No passwords, API keys, cookies, or real Kaggle account names are stored in this repository, default settings, tests, fixtures, or logs.
 
 ## Settings (Orca Plugin Settings)
@@ -41,13 +42,15 @@ Standalone Orca sidebar & status-bar plugin (`ui: "components"`, `trusted-worker
 | `defaultAccountScope` | `primary` | Default focus: `primary` (first non-test account), `non-test`, or `all`. |
 | `defaultAccount` | `""` | Optional account name or ID override when `defaultAccountScope=primary`. |
 
-## Installation
+## Installation & Upgrade
 
 ```bash
 orca plugin install https://github.com/aprilvkuo/kaggle-results-board.git
+# or upgrade an existing install:
+orca plugin update aprilvkuo.kaggle-results-board
 ```
 
-Orca will inspect the plugin manifest and exit with code `3` (`approval_required`), displaying the `trusted-worker` execution profile, `settings:own` capability, and approval fingerprint (`ap1-...`). Review the grants and re-run with `--approve <fingerprint>` to install.
+Orca inspects the manifest and exits with code `3` (`approval_required`) whenever capabilities or UI contributions change, showing the exact diff and approval fingerprint (`ap1-...`). Review the changes and re-run with `--approve <fingerprint>` to apply.
 
 ## Development & Verification
 

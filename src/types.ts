@@ -4,10 +4,20 @@ export type BoardMode = 'auto' | 'public' | 'private'
 export type CompetitionPhase = 'active' | 'closed' | 'unknown'
 export type TriFilter = 'all' | 'yes' | 'no'
 export type PhaseFilter = 'all' | 'active' | 'closed'
-export type SortKey = 'percent' | 'rank' | 'medal' | 'score' | 'deadline' | 'recent' | 'iterations'
+export type SortKey =
+  | 'official-deadline'
+  | 'percent'
+  | 'rank'
+  | 'medal'
+  | 'score'
+  | 'deadline'
+  | 'recent'
+  | 'iterations'
 export type StatusBarMode = 'summary' | 'errors-only' | 'off'
 export type DefaultAccountScope = 'primary' | 'non-test' | 'all'
 export type ScoreDirection = 'higher' | 'lower' | null
+export type DeadlineUrgency = 'urgent' | 'soon' | 'normal' | 'closed' | 'unknown'
+export type SotaStatus = 'beat' | 'tied' | 'behind' | 'unranked' | 'none'
 
 export interface PluginSettings {
   sshHosts: string
@@ -182,11 +192,35 @@ export interface FilterState {
   sortBy: SortKey
 }
 
+export interface DeadlineInfo {
+  iso: string | null
+  timestampMs: number | null
+  remainingMs: number | null
+  label: string
+  shortDate: string | null
+  urgency: DeadlineUrgency
+}
+
 export interface SotaComparison {
-  sota: OpenSotaRecord
+  sota: OpenSotaRecord | null
+  status: SotaStatus
+  /** Arithmetic difference: myScore - sotaScore */
   delta: number | null
+  /** Explicit alias for delta (myScore - sotaScore) */
+  deltaScore: number | null
+  /** Signed formatted difference text (e.g. "+0.00297" / "-0.016") */
+  deltaText: string | null
+  /** Direction-aligned advantage (> 0 means ahead of SOTA, < 0 means behind SOTA) */
+  advantageDelta: number | null
   surpassed: boolean | null
   tied: boolean
+  sotaScore: number | null
+  projectedRank: number | null
+  projectedTotal: number | null
+  projectedPercent: number | null
+  author: string | null
+  title: string | null
+  url: string | null
 }
 
 export interface MedalTierGap {
@@ -283,11 +317,12 @@ export interface CompetitionAccountView {
 export interface EvaluatedCompetition {
   comp: CompetitionRecord
   activeBoard: BoardKind
+  deadlineInfo: DeadlineInfo
   bestAccount: CompetitionAccountView | null
   overallBestAccount: CompetitionAccountView | null
   overallBestTiedNames: string[]
   participatingAccounts: CompetitionAccountView[]
-  sotaComparison: SotaComparison | null
+  sotaComparison: SotaComparison
   medalGap: MedalGapSummary | null
   leader: LeaderboardLeader | null
   top1: boolean

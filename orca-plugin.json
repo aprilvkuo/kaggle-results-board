@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "kaggle-results-board",
   "name": "Kaggle Results Board",
-  "version": "0.2.0",
-  "description": "Read-only Kaggle competition results, primary-account focus, and per-competition time-series iteration dashboard over SSH SQLite snapshots, featuring real account summaries, 4D orthogonal filters, open SOTA comparisons, and a compact status bar.",
+  "version": "0.3.0",
+  "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, with official-medal & approaching-deadline default sorting, 3-column OpenSOTA comparisons, native SVG iteration curves, medal cutoffs, and a compact status bar.",
   "author": {
     "name": "aprilvkuo",
     "url": "https://github.com/aprilvkuo"
@@ -28,8 +28,8 @@
         "id": "board",
         "title": "Kaggle 成绩看板",
         "icon": "bar-chart-3",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "panel/index.html",
+        "ui": "html"
       }
     ],
     "statusBarItems": [
