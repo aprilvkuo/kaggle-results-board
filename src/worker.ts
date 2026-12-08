@@ -1,0 +1,359 @@
+import { access } from 'node:fs/promises'
+import type { OrcaWorkerApi } from 'orca/worker'
+import './protocol'
+import {
+  buildExecEnv,
+  collectKaggleSnapshot,
+  defaultExecRunner,
+  type CommandExecFn
+} from './probe'
+import { buildStatusBarSummary, clampInteger } from './scoring'
+import type { KaggleBoardSnapshot, PluginSettings, StatusBarMode } from './types'
+
+export const PANEL_ID = 'board'
+export const STATUS_BAR_ITEM_ID = 'summary'
+export const OPEN_COMMAND_ID = 'kaggle-results-board.open'
+export const REFRESH_COMMAND_ID = 'kaggle-results-board.refresh'
+
+const PLUGIN_KEY_CANDIDATES = ['aprilvkuo.kaggle-results-board', 'local.kaggle-results-board']
+const CACHE_TTL_MS = 5000
+
+export const DEFAULT_SETTINGS: PluginSettings = {
+  sshHosts: 'gpu3_ali,gpu3',
+  dbPath: '/mnt/disk2/guohongjie_home/Projects/kaggle_dashboard/data/dashboard.db',
+  dashboardUrl: 'https://kaggle.egguo.com',
+  refreshIntervalSec: 300,
+  sshTimeoutSec: 12,
+  statusBarMode: 'summary',
+  dbUsername: ''
+}
+
+export interface WorkerDeps {
+  runner?: CommandExecFn
+  now?: () => number
+  disableBackgroundPolling?: boolean
+}
+
+let activeCleanup: (() => void) | null = null
+
+function parseStatusBarMode(raw: unknown): StatusBarMode {
+  if (raw === 'summary' || raw === 'errors-only' || raw === 'off') return raw
+  return DEFAULT_SETTINGS.statusBarMode
+}
+
+function sanitizeUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim()
+  if (/^https?:\/\/[^\s]+$/i.test(trimmed)) return trimmed
+  return fallback
+}
+
+export async function readPluginSettings(orca: OrcaWorkerApi): Promise<PluginSettings> {
+  try {
+    const [sshHosts, dbPath, dashboardUrl, refreshIntervalSec, sshTimeoutSec, statusBarMode, dbUsername] =
+      await Promise.all([
+        orca.settings.get('sshHosts'),
+        orca.settings.get('dbPath'),
+        orca.settings.get('dashboardUrl'),
+        orca.settings.get('refreshIntervalSec'),
+        orca.settings.get('sshTimeoutSec'),
+        orca.settings.get('statusBarMode'),
+        orca.settings.get('dbUsername')
+      ])
+
+    return {
+      sshHosts: typeof sshHosts === 'string' && sshHosts.trim() ? sshHosts.trim() : DEFAULT_SETTINGS.sshHosts,
+      dbPath: typeof dbPath === 'string' && dbPath.trim() ? dbPath.trim() : DEFAULT_SETTINGS.dbPath,
+      dashboardUrl: sanitizeUrl(dashboardUrl, DEFAULT_SETTINGS.dashboardUrl),
+      refreshIntervalSec: clampInteger(refreshIntervalSec, DEFAULT_SETTINGS.refreshIntervalSec, 0, 3600),
+      sshTimeoutSec: clampInteger(sshTimeoutSec, DEFAULT_SETTINGS.sshTimeoutSec, 3, 60),
+      statusBarMode: parseStatusBarMode(statusBarMode),
+      dbUsername: typeof dbUsername === 'string' ? dbUsername.trim() : ''
+    }
+  } catch {
+    return { ...DEFAULT_SETTINGS }
+  }
+}
+
+async function resolveOrcaBinary(): Promise<string> {
+  const candidates = [
+    process.env.ORCA_CLI_COMMAND,
+    '/Applications/Orca.app/Contents/Resources/bin/orca',
+    '/opt/homebrew/bin/orca',
+    '/usr/local/bin/orca'
+  ].filter((c): c is string => Boolean(c && c.trim()))
+
+  for (const bin of candidates) {
+    try {
+      await access(bin)
+      return bin
+    } catch {
+      // try next candidate
+    }
+  }
+  return 'orca'
+}
+
+function settingsKey(s: PluginSettings): string {
+  return JSON.stringify([
+    s.sshHosts,
+    s.dbPath,
+    s.dashboardUrl,
+    s.refreshIntervalSec,
+    s.sshTimeoutSec,
+    s.statusBarMode,
+    s.dbUsername
+  ])
+}
+
+function toStrictJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): () => void {
+  const runner = deps.runner ?? defaultExecRunner
+  const now = deps.now ?? Date.now
+
+  let disposed = false
+  let lastSnapshot: KaggleBoardSnapshot | null = null
+  let lastGoodSnapshot: KaggleBoardSnapshot | null = null
+  let lastSettingsKey = ''
+  let lastStatusBarSig = ''
+  let inFlight: Promise<KaggleBoardSnapshot> | null = null
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+  let bootTimer: ReturnType<typeof setTimeout> | null = null
+  let currentPollMs = 0
+
+  const log = (msg: string) => {
+    try {
+      orca.log(`[kaggle-results-board] ${msg}`)
+    } catch {
+      // ignore logging failures
+    }
+  }
+
+  async function updateStatusBar(
+    snapshot: KaggleBoardSnapshot | null,
+    settings: PluginSettings
+  ): Promise<void> {
+    if (disposed) return
+    const summary = buildStatusBarSummary(snapshot, settings.statusBarMode)
+    const sig = JSON.stringify(summary)
+    if (sig === lastStatusBarSig) return
+    lastStatusBarSig = sig
+
+    try {
+      if (typeof orca.host?.call === 'function') {
+        await orca.host.call('statusBar.update', {
+          id: STATUS_BAR_ITEM_ID,
+          text: summary.text,
+          tone: summary.tone,
+          tooltip: summary.tooltip,
+          visible: summary.visible
+        })
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      log(`statusBar.update skipped: ${msg}`)
+    }
+  }
+
+  function broadcastSnapshot(snapshot: KaggleBoardSnapshot): void {
+    if (disposed) return
+    try {
+      orca.panels?.post('kaggle.updated', snapshot)
+    } catch {
+      // non-fatal when no panel is open
+    }
+  }
+
+  async function collect(force = false): Promise<KaggleBoardSnapshot> {
+    const settings = await readPluginSettings(orca)
+    const nextSettingsKey = settingsKey(settings)
+
+    if (
+      !force &&
+      lastSnapshot &&
+      lastSnapshot.ok &&
+      lastSettingsKey === nextSettingsKey &&
+      now() - lastSnapshot.collectedAt < CACHE_TTL_MS
+    ) {
+      return lastSnapshot
+    }
+
+    if (inFlight) {
+      return inFlight
+    }
+
+    let run: Promise<KaggleBoardSnapshot> | null = null
+    run = (async () => {
+      try {
+        const fresh = await collectKaggleSnapshot(settings, runner, now)
+        let effective: KaggleBoardSnapshot
+
+        if (fresh.ok) {
+          effective = toStrictJson(fresh)
+          lastGoodSnapshot = effective
+        } else if (lastGoodSnapshot) {
+          effective = toStrictJson({
+            ...lastGoodSnapshot,
+            ok: false,
+            stale: true,
+            error: fresh.error,
+            lastAttemptAt: fresh.lastAttemptAt,
+            attemptedTargets: fresh.attemptedTargets,
+            dashboardUrl: settings.dashboardUrl,
+            refreshIntervalSec: settings.refreshIntervalSec
+          })
+        } else {
+          effective = toStrictJson(fresh)
+        }
+
+        if (!disposed) {
+          lastSnapshot = effective
+          lastSettingsKey = nextSettingsKey
+          await updateStatusBar(effective, settings)
+          broadcastSnapshot(effective)
+        }
+        return effective
+      } finally {
+        if (inFlight === run) {
+          inFlight = null
+        }
+      }
+    })()
+
+    inFlight = run
+    return run
+  }
+
+  function reschedulePolling(intervalSec: number): void {
+    if (disposed || deps.disableBackgroundPolling) return
+    if (intervalSec <= 0) {
+      if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      currentPollMs = 0
+      return
+    }
+    const nextMs = Math.max(15_000, Math.round(intervalSec * 1000))
+    if (pollTimer && currentPollMs === nextMs) return
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    currentPollMs = nextMs
+    pollTimer = setInterval(() => {
+      if (disposed) return
+      void collect(true).catch((err) => {
+        log(`poll error: ${err instanceof Error ? err.message : String(err)}`)
+      })
+    }, nextMs)
+    const timerObj = pollTimer as unknown as { unref?: () => void }
+    if (typeof timerObj?.unref === 'function') {
+      timerObj.unref()
+    }
+  }
+
+  orca.panels.handle('kaggle.snapshot', async (input) => {
+    return collect(Boolean(input?.force))
+  })
+
+  orca.panels.handle('kaggle.settings', async () => {
+    return readPluginSettings(orca)
+  })
+
+  orca.commands.register(OPEN_COMMAND_ID, async () => {
+    const orcaBin = await resolveOrcaBinary()
+    const env = buildExecEnv()
+    for (const pluginKey of PLUGIN_KEY_CANDIDATES) {
+      try {
+        const { stdout } = await runner(
+          orcaBin,
+          ['plugin', 'open', pluginKey, '--panel', PANEL_ID, '--json'],
+          { timeout: 4000, maxBuffer: 1024 * 1024, env }
+        )
+        const parsed = JSON.parse(stdout || '{}') as { ok?: boolean }
+        if (parsed.ok !== false) {
+          void collect(false).catch(() => {})
+          return 'Opened Kaggle Results Board panel.'
+        }
+      } catch {
+        // try next key candidate
+      }
+    }
+    return 'Open Kaggle Results Board from Orca right sidebar.'
+  })
+
+  orca.commands.register(REFRESH_COMMAND_ID, async () => {
+    const snap = await collect(true)
+    if (snap.ok) {
+      return `Refreshed ${snap.competitions.length} Kaggle competitions via ${snap.connectedVia || 'ssh'}.`
+    }
+    return `Kaggle refresh failed: ${snap.error || 'unknown error'}`
+  })
+
+  const settingsSub = orca.settings.onDidChange(() => {
+    if (disposed) return
+    lastSettingsKey = ''
+    void readPluginSettings(orca)
+      .then((s) => {
+        reschedulePolling(s.refreshIntervalSec)
+        return collect(true)
+      })
+      .catch((err) => {
+        log(`settings refresh error: ${err instanceof Error ? err.message : String(err)}`)
+      })
+  })
+
+  if (!deps.disableBackgroundPolling) {
+    bootTimer = setTimeout(() => {
+      if (disposed) return
+      void readPluginSettings(orca)
+        .then((s) => {
+          reschedulePolling(s.refreshIntervalSec)
+          return collect(true)
+        })
+        .catch((err) => {
+          log(`initial poll error: ${err instanceof Error ? err.message : String(err)}`)
+        })
+    }, 600)
+    const timerObj = bootTimer as unknown as { unref?: () => void }
+    if (typeof timerObj?.unref === 'function') {
+      timerObj.unref()
+    }
+  }
+
+  const cleanup = () => {
+    disposed = true
+    if (bootTimer) {
+      clearTimeout(bootTimer)
+      bootTimer = null
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    const sub = settingsSub as unknown as (() => void) | { dispose?: () => void } | undefined
+    if (typeof sub === 'function') {
+      sub()
+    } else if (sub && typeof sub.dispose === 'function') {
+      sub.dispose()
+    }
+  }
+
+  activeCleanup = cleanup
+  return cleanup
+}
+
+export default function activate(orca: OrcaWorkerApi): void {
+  activateWithDeps(orca)
+}
+
+export function deactivate(): void {
+  if (activeCleanup) {
+    activeCleanup()
+    activeCleanup = null
+  }
+}

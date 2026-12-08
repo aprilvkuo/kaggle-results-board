@@ -1,0 +1,127 @@
+{
+  "manifestVersion": 2,
+  "id": "kaggle-results-board",
+  "name": "Kaggle Results Board",
+  "version": "0.1.0",
+  "description": "Read-only Kaggle competition results and medal sidebar dashboard over SSH SQLite snapshots, featuring real account summaries, 4D orthogonal filters, open SOTA comparisons, and a compact status bar.",
+  "author": {
+    "name": "aprilvkuo",
+    "url": "https://github.com/aprilvkuo"
+  },
+  "repository": "https://github.com/aprilvkuo/kaggle-results-board",
+  "homepage": "https://github.com/aprilvkuo/kaggle-results-board",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "board",
+        "title": "Kaggle 成绩看板",
+        "icon": "bar-chart-3",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "summary",
+        "text": "Kaggle…",
+        "icon": "star",
+        "tone": "neutral",
+        "tooltip": "Kaggle 成绩看板：点击打开侧边栏",
+        "command": "kaggle-results-board.open"
+      }
+    ],
+    "commands": [
+      {
+        "id": "kaggle-results-board.open",
+        "title": "Kaggle Results Board: Open Panel",
+        "when": "global"
+      },
+      {
+        "id": "kaggle-results-board.refresh",
+        "title": "Kaggle Results Board: Refresh Snapshot",
+        "when": "global"
+      }
+    ],
+    "settings": [
+      {
+        "key": "sshHosts",
+        "title": "SSH hosts (priority order)",
+        "description": "Comma- or pipe-separated SSH host aliases tried in order (supports jump>target syntax, e.g. gpu3_ali,gpu3). All SQLite queries run strictly read-only.",
+        "type": "string",
+        "default": "gpu3_ali,gpu3",
+        "placeholder": "gpu3_ali,gpu3"
+      },
+      {
+        "key": "dbPath",
+        "title": "Remote SQLite database path",
+        "description": "Absolute path to dashboard.db on the remote host, opened strictly read-only with mode=ro and PRAGMA query_only=ON.",
+        "type": "string",
+        "default": "/mnt/disk2/guohongjie_home/Projects/kaggle_dashboard/data/dashboard.db",
+        "placeholder": "/path/to/kaggle_dashboard/data/dashboard.db"
+      },
+      {
+        "key": "dashboardUrl",
+        "title": "Web dashboard URL",
+        "description": "External dashboard URL opened from the panel toolbar.",
+        "type": "string",
+        "default": "https://kaggle.egguo.com",
+        "placeholder": "https://kaggle.egguo.com"
+      },
+      {
+        "key": "refreshIntervalSec",
+        "title": "Silent refresh interval (seconds)",
+        "description": "Background polling interval in seconds for status bar and open panels. Set to 0 to disable automatic refresh.",
+        "type": "integer",
+        "default": 300,
+        "minimum": 0,
+        "maximum": 3600
+      },
+      {
+        "key": "sshTimeoutSec",
+        "title": "SSH timeout (seconds)",
+        "description": "Connection and read-only query timeout per SSH target in seconds.",
+        "type": "integer",
+        "default": 12,
+        "minimum": 3,
+        "maximum": 60
+      },
+      {
+        "key": "statusBarMode",
+        "title": "Status bar display mode",
+        "description": "Control what appears in Orca's bottom status bar.",
+        "type": "string",
+        "default": "summary",
+        "enum": [
+          "summary",
+          "errors-only",
+          "off"
+        ],
+        "enumLabels": [
+          "显示奖牌与 Top 汇总",
+          "仅异常时提示",
+          "关闭状态栏"
+        ]
+      },
+      {
+        "key": "dbUsername",
+        "title": "Dashboard user (optional)",
+        "description": "Optional username in dashboard.db. Leave empty to automatically select the primary active admin workspace.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Auto (primary admin)"
+      }
+    ]
+  }
+}
