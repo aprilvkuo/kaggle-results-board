@@ -165,7 +165,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--krb-border);
 }
@@ -173,8 +173,9 @@ html, body {
 .krb-brand {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .krb-brand-icon {
@@ -190,27 +191,26 @@ html, body {
 }
 
 .krb-brand-title {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: -0.01em;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .krb-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1.5px 6px;
+  gap: 3.5px;
+  padding: 1.5px 5.5px;
   border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 500;
+  font-size: 10px;
+  font-weight: 600;
   border: 1px solid var(--krb-border);
   background: var(--krb-surface-2);
   color: var(--krb-muted-fg);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 135px;
+  flex-shrink: 0;
 }
 
 .krb-status-pill.is-ok {
@@ -242,14 +242,19 @@ html, body {
 .krb-top-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
 .krb-sync-time {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--krb-muted-fg);
-  margin-right: 2px;
+  margin-right: 1px;
+}
+
+.krb-top-web-btn {
+  padding: 0 5.5px;
+  font-size: 10px;
 }
 
 .krb-icon-btn {
@@ -365,9 +370,21 @@ html, body {
   text-overflow: ellipsis;
 }
 
-.krb-kpi-val.is-compact {
-  font-size: 11.5px;
-  letter-spacing: -0.02em;
+.krb-kpi-top-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 1px 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--krb-fg);
+  line-height: 1.28;
+  letter-spacing: -0.015em;
+  white-space: normal;
+}
+
+.krb-kpi-top-row > span {
+  white-space: nowrap;
 }
 
 .krb-kpi-val {
@@ -919,6 +936,24 @@ html, body {
   text-overflow: ellipsis;
 }
 
+.krb-cell-rank.krb-rank-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1px 4px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.3;
+}
+
+.krb-rank-pct {
+  color: var(--krb-fg);
+  font-weight: 600;
+  opacity: 0.82;
+  white-space: nowrap;
+}
+
 .krb-cell-foot {
   display: flex;
   align-items: center;
@@ -926,6 +961,12 @@ html, body {
   flex-wrap: wrap;
   margin-top: 1px;
   min-width: 0;
+}
+
+.krb-cell-foot.is-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
 }
 
 .krb-delta-badge {
@@ -996,9 +1037,9 @@ html, body {
   font-size: 10px;
   font-weight: 600;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.25;
 }
 
 .krb-best-owner.is-self {
@@ -1064,13 +1105,13 @@ html, body {
 
 .krb-svg-wrap {
   width: 100%;
-  height: 60px;
+  height: 72px;
   display: block;
 }
 
 .krb-svg {
   width: 100%;
-  height: 60px;
+  height: 72px;
   display: block;
   overflow: visible;
 }

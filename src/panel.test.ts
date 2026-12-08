@@ -138,6 +138,11 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(html, /<svg class="krb-svg"/)
     assert.match(html, /<polyline points=/)
     assert.match(html, /stroke-dasharray="3 2\.5"/)
+    assert.match(html, /krb-kpi-top-row/)
+    assert.match(html, /krb-rank-wrap/)
+    assert.match(html, /krb-cell-foot is-stack/)
+    assert.match(html, /领先 /)
+    assert.match(html, /viewBox="0 0 376 72"/)
 
     // Expanded drawers render cleanly
     assert.match(html, /drawer-iter:demo-gold-tabular/)
@@ -178,7 +183,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       contributes: { panels: Array<{ ui: string; entry: string }> }
     }
 
-    assert.equal(manifest.version, '0.3.0')
+    assert.equal(manifest.version, '0.3.1')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')

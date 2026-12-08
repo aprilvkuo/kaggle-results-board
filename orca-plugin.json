@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "kaggle-results-board",
   "name": "Kaggle Results Board",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, with official-medal & approaching-deadline default sorting, 3-column OpenSOTA comparisons, native SVG iteration curves, medal cutoffs, and a compact status bar.",
   "author": {
     "name": "aprilvkuo",

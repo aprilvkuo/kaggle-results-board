@@ -1328,11 +1328,11 @@
     const domMin = span > SCORE_EPS ? yMin - padSpan : yMin - 0.5
     const domMax = span > SCORE_EPS ? yMax + padSpan : yMax + 0.5
 
-    const W = 320
-    const H = 60
+    const W = 376
+    const H = 72
     const padL = 8
     const padR = 8
-    const padT = 14
+    const padT = 24
     const padB = 6
     const plotW = W - padL - padR
     const plotH = H - padT - padB
@@ -1361,15 +1361,32 @@
     const strokeColor =
       item.sotaComparison && item.sotaComparison.status === 'beat' ? '#10b981' : '#3b82f6'
 
+    const hasNearbyPoint = (isRight, yCandidate) =>
+      coords.some((c) => {
+        const inZone = isRight ? c.x >= W * 0.52 : c.x <= W * 0.48
+        return inZone && Math.abs(c.y - yCandidate) < 10
+      })
+
     const refSvg = refLines
       .map((r, idx) => {
         const ry = Number(mapY(r.oriented).toFixed(1))
-        const labelY = ry < 12 ? 9.5 : ry - 3
-        const anchorX = idx === 0 ? W - padR : padL + 2
-        const textAnchor = idx === 0 ? 'end' : 'start'
+        const isRight = idx === 0
+        const anchorX = isRight ? W - padR : padL + 2
+        const textAnchor = isRight ? 'end' : 'start'
+        let labelY
+        if (ry <= padT + 8) {
+          // Reserved top clearance band [0..20], cleanly above topmost dot (padT=24)
+          labelY = 11.5
+        } else {
+          const aboveY = Number(Math.max(11.5, ry - 5.5).toFixed(1))
+          const belowY = Number(Math.min(H - 2, ry + 10).toFixed(1))
+          labelY = hasNearbyPoint(isRight, aboveY - 3) && !hasNearbyPoint(isRight, belowY - 3)
+            ? belowY
+            : aboveY
+        }
         return (
           `<line x1="${padL}" y1="${ry}" x2="${W - padR}" y2="${ry}" stroke="${r.color}" stroke-width="1" stroke-dasharray="3 2.5" stroke-opacity="0.72" />` +
-          `<text x="${anchorX}" y="${labelY}" text-anchor="${textAnchor}" fill="${r.color}" font-size="8.5" font-weight="600" font-family="ui-monospace, monospace">${escapeHtml(r.label)}</text>`
+          `<text x="${anchorX}" y="${labelY}" text-anchor="${textAnchor}" fill="${r.color}" font-size="9" font-weight="600" font-family="ui-monospace, monospace">${escapeHtml(r.label)}</text>`
         )
       })
       .join('')
@@ -1393,7 +1410,7 @@
       .join('')
 
     const svg =
-      `<svg class="krb-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="分数迭代趋势图">` +
+      `<svg class="krb-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="分数迭代趋势图">` +
       `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">` +
       `<stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.24" />` +
       `<stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.01" />` +
@@ -1462,7 +1479,7 @@
           </button>
           ${
             dashUrl
-              ? `<button class="krb-icon-btn" data-open-url="${escapeHtml(dashUrl)}" title="打开网页看板 ${escapeHtml(dashUrl)}">${escapeHtml(dashHost)} ↗</button>`
+              ? `<button class="krb-icon-btn krb-top-web-btn" data-open-url="${escapeHtml(dashUrl)}" title="打开网页看板 ${escapeHtml(dashUrl)}">${escapeHtml(dashHost)} ↗</button>`
               : ''
           }
         </div>
@@ -1529,7 +1546,7 @@
         </div>
         <div class="krb-kpi-card" data-morph-key="kpi-top">
           <span class="krb-kpi-label">Top &amp; SOTA</span>
-          <span class="krb-kpi-val is-compact num">1%:${kpi.top1} 5%:${kpi.top5} 10%:${kpi.top10}</span>
+          <span class="krb-kpi-top-row num"><span>1%:${kpi.top1}</span><span>5%:${kpi.top5}</span><span>10%:${kpi.top10}</span></span>
           <span class="${sotaClass}">${escapeHtml(sotaSub)}</span>
         </div>
         <div class="krb-kpi-card" data-morph-key="kpi-phase">
@@ -1725,12 +1742,12 @@
         : comp.hasLeaderboard === false
           ? '无 LB'
           : '未上榜'
-    const myRankStr =
+    const myRankHtml =
       bestAccount && bestAccount.rank !== null && bestAccount.total !== null
-        ? `#${formatInt(bestAccount.rank)}/${formatInt(bestAccount.total)} · T${formatPercent(bestAccount.percent)}`
+        ? `<span class="mono">#${escapeHtml(formatInt(bestAccount.rank))}/${escapeHtml(formatInt(bestAccount.total))}</span><span class="krb-rank-pct mono">Top ${escapeHtml(formatPercent(bestAccount.percent))}</span>`
         : bestAccount && bestAccount.submissionCount > 0
-          ? `已提交 ${bestAccount.submissionCount} 次`
-          : '暂无排名'
+          ? `<span>已提交 ${bestAccount.submissionCount} 次</span>`
+          : '<span>暂无排名</span>'
 
     // Col 2: OpenSOTA
     let sotaCellClass = 'krb-cell'
@@ -1784,10 +1801,10 @@
     let bestColHtml = ''
     if (overallBestAccount) {
       const obScoreStr = formatScore(overallBestAccount.bestScore)
-      const obRankStr =
+      const obRankHtml =
         overallBestAccount.rank !== null && overallBestAccount.total !== null
-          ? `#${formatInt(overallBestAccount.rank)} (T${formatPercent(overallBestAccount.percent)})`
-          : '有分无排'
+          ? `<span class="mono">#${escapeHtml(formatInt(overallBestAccount.rank))}</span><span class="krb-rank-pct mono">Top ${escapeHtml(formatPercent(overallBestAccount.percent))}</span>`
+          : '<span>有分无排</span>'
 
       const isSelfBest =
         bestAccount &&
@@ -1807,23 +1824,23 @@
           overallBestAccount.bestScore !== null &&
           Math.abs(overallBestAccount.bestScore - bestAccount.bestScore) > SCORE_EPS
         ) {
-          gapNote = ` · 领 ${formatAbsDelta(overallBestAccount.bestScore - bestAccount.bestScore)}`
+          gapNote = `领先 ${formatAbsDelta(overallBestAccount.bestScore - bestAccount.bestScore)}`
         } else if (
           bestAccount &&
           bestAccount.rank !== null &&
           overallBestAccount.rank !== null &&
           bestAccount.rank > overallBestAccount.rank
         ) {
-          gapNote = ` · 领 ${bestAccount.rank - overallBestAccount.rank}名`
+          gapNote = `领先 ${bestAccount.rank - overallBestAccount.rank}名`
         }
-        const gapBadge = gapNote ? `<span class="krb-peer-gap mono">${escapeHtml(gapNote.replace(/^ · /, ''))}</span>` : ''
+        const gapBadge = gapNote ? `<span class="krb-peer-gap mono">${escapeHtml(gapNote)}</span>` : ''
         ownerFoot = `<span class="krb-best-owner is-peer" title="全账号最佳: ${escapeHtml(overallBestAccount.accountName)}">${escapeHtml(overallBestAccount.accountName)}</span>${gapBadge}`
       }
 
       bestColHtml = `
         <div class="krb-cell-score mono">${escapeHtml(obScoreStr)}</div>
-        <div class="krb-cell-rank num">${escapeHtml(obRankStr)}</div>
-        <div class="krb-cell-foot">${ownerFoot}</div>
+        <div class="krb-cell-rank krb-rank-wrap num">${obRankHtml}</div>
+        <div class="krb-cell-foot${isSelfBest ? '' : ' is-stack'}">${ownerFoot}</div>
       `
     } else {
       bestColHtml = `
@@ -1840,7 +1857,7 @@
             ${mySubName ? `<span class="krb-cell-sub-name" title="${escapeHtml(mySubName)}">${escapeHtml(mySubName)}</span>` : ''}
           </div>
           <div class="krb-cell-score${bestAccount && bestAccount.bestScore !== null ? ' mono' : ' is-muted'}">${escapeHtml(myScoreStr)}</div>
-          <div class="krb-cell-rank num">${escapeHtml(myRankStr)}</div>
+          <div class="krb-cell-rank krb-rank-wrap num">${myRankHtml}</div>
           <div class="krb-cell-foot">${renderMedalBadge(bestAccount)}</div>
         </div>
         <div class="${sotaCellClass}">
@@ -2215,7 +2232,7 @@
       <main class="krb-list" data-morph-key="comp-list">${cardsHtml}</main>
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.3.0</span>
+        <span class="mono">Kaggle Board v0.3.1</span>
       </footer>
     `
   }
