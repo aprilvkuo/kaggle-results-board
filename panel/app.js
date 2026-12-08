@@ -1329,11 +1329,11 @@
     const domMax = span > SCORE_EPS ? yMax + padSpan : yMax + 0.5
 
     const W = 320
-    const H = 56
+    const H = 60
     const padL = 8
     const padR = 8
-    const padT = 8
-    const padB = 7
+    const padT = 14
+    const padB = 6
     const plotW = W - padL - padR
     const plotH = H - padT - padB
 
@@ -1364,7 +1364,7 @@
     const refSvg = refLines
       .map((r, idx) => {
         const ry = Number(mapY(r.oriented).toFixed(1))
-        const labelY = ry < 14 ? ry + 9 : ry - 3
+        const labelY = ry < 12 ? 9.5 : ry - 3
         const anchorX = idx === 0 ? W - padR : padL + 2
         const textAnchor = idx === 0 ? 'end' : 'start'
         return (
@@ -1529,7 +1529,7 @@
         </div>
         <div class="krb-kpi-card" data-morph-key="kpi-top">
           <span class="krb-kpi-label">Top &amp; SOTA</span>
-          <span class="krb-kpi-val num">1%:${kpi.top1} · 5%:${kpi.top5} · 10%:${kpi.top10}</span>
+          <span class="krb-kpi-val is-compact num">1%:${kpi.top1} 5%:${kpi.top5} 10%:${kpi.top10}</span>
           <span class="${sotaClass}">${escapeHtml(sotaSub)}</span>
         </div>
         <div class="krb-kpi-card" data-morph-key="kpi-phase">
@@ -1816,7 +1816,8 @@
         ) {
           gapNote = ` · 领 ${bestAccount.rank - overallBestAccount.rank}名`
         }
-        ownerFoot = `<span class="krb-best-owner is-peer" title="全账号最佳: ${escapeHtml(overallBestAccount.accountName)}">${escapeHtml(overallBestAccount.accountName)}${escapeHtml(gapNote)}</span>`
+        const gapBadge = gapNote ? `<span class="krb-peer-gap mono">${escapeHtml(gapNote.replace(/^ · /, ''))}</span>` : ''
+        ownerFoot = `<span class="krb-best-owner is-peer" title="全账号最佳: ${escapeHtml(overallBestAccount.accountName)}">${escapeHtml(overallBestAccount.accountName)}</span>${gapBadge}`
       }
 
       bestColHtml = `

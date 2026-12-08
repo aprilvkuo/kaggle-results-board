@@ -365,6 +365,11 @@ html, body {
   text-overflow: ellipsis;
 }
 
+.krb-kpi-val.is-compact {
+  font-size: 11.5px;
+  letter-spacing: -0.02em;
+}
+
 .krb-kpi-val {
   font-size: 13px;
   font-weight: 700;
@@ -1004,6 +1009,17 @@ html, body {
   color: var(--krb-soon-fg);
 }
 
+.krb-peer-gap {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--krb-soon-fg);
+  background: var(--krb-soon-bg);
+  border: 1px solid var(--krb-soon-bd);
+  border-radius: 4px;
+  padding: 0.5px 4px;
+  white-space: nowrap;
+}
+
 /* Medal Cutoff Bar */
 .krb-medal-bar {
   display: flex;
@@ -1048,13 +1064,13 @@ html, body {
 
 .krb-svg-wrap {
   width: 100%;
-  height: 56px;
+  height: 60px;
   display: block;
 }
 
 .krb-svg {
   width: 100%;
-  height: 56px;
+  height: 60px;
   display: block;
   overflow: visible;
 }
