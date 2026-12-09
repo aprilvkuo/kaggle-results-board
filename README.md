@@ -2,6 +2,17 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.7.1`)
+
+- **Live RSI Docker Container Probe (Single Read-Only SSH Pipeline)**:
+  - Extends the existing read-only remote Python collector to run `docker ps --format '{{json .}}'` with a 3-second timeout (zero extra SSH connections, zero container `env` or mount reads), strictly filtering to `rsi-auto` images while excluding dashboard/portal/proxy/other containers.
+  - Reads bounded (`<= 64 KiB`) run checkpoint metadata (`work/state/checkpoint.json` / `work/CHECKPOINT.json`) read-only to resolve competition `slug`, `stage`, and `round`, with alias fallback and full retention of unmatched `rsi-auto` containers (`competition: null`).
+  - Degrades silently (`rsiDockerAvailable: false`) on Docker errors or timeouts and clearly distinguishes real-time `0` running containers (`RSI Docker: 0`) from probe failure (`RSI Docker: —`), while keeping serialized snapshots under `< 250 KiB`.
+- **420px Sidebar, Matte Obsidian Dark/Light UI, Overview Badges, Card Drawer & Status Bar**:
+  - Adds an interactive **`RSI Docker: N 在跑`** / **`RSI Docker: 0`** capsule in the top summary bar styled harmoniously for both Matte Obsidian dark mode (`html.dark`) and light mode, expanding in-place to list every live container (`containerName`, compact `imageTag`, duration, `stage`/`round`, and clickable competition jump link).
+  - Surfaces **`Docker×N`** in the overview table header, **`● Docker×N · M卡`** / **`● Docker×N · 0卡`** in each row's right column, **`Docker×N`** on card compute strips, a dedicated **RSI Docker 在跑（N）** section in the 3rd optimization drawer, `onlyRunning` filter inclusion, and `RSI Docker: N 在跑` in the Orca status-bar tooltip.
+  - Preserves all `v0.7.0` Matte Obsidian dark UI polish and keeps `capabilities: [{ "kind": "settings:own" }]` with zero new settings or contributions (`approval: "kept"`).
+
 ## Highlights (`v0.7.0`)
 
 - **Dark Minimal Visual System (Matte Obsidian)**: Scoped exclusively to `html.dark` (keeping the light theme 100% untouched) with a 95% matte greyscale palette (`#0B0C0E` canvas, `#121417` cards, `#17191D` secondary surfaces, crisp `1px rgba(255,255,255,0.08)` hairlines, zero heavy shadows) and 5% low-glare semantic signal colors.

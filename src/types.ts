@@ -91,6 +91,15 @@ export interface CompetitionCloudScoring {
   items?: CloudScoringEntry[]
 }
 
+export interface RsiDockerContainer {
+  containerName: string
+  imageTag: string
+  statusText: string
+  competition: string | null
+  stage?: string | null
+  round?: number | string | null
+}
+
 export interface OptimizationSummarySnapshot {
   runningTaskCount: number
   needsYouTaskCount: number
@@ -98,6 +107,9 @@ export interface OptimizationSummarySnapshot {
   cloudScoringCount: number
   cloudScoringCompCount: number
   unboundActiveItems: OrcaItemSummary[]
+  rsiDockerCount: number
+  rsiDockerCompCount: number
+  rsiDockerAvailable: boolean
 }
 
 export interface CompetitionGpuSummary {
@@ -115,8 +127,11 @@ export interface CompetitionOptimizationView {
   ledger: ExperimentLedgerEntry[]
   cloudScoringCount: number
   cloudScoringItems: CloudScoringEntry[]
+  rsiDockerCount: number
+  rsiDockerContainers: RsiDockerContainer[]
   activeWorkers: number
   hasActiveGpu: boolean
+  hasActiveRsiDocker: boolean
   hasActiveItem: boolean
   hasRunningItem: boolean
   isRunning: boolean
@@ -149,6 +164,14 @@ export interface OptimizationTrackingSnapshot {
     ok: boolean
     error?: string | null
     bySlug: Record<string, CompetitionCloudScoring>
+  } | null
+  rsiDockerAvailable?: boolean
+  rsiDockerError?: string | null
+  rsiDockerContainers?: RsiDockerContainer[]
+  rsiDocker?: {
+    available: boolean
+    error?: string | null
+    containers: RsiDockerContainer[]
   } | null
   summary?: OptimizationSummarySnapshot | null
 }
@@ -345,6 +368,10 @@ export interface FilteredOptimizationSummary {
   unboundActiveCount: number
   filteredActiveWorkerCount: number
   filteredCloudScoringCount: number
+  rsiDockerCount: number
+  rsiDockerCompCount: number
+  rsiDockerAvailable: boolean
+  filteredRsiDockerCount: number
 }
 
 export interface FilteredBoardSummary {

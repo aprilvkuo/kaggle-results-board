@@ -36,6 +36,7 @@ import type {
   OrcaItemStatus,
   OrcaItemSummary,
   PhaseFilter,
+  RsiDockerContainer,
   ScoreDirection,
   SortKey,
   SotaComparison,
@@ -1749,11 +1750,20 @@ export function evaluateFilteredBoardSummary(
   let unboundActiveCount = 0
   let filteredActiveWorkerCount = 0
   let filteredCloudScoringCount = 0
+  let rsiDockerCount = 0
+  let rsiDockerCompCount = 0
+  let rsiDockerAvailable = false
+  let filteredRsiDockerCount = 0
 
   if (optEnabled && opt) {
     const globalOptIndex = buildOptimizationIndex(opt, snapshot.competitions)
     for (const view of globalOptIndex.values()) {
-      if (view.hasActiveGpu || view.hasRunningItem || view.cloudScoringCount > 0) {
+      if (
+        view.hasActiveGpu ||
+        view.hasActiveRsiDocker ||
+        view.hasRunningItem ||
+        view.cloudScoringCount > 0
+      ) {
         globalRunningCompCount += 1
       } else if (view.hasActiveItem) {
         globalWaitingCompCount += 1
@@ -1767,6 +1777,9 @@ export function evaluateFilteredBoardSummary(
     cloudScoringCount = optSummary.cloudScoringCount
     cloudScoringCompCount = optSummary.cloudScoringCompCount
     unboundActiveCount = optSummary.unboundActiveItems.length
+    rsiDockerCount = optSummary.rsiDockerCount
+    rsiDockerCompCount = optSummary.rsiDockerCompCount
+    rsiDockerAvailable = optSummary.rsiDockerAvailable
 
     if (opt.gpuPool?.ok) {
       const allLeases = [
@@ -1784,11 +1797,12 @@ export function evaluateFilteredBoardSummary(
       if (!view) continue
       filteredActiveWorkerCount += view.activeWorkers
       filteredCloudScoringCount += view.cloudScoringCount
+      filteredRsiDockerCount += view.rsiDockerCount
       if (view.hasActiveGpu && view.gpu) {
         filteredRunningCompCount += 1
         filteredActiveGpuCount += view.gpu.count
         filteredLeases.push(...view.gpu.leases)
-      } else if (view.hasRunningItem || view.cloudScoringCount > 0) {
+      } else if (view.hasActiveRsiDocker || view.hasRunningItem || view.cloudScoringCount > 0) {
         filteredRunningCompCount += 1
       } else if (view.hasActiveItem) {
         filteredWaitingCompCount += 1
@@ -1815,7 +1829,11 @@ export function evaluateFilteredBoardSummary(
     cloudScoringCompCount,
     unboundActiveCount,
     filteredActiveWorkerCount,
-    filteredCloudScoringCount
+    filteredCloudScoringCount,
+    rsiDockerCount,
+    rsiDockerCompCount,
+    rsiDockerAvailable,
+    filteredRsiDockerCount
   }
 
   return {
@@ -1903,6 +1921,8 @@ export function buildStatusBarSummary(
   if (
     optimizationSummary.enabled &&
     (optimizationSummary.globalActiveGpuCount > 0 ||
+      optimizationSummary.rsiDockerCount > 0 ||
+      optimizationSummary.rsiDockerAvailable ||
       optimizationSummary.globalRunningCompCount > 0 ||
       optimizationSummary.globalWaitingCompCount > 0 ||
       optimizationSummary.runningTaskCount > 0 ||
@@ -1912,6 +1932,19 @@ export function buildStatusBarSummary(
     const gpuLabel =
       optimizationSummary.globalGpuModelSummary || `${optimizationSummary.globalActiveGpuCount} GPU`
     const optParts = [gpuLabel]
+    if (optimizationSummary.rsiDockerCount > 0) {
+      const rawContainers = getOptimizationRsiDockerContainers(snapshot.optimization)
+      const previewNames = rawContainers
+        .slice(0, 3)
+        .map((c) => clipCompactText(c.containerName, 30))
+      const moreSuffix =
+        rawContainers.length > 3 ? ` +${rawContainers.length - 3}` : ''
+      const previewStr =
+        previewNames.length > 0 ? ` (${previewNames.join(', ')}${moreSuffix})` : ''
+      optParts.push(`RSI Docker: ${optimizationSummary.rsiDockerCount} 在跑${previewStr}`)
+    } else if (optimizationSummary.rsiDockerAvailable) {
+      optParts.push('RSI Docker: 0')
+    }
     if (optimizationSummary.runningTaskCount > 0 || optimizationSummary.activeWorkerCount > 0) {
       const wSuffix =
         optimizationSummary.activeWorkerCount > 0
@@ -1948,7 +1981,7 @@ export function buildStatusBarSummary(
     visible: true,
     text,
     tone,
-    tooltip: tooltipLines.join('\n').slice(0, 360)
+    tooltip: tooltipLines.join('\n').slice(0, 420)
   }
 }
 
@@ -2339,6 +2372,35 @@ function clipCompactText(raw: string | null | undefined, maxLen: number): string
   return `${s.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`
 }
 
+export function getOptimizationRsiDockerContainers(
+  optimization: OptimizationTrackingSnapshot | null | undefined
+): RsiDockerContainer[] {
+  if (!optimization) return []
+  if (Array.isArray(optimization.rsiDockerContainers)) {
+    return optimization.rsiDockerContainers
+  }
+  if (optimization.rsiDocker && Array.isArray(optimization.rsiDocker.containers)) {
+    return optimization.rsiDocker.containers
+  }
+  return []
+}
+
+export function isOptimizationRsiDockerAvailable(
+  optimization: OptimizationTrackingSnapshot | null | undefined
+): boolean {
+  if (!optimization) return false
+  if (typeof optimization.rsiDockerAvailable === 'boolean') {
+    return optimization.rsiDockerAvailable
+  }
+  if (optimization.rsiDocker && typeof optimization.rsiDocker.available === 'boolean') {
+    return optimization.rsiDocker.available
+  }
+  if (optimization.summary && typeof optimization.summary.rsiDockerAvailable === 'boolean') {
+    return optimization.summary.rsiDockerAvailable
+  }
+  return getOptimizationRsiDockerContainers(optimization).length > 0
+}
+
 export function computeOptimizationSummary(
   optimization: OptimizationTrackingSnapshot | null | undefined,
   competitions?: readonly CompetitionRecord[]
@@ -2349,7 +2411,10 @@ export function computeOptimizationSummary(
     activeWorkerCount: 0,
     cloudScoringCount: 0,
     cloudScoringCompCount: 0,
-    unboundActiveItems: []
+    unboundActiveItems: [],
+    rsiDockerCount: 0,
+    rsiDockerCompCount: 0,
+    rsiDockerAvailable: false
   }
   if (!optimization || !optimization.enabled) return empty
 
@@ -2419,13 +2484,26 @@ export function computeOptimizationSummary(
     }
   }
 
+  const dockerContainers = getOptimizationRsiDockerContainers(optimization)
+  const rsiDockerAvailable = isOptimizationRsiDockerAvailable(optimization)
+  const dockerCompSlugs = new Set<string>()
+  for (const c of dockerContainers) {
+    const slug =
+      (c.competition && c.competition.trim()) ||
+      (knownSlugs.length > 0 ? matchCompetitionSlugFromText(c.containerName, knownSlugs) : null)
+    if (slug) dockerCompSlugs.add(slug)
+  }
+
   return {
     runningTaskCount,
     needsYouTaskCount,
     activeWorkerCount,
     cloudScoringCount,
     cloudScoringCompCount,
-    unboundActiveItems: unboundRaw.slice(0, 8)
+    unboundActiveItems: unboundRaw.slice(0, 8),
+    rsiDockerCount: dockerContainers.length,
+    rsiDockerCompCount: dockerCompSlugs.size,
+    rsiDockerAvailable
   }
 }
 
@@ -2441,6 +2519,7 @@ export function buildOptimizationIndex(
   const itemsBySlug = new Map<string, OrcaItemSummary[]>()
   const ledgerBySlug = new Map<string, ExperimentLedgerEntry[]>()
   const cloudBySlug = new Map<string, { count: number; items: CloudScoringEntry[] }>()
+  const dockerBySlug = new Map<string, RsiDockerContainer[]>()
 
   if (optimization.gpuPool?.leases) {
     for (const lease of optimization.gpuPool.leases) {
@@ -2495,11 +2574,31 @@ export function buildOptimizationIndex(
     }
   }
 
+  const allDocker = getOptimizationRsiDockerContainers(optimization)
+  for (const c of allDocker) {
+    let slug: string | null = null
+    if (c.competition && c.competition.trim()) {
+      slug =
+        knownSlugs.length > 0
+          ? knownSlugs.find((s) => s.toLowerCase() === c.competition!.toLowerCase()) ??
+            matchCompetitionSlugFromText(c.competition, knownSlugs) ??
+            c.competition
+          : c.competition
+    } else if (knownSlugs.length > 0) {
+      slug = matchCompetitionSlugFromText(c.containerName, knownSlugs)
+    }
+    if (!slug) continue
+    const arr = dockerBySlug.get(slug)
+    if (arr) arr.push(c)
+    else dockerBySlug.set(slug, [c])
+  }
+
   const allSlugs = new Set<string>([
     ...leasesBySlug.keys(),
     ...itemsBySlug.keys(),
     ...ledgerBySlug.keys(),
-    ...cloudBySlug.keys()
+    ...cloudBySlug.keys(),
+    ...dockerBySlug.keys()
   ])
 
   for (const slug of allSlugs) {
@@ -2509,6 +2608,8 @@ export function buildOptimizationIndex(
     const cloud = cloudBySlug.get(slug)
     const cloudScoringCount = cloud?.count ?? 0
     const cloudScoringItems = cloud?.items ?? []
+    const rsiDockerContainers = dockerBySlug.get(slug) ?? []
+    const rsiDockerCount = rsiDockerContainers.length
     const gpu = summarizeCompetitionGpus(leases)
     const primaryItem = pickPrimaryOrcaItem(items)
     const activeWorkers = items.reduce(
@@ -2517,6 +2618,7 @@ export function buildOptimizationIndex(
       0
     )
     const hasActiveGpu = leases.length > 0
+    const hasActiveRsiDocker = rsiDockerCount > 0
     const hasActiveItem = items.some(
       (it) => isActiveOrcaItemStatus(it.status) || (it.activeWorkers || 0) > 0
     )
@@ -2529,11 +2631,19 @@ export function buildOptimizationIndex(
       ledger,
       cloudScoringCount,
       cloudScoringItems,
+      rsiDockerCount,
+      rsiDockerContainers,
       activeWorkers,
       hasActiveGpu,
+      hasActiveRsiDocker,
       hasActiveItem,
       hasRunningItem,
-      isRunning: hasActiveGpu || hasActiveItem || activeWorkers > 0 || cloudScoringCount > 0
+      isRunning:
+        hasActiveGpu ||
+        hasActiveRsiDocker ||
+        hasActiveItem ||
+        activeWorkers > 0 ||
+        cloudScoringCount > 0
     })
   }
 

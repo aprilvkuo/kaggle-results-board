@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "kaggle-results-board",
   "name": "Kaggle Results Board",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, featuring Primary / Overall SOTA / OpenSOTA three-way comparison across KPIs, collapsible Compute × Leaderboard overview table & cards, running tasks/workers + 24h cloud-scoring collaboration, unbound framework/evolution tracker, filter-synced Orca status bar, and SVG iteration curves.",
   "author": {
     "name": "aprilvkuo",

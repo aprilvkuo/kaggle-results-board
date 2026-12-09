@@ -1,3 +1,4 @@
+import type { KaggleBoardSnapshot } from './types'
 import { assert, describe, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
@@ -1262,5 +1263,92 @@ describe('v0.6.0 status normalization, cloud scoring, unbound active items & thr
     assert.equal(formatCompactScore(33.62821), '33.628')
     assert.equal(formatCompactSignedDelta(-0.01612), '-0.0161')
     assert.equal(formatCompactSignedDelta(0.00297), '+0.00297')
+  })
+})
+
+describe('v0.6.2 RSI Docker indexing, onlyRunning filter & status bar tooltip', () => {
+  test('includes rsiDockerCount > 0 in onlyRunning filter, summary counts, and status-bar tooltip', () => {
+    const nowMs = Date.parse('2026-12-09T12:30:00Z')
+    const snapWithDocker: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: {
+          ok: true,
+          sampledAt: nowMs,
+          activeLeaseCount: 0,
+          leases: [],
+          unmatchedLeases: []
+        },
+        orcaItems: {
+          ok: true,
+          botName: 'rsi-kaggle',
+          items: []
+        },
+        ledger: { ok: true, bySlug: {} },
+        rsiDockerAvailable: true,
+        rsiDockerContainers: [
+          {
+            containerName: 'demo-active-nlp-v862-a',
+            imageTag: 'v8.6.2',
+            statusText: 'Up 28 minutes',
+            competition: 'demo-active-nlp',
+            stage: 'workers',
+            round: 1
+          },
+          {
+            containerName: 'hungry_booth',
+            imageTag: 'v8.6.2',
+            statusText: 'Up 12 seconds',
+            competition: null
+          }
+        ]
+      }
+    }
+
+    const summary = computeOptimizationSummary(snapWithDocker.optimization, snapWithDocker.competitions)
+    assert.equal(summary.rsiDockerAvailable, true)
+    assert.equal(summary.rsiDockerCount, 2)
+    assert.equal(summary.rsiDockerCompCount, 1)
+
+    const idx = buildOptimizationIndex(snapWithDocker.optimization, snapWithDocker.competitions)
+    const nlpOpt = idx.get('demo-active-nlp')!
+    assert.equal(nlpOpt.hasActiveRsiDocker, true)
+    assert.equal(nlpOpt.rsiDockerCount, 1)
+    assert.equal(nlpOpt.isRunning, true)
+
+    const onlyRunningList = filterAndEvaluateCompetitions(
+      snapWithDocker.competitions,
+      { ...DEFAULT_FILTERS, onlyRunning: true },
+      nowMs,
+      snapWithDocker.optimization,
+      'acc-1'
+    )
+    assert.deepEqual(
+      onlyRunningList.map((c) => c.comp.slug),
+      ['demo-active-nlp']
+    )
+
+    const bar = buildStatusBarSummary(snapWithDocker, 'summary', 'primary', '', DEFAULT_UI_FILTERS, nowMs)
+    assert.equal(bar.visible, true)
+    assert.match(bar.tooltip, /RSI Docker: 2 在跑/)
+    assert.match(bar.tooltip, /demo-active-nlp-v862-a/)
+
+    // Zero running containers when Docker probe is available
+    const snapZero: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: { ok: true, sampledAt: nowMs, activeLeaseCount: 0, leases: [], unmatchedLeases: [] },
+        orcaItems: { ok: true, botName: 'rsi-kaggle', items: [] },
+        ledger: { ok: true, bySlug: {} },
+        rsiDockerAvailable: true,
+        rsiDockerContainers: []
+      }
+    }
+    const barZero = buildStatusBarSummary(snapZero, 'summary', 'primary', '', DEFAULT_UI_FILTERS, nowMs)
+    assert.match(barZero.tooltip, /RSI Docker: 0/)
   })
 })

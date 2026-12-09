@@ -3497,3 +3497,393 @@ html.dark .krb-footer {
     font-size: 9.5px;
   }
 }
+
+/* v0.7.1 Live RSI Docker Bar, Drawer & Badges (Light theme + Matte Obsidian Dark) */
+.krb-docker-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4.5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface-2);
+  font-size: 10.5px;
+  color: var(--krb-fg);
+}
+
+.krb-docker-bar.is-live {
+  background: var(--krb-beat-bg);
+  border-color: var(--krb-beat-bd);
+}
+
+.krb-docker-bar.is-degraded {
+  background: var(--krb-surface-2);
+  border-color: var(--krb-border);
+  color: var(--krb-muted-fg);
+}
+
+.krb-docker-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.krb-docker-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface);
+  color: var(--krb-fg);
+  font-size: 10px;
+  font-weight: 700;
+  font-family: inherit;
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+button.krb-docker-pill {
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+button.krb-docker-pill:hover {
+  filter: brightness(1.06);
+}
+
+.krb-docker-pill.is-live {
+  background: var(--krb-beat-bg);
+  border-color: var(--krb-beat-bd);
+  color: var(--krb-beat-fg);
+}
+
+.krb-docker-pill.is-zero {
+  background: var(--krb-surface);
+  border-color: var(--krb-border-strong);
+  color: var(--krb-fg);
+}
+
+.krb-docker-pill.is-degraded {
+  background: var(--krb-surface);
+  border-color: var(--krb-border);
+  color: var(--krb-muted-fg);
+  font-weight: 600;
+}
+
+.krb-docker-caret {
+  font-size: 9.5px;
+  opacity: 0.85;
+}
+
+.krb-docker-sub-hint {
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.krb-docker-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--krb-border);
+}
+
+.krb-docker-row,
+.krb-docker-card-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4.5px 6.5px;
+  border-radius: 5px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface);
+  min-width: 0;
+}
+
+.krb-docker-row-top {
+  display: flex;
+  align-items: center;
+  gap: 4.5px;
+  min-width: 0;
+}
+
+.krb-docker-name {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--krb-fg);
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.krb-docker-tag {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0.5px 4.5px;
+  border-radius: 4px;
+  background: var(--krb-official-bg);
+  border: 1px solid var(--krb-official-bd);
+  color: var(--krb-official-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.krb-docker-up {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.krb-docker-row-meta,
+.krb-docker-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.krb-docker-card-meta {
+  justify-content: flex-start;
+  padding-left: 10px;
+}
+
+.krb-docker-stage {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 0.5px 4.5px;
+  border-radius: 4px;
+  background: var(--krb-surface-2);
+  border: 1px solid var(--krb-border);
+  color: var(--krb-fg);
+  white-space: nowrap;
+}
+
+.krb-docker-comp-link {
+  border: 1px solid var(--krb-beat-bd);
+  background: var(--krb-beat-bg);
+  color: var(--krb-beat-fg);
+  border-radius: 4px;
+  padding: 0.5px 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-left: auto;
+}
+
+.krb-docker-comp-link:hover {
+  filter: brightness(1.08);
+}
+
+.krb-docker-comp-muted {
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.krb-docker-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.krb-ov-hdr-docker {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--krb-beat-fg);
+  background: var(--krb-beat-bg);
+  border: 1px solid var(--krb-beat-bd);
+  border-radius: 999px;
+  padding: 0.5px 5.5px;
+  white-space: nowrap;
+}
+
+.krb-ov-gpu.is-docker {
+  font-size: 9px;
+  padding: 1px 3.5px;
+  gap: 2.5px;
+  letter-spacing: -0.015em;
+}
+
+.krb-badge.is-docker {
+  background: var(--krb-beat-bg);
+  border-color: var(--krb-beat-bd);
+  color: var(--krb-beat-fg);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+/* Matte Obsidian (v0.7.x html.dark) harmonious overrides for RSI Docker */
+html.dark .krb-docker-bar {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  padding: 5px 8px;
+  color: #A1A1AA;
+}
+
+html.dark .krb-docker-bar.is-live {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #F4F4F5;
+}
+
+html.dark .krb-docker-bar.is-degraded {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.06);
+  color: #71717A;
+}
+
+html.dark .krb-docker-pill {
+  border-radius: 5px;
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #E4E4E7;
+  font-weight: 500;
+  padding: 1.5px 6.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-docker-pill.is-live {
+  background: #17191D;
+  border-color: rgba(34, 197, 94, 0.28);
+  color: #F4F4F5;
+}
+
+html.dark button.krb-docker-pill.is-live:hover,
+html.dark button.krb-docker-pill.is-live.is-open {
+  background: #1E2127;
+  border-color: rgba(34, 197, 94, 0.42);
+  filter: none;
+}
+
+html.dark .krb-docker-pill.is-zero {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.09);
+  color: #A1A1AA;
+}
+
+html.dark .krb-docker-pill.is-degraded {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.07);
+  color: #71717A;
+}
+
+html.dark .krb-docker-sub-hint {
+  color: #71717A;
+}
+
+html.dark .krb-docker-drawer {
+  border-top-color: rgba(255, 255, 255, 0.06);
+}
+
+html.dark .krb-docker-row {
+  background: #0E1013;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+}
+
+html.dark .krb-docker-card-row {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+}
+
+html.dark .krb-docker-name {
+  color: #E4E4E7;
+  font-weight: 500;
+}
+
+html.dark .krb-docker-tag {
+  background: #17191D;
+  border-color: rgba(96, 165, 250, 0.24);
+  color: #60A5FA;
+  font-weight: 600;
+}
+
+html.dark .krb-docker-up {
+  color: #71717A;
+}
+
+html.dark .krb-docker-stage {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+}
+
+html.dark .krb-docker-comp-link {
+  background: #17191D;
+  border-color: rgba(34, 197, 94, 0.26);
+  color: #34D399;
+  font-weight: 500;
+}
+
+html.dark .krb-docker-comp-link:hover {
+  background: #1E2127;
+  border-color: rgba(34, 197, 94, 0.44);
+  color: #6EE7B7;
+  filter: none;
+}
+
+html.dark .krb-docker-comp-muted {
+  color: #71717A;
+}
+
+html.dark .krb-ov-hdr-docker {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  background: #17191D;
+  border: 1px solid rgba(34, 197, 94, 0.26);
+  border-radius: 5px;
+  color: #34D399;
+  font-weight: 500;
+  padding: 1px 5.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-ov-hdr-docker::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 1.2px;
+  background: #22C55E;
+  flex-shrink: 0;
+}
+
+html.dark .krb-ov-gpu.is-docker {
+  background: #121417;
+  border: 1px solid rgba(34, 197, 94, 0.26);
+  color: #F4F4F5;
+  font-size: 9px;
+  font-weight: 500;
+  padding: 1.5px 4px;
+  gap: 3px;
+}
+
+html.dark .krb-badge.is-docker {
+  background: #17191D;
+  border-color: rgba(34, 197, 94, 0.26);
+  color: #34D399;
+  font-weight: 600;
+}

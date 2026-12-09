@@ -19,6 +19,7 @@ import type {
   OptimizationTrackingSnapshot,
   OrcaItemSummary,
   PluginSettings,
+  RsiDockerContainer,
   SshRoute
 } from './types'
 
@@ -216,7 +217,7 @@ export function buildRemoteReadOnlyPythonScript(
     experimentLedgerPath
   })
   return [
-    'import bisect, datetime, decimal, json, math, os, re, sqlite3, sys',
+    'import bisect, datetime, decimal, json, math, os, re, sqlite3, subprocess, sys',
     'import urllib.error, urllib.request',
     'from urllib.parse import parse_qs, quote, urlsplit',
     '',
@@ -227,6 +228,10 @@ export function buildRemoteReadOnlyPythonScript(
     'LEDGER_TAIL_LINES = 200',
     'LEDGER_MAX_PER_COMP = 3',
     'LEDGER_MAX_COMPS = 24',
+    'RSI_DOCKER_MAX_CONTAINERS = 24',
+    'RSI_CHECKPOINT_MAX_BYTES = 65536',
+    'RSI_CHECKPOINT_MAX_FILE_SIZE = 262144',
+    'DEFAULT_RSI_RUNS_DIR = "/mnt/disk2/guohongjie_home/Projects/kaggle-auto/runs"',
     '',
     'def parse_ts(value):',
     '    if not value:',
@@ -762,6 +767,144 @@ export function buildRemoteReadOnlyPythonScript(
     '        out.extend(entries_sorted)',
     '    return {"ok": True, "entries": out}',
     '',
+    'def extract_rsi_image_tag(image):',
+    '    raw = str(image or "").strip()',
+    '    if not raw:',
+    '        return "rsi-auto"',
+    '    matches = re.findall(r"(?i)(?:^|[-_:/])(v\\d+\\.\\d+(?:\\.\\d+)?)", raw)',
+    '    if matches:',
+    '        return compact_text(matches[-1], 32)',
+    '    if ":" in raw:',
+    '        tag = raw.rsplit(":", 1)[1].strip()',
+    '        if tag:',
+    '            return compact_text(tag, 32)',
+    '    return compact_text(raw, 32)',
+    '',
+    'def resolve_rsi_runs_dir():',
+    '    ledger_path = str(CFG.get("experimentLedgerPath") or "").strip()',
+    '    if ledger_path:',
+    '        parent = os.path.dirname(ledger_path)',
+    '        if parent:',
+    '            return parent',
+    '    return DEFAULT_RSI_RUNS_DIR',
+    '',
+    'def read_rsi_run_checkpoint(runs_dir, run_dirs, cname):',
+    '    if not runs_dir or not run_dirs or not cname:',
+    '        return (None, None, None)',
+    '    matched_dir = None',
+    '    if cname in run_dirs:',
+    '        matched_dir = cname',
+    '    else:',
+    '        c_low = cname.lower()',
+    '        sep_cands = [d for d in run_dirs if d.lower().startswith(c_low + "-") or d.lower().startswith(c_low + "_")]',
+    '        if sep_cands:',
+    '            matched_dir = sorted(sep_cands, reverse=True)[0]',
+    '        elif len(c_low) >= 4:',
+    '            pref_cands = [d for d in run_dirs if d.lower().startswith(c_low)]',
+    '            if pref_cands:',
+    '                matched_dir = sorted(pref_cands, reverse=True)[0]',
+    '    if not matched_dir:',
+    '        return (None, None, None)',
+    '    base = os.path.join(runs_dir, matched_dir)',
+    '    rel_paths = (',
+    '        os.path.join("work", "state", "checkpoint.json"),',
+    '        os.path.join("work", "CHECKPOINT.json"),',
+    '        os.path.join("work", "checkpoint.json"),',
+    '        os.path.join("state", "checkpoint.json"),',
+    '        "CHECKPOINT.json",',
+    '    )',
+    '    for rel in rel_paths:',
+    '        fp = os.path.join(base, rel)',
+    '        if not os.path.isfile(fp):',
+    '            continue',
+    '        try:',
+    '            sz = os.path.getsize(fp)',
+    '            if sz <= 0 or sz > RSI_CHECKPOINT_MAX_FILE_SIZE:',
+    '                continue',
+    '            with open(fp, "r", encoding="utf-8", errors="replace") as f:',
+    '                raw = f.read(RSI_CHECKPOINT_MAX_BYTES)',
+    '            obj = json.loads(raw)',
+    '            if not isinstance(obj, dict):',
+    '                continue',
+    '            comp_raw = obj.get("competition") or obj.get("competition_slug") or obj.get("slug") or ""',
+    '            comp = compact_text(comp_raw, 96) if isinstance(comp_raw, str) and comp_raw.strip() else None',
+    '            stage_raw = obj.get("current_stage") or obj.get("stage") or obj.get("phase") or ""',
+    '            stage = compact_text(stage_raw, 32) if isinstance(stage_raw, str) and stage_raw.strip() else None',
+    '            raw_round = obj.get("current_round")',
+    '            if raw_round is None:',
+    '                raw_round = obj.get("round")',
+    '            if raw_round is None:',
+    '                raw_round = obj.get("iteration")',
+    '            rnd = None',
+    '            if isinstance(raw_round, bool):',
+    '                rnd = None',
+    '            elif is_finite_num(raw_round):',
+    '                rnd = int(round(float(raw_round)))',
+    '            elif isinstance(raw_round, str) and raw_round.strip():',
+    '                rnd = compact_text(raw_round, 16)',
+    '            return (comp, stage, rnd)',
+    '        except Exception:',
+    '            continue',
+    '    return (None, None, None)',
+    '',
+    'def collect_rsi_docker():',
+    '    try:',
+    '        proc = subprocess.run(',
+    '            ["docker", "ps", "--format", "{{json .}}"],',
+    '            capture_output=True,',
+    '            text=True,',
+    '            timeout=3,',
+    '            check=False,',
+    '        )',
+    '    except Exception as e:',
+    '        return {"available": False, "error": safe_err_msg(e), "containers": []}',
+    '    if proc.returncode != 0:',
+    '        err = compact_text(proc.stderr or proc.stdout or f"docker exit {proc.returncode}", 120)',
+    '        return {"available": False, "error": err or f"docker exit {proc.returncode}", "containers": []}',
+    '    matched_rows = []',
+    '    for ln in (proc.stdout or "").splitlines():',
+    '        ln = ln.strip()',
+    '        if not ln:',
+    '            continue',
+    '        try:',
+    '            d = json.loads(ln)',
+    '        except Exception:',
+    '            continue',
+    '        if not isinstance(d, dict):',
+    '            continue',
+    '        image = str(d.get("Image") or "").strip()',
+    '        if "rsi-auto" not in image.lower():',
+    '            continue',
+    '        cname = compact_text(str(d.get("Names") or "").lstrip("/"), 80)',
+    '        if not cname:',
+    '            continue',
+    '        matched_rows.append((cname, image, d))',
+    '    if not matched_rows:',
+    '        return {"available": True, "containers": []}',
+    '    runs_dir = resolve_rsi_runs_dir()',
+    '    run_dirs = []',
+    '    if runs_dir and os.path.isdir(runs_dir):',
+    '        try:',
+    '            run_dirs = [e for e in os.listdir(runs_dir) if os.path.isdir(os.path.join(runs_dir, e))]',
+    '        except Exception:',
+    '            run_dirs = []',
+    '    containers_out = []',
+    '    for cname, image, d in matched_rows[:RSI_DOCKER_MAX_CONTAINERS]:',
+    '        status_text = compact_text(d.get("Status") or d.get("RunningFor") or "", 48)',
+    '        cp_comp, cp_stage, cp_round = read_rsi_run_checkpoint(runs_dir, run_dirs, cname)',
+    '        rec = {',
+    '            "containerName": cname,',
+    '            "imageTag": extract_rsi_image_tag(image),',
+    '            "statusText": status_text,',
+    '            "competition": cp_comp,',
+    '        }',
+    '        if cp_stage:',
+    '            rec["stage"] = cp_stage',
+    '        if cp_round is not None:',
+    '            rec["round"] = cp_round',
+    '        containers_out.append(rec)',
+    '    return {"available": True, "containers": containers_out}',
+    '',
     'def main():',
     '    db_path = CFG["dbPath"]',
     '    db_username = (CFG.get("dbUsername") or "").strip()',
@@ -1114,6 +1257,7 @@ export function buildRemoteReadOnlyPythonScript(
     '        payload["gpuPool"] = collect_gpu_pool(as_of)',
     '        payload["ledger"] = collect_experiment_ledger()',
     '        payload["cloudScoring"] = {"ok": cloud_scoring_ok, "bySlug": cloud_scoring_by_slug}',
+    '        payload["rsiDocker"] = collect_rsi_docker()',
     '    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))',
     '',
     'if __name__ == "__main__":',
@@ -1281,6 +1425,21 @@ interface RawRemoteCloudScoring {
   >
 }
 
+interface RawRemoteRsiDockerContainer {
+  containerName?: string
+  imageTag?: string
+  statusText?: string
+  competition?: string | null
+  stage?: string | null
+  round?: number | string | null
+}
+
+interface RawRemoteRsiDocker {
+  available?: boolean
+  error?: string | null
+  containers?: RawRemoteRsiDockerContainer[]
+}
+
 interface RawRemotePayload {
   workspaceUser?: string | null
   dbLastRefreshAt?: string | null
@@ -1291,6 +1450,7 @@ interface RawRemotePayload {
   gpuPool?: RawRemoteGpuPool | null
   ledger?: RawRemoteLedger | null
   cloudScoring?: RawRemoteCloudScoring | null
+  rsiDocker?: RawRemoteRsiDocker | null
 }
 
 export interface OrcaItemsCollectResult {
@@ -1418,6 +1578,29 @@ export async function collectOrcaBotItems(
   }
 }
 
+export function resolveRsiDockerCompetition(
+  rawCompetition: string | null | undefined,
+  containerName: string,
+  knownSlugs: readonly string[]
+): string | null {
+  const cpText = typeof rawCompetition === 'string' ? rawCompetition.trim() : ''
+  if (cpText) {
+    if (knownSlugs.length > 0) {
+      const exact = knownSlugs.find((s) => s.toLowerCase() === cpText.toLowerCase())
+      if (exact) return exact
+      const matched = matchCompetitionSlugFromText(cpText, knownSlugs)
+      if (matched) return matched
+    } else {
+      return truncateText(cpText, 96)
+    }
+  }
+  if (knownSlugs.length > 0 && containerName) {
+    const byName = matchCompetitionSlugFromText(containerName, knownSlugs)
+    if (byName) return byName
+  }
+  return null
+}
+
 export function buildOptimizationTrackingSnapshot(
   rawGpuPool: RawRemoteGpuPool | null | undefined,
   rawLedger: RawRemoteLedger | null | undefined,
@@ -1425,7 +1608,8 @@ export function buildOptimizationTrackingSnapshot(
   settings: PluginSettings,
   knownSlugs: readonly string[],
   nowMs: number,
-  rawCloudScoring?: RawRemoteCloudScoring | null
+  rawCloudScoring?: RawRemoteCloudScoring | null,
+  rawRsiDocker?: RawRemoteRsiDocker | null
 ): OptimizationTrackingSnapshot | null {
   if (!settings.enableOptimizationTracking) return null
 
@@ -1573,13 +1757,60 @@ export function buildOptimizationTrackingSnapshot(
     }
   }
 
+  let rsiDockerAvailable: boolean | undefined
+  let rsiDockerError: string | undefined
+  let rsiDockerContainers: RsiDockerContainer[] | undefined
+  if (rawRsiDocker && typeof rawRsiDocker === 'object') {
+    rsiDockerAvailable = Boolean(rawRsiDocker.available)
+    if (typeof rawRsiDocker.error === 'string' && rawRsiDocker.error.trim()) {
+      rsiDockerError = truncateText(rawRsiDocker.error, 120)
+    }
+    const rawList = Array.isArray(rawRsiDocker.containers) ? rawRsiDocker.containers : []
+    const seen = new Set<string>()
+    const normalized: RsiDockerContainer[] = []
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue
+      const cname = truncateText(String(item.containerName || '').replace(/^\/+/, ''), 80)
+      if (!cname || seen.has(cname)) continue
+      seen.add(cname)
+      const imageTag = truncateText(String(item.imageTag || 'rsi-auto'), 32) || 'rsi-auto'
+      const statusText = truncateText(String(item.statusText || ''), 48)
+      const competition = resolveRsiDockerCompetition(item.competition, cname, knownSlugs)
+      const rec: RsiDockerContainer = {
+        containerName: cname,
+        imageTag,
+        statusText,
+        competition
+      }
+      if (typeof item.stage === 'string' && item.stage.trim()) {
+        rec.stage = truncateText(item.stage, 32)
+      }
+      if (typeof item.round === 'number' && Number.isFinite(item.round)) {
+        rec.round = Math.round(item.round)
+      } else if (typeof item.round === 'string' && item.round.trim()) {
+        rec.round = truncateText(item.round, 16)
+      }
+      normalized.push(rec)
+    }
+    normalized.sort((a, b) => {
+      const ca = a.competition ?? '\uffff'
+      const cb = b.competition ?? '\uffff'
+      if (ca !== cb) return ca.localeCompare(cb)
+      return a.containerName.localeCompare(b.containerName)
+    })
+    rsiDockerContainers = normalized.slice(0, 24)
+  }
+
   const baseSnapshot: OptimizationTrackingSnapshot = {
     enabled: true,
     sampledAt: nowMs,
     gpuPool: gpuPoolSection,
     orcaItems: orcaItemsSection,
     ledger: ledgerSection,
-    ...(cloudScoringSection ? { cloudScoring: cloudScoringSection } : {})
+    ...(cloudScoringSection ? { cloudScoring: cloudScoringSection } : {}),
+    ...(rsiDockerAvailable !== undefined ? { rsiDockerAvailable } : {}),
+    ...(rsiDockerError ? { rsiDockerError } : {}),
+    ...(rsiDockerContainers !== undefined ? { rsiDockerContainers } : {})
   }
   baseSnapshot.summary = computeOptimizationSummary(baseSnapshot)
   return baseSnapshot
@@ -1626,6 +1857,21 @@ export function enforceSnapshotPayloadBudget(
         entry.items = entry.items.slice(0, 2)
       }
     }
+  }
+  if (clone.optimization?.rsiDockerContainers && clone.optimization.rsiDockerContainers.length > 0) {
+    clone.optimization.rsiDockerContainers = clone.optimization.rsiDockerContainers
+      .slice(0, 16)
+      .map((c) => {
+        const next: RsiDockerContainer = {
+          containerName: truncateText(c.containerName, 56),
+          imageTag: truncateText(c.imageTag, 24),
+          statusText: truncateText(c.statusText, 28),
+          competition: c.competition
+        }
+        if (c.stage) next.stage = truncateText(c.stage, 20)
+        if (c.round !== undefined && c.round !== null) next.round = c.round
+        return next
+      })
   }
   if (byteSize(clone) <= maxBytes) return clone
 
@@ -1726,7 +1972,8 @@ export async function collectKaggleSnapshot(
         settings,
         knownSlugs,
         finishedAt,
-        parsed.cloudScoring
+        parsed.cloudScoring,
+        parsed.rsiDocker
       )
       return enforceSnapshotPayloadBudget({
         ok: true,

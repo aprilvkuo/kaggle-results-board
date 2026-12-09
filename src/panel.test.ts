@@ -420,7 +420,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(openHtml, /data-comp-slug="demo-active-nlp"/)
     assert.match(openHtml, /role="button"/)
     assert.match(openHtml, /tabindex="0"/)
-    assert.match(openHtml, /Kaggle Board v0\.7\.0/)
+    assert.match(openHtml, /Kaggle Board v0\.7\.1/)
 
     // Collapsed overview table hides <table> and shows expand toggle
     const collapsedHtml = panelApp.renderBoardHtml(
@@ -513,7 +513,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       contributes: { panels: Array<{ ui: string; entry: string }> }
     }
 
-    assert.equal(manifest.version, '0.7.0')
+    assert.equal(manifest.version, '0.7.1')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -709,7 +709,157 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(html, /class="krb-svg-line"/)
     assert.match(html, /class="krb-svg-area"/)
     assert.match(html, /class="krb-svg-ref-line"/)
-    assert.match(html, /Kaggle Board v0\.7\.0/)
+    assert.match(html, /Kaggle Board v0\.7\.1/)
   })
 
+})
+
+describe('v0.7.1 RSI Docker 420px UI rendering, Matte Obsidian dark styles, degradation & XSS safety', () => {
+  test('renders top RSI Docker pill/drawer, overview Docker×N badges, card opt drawer, 0/degraded states, zero inline styles & XSS escaping', () => {
+    const nowMs = Date.parse('2026-12-09T12:30:00Z')
+    const stylesCss = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf8')
+    assert.match(stylesCss, /html\.dark \.krb-docker-bar/)
+    assert.match(stylesCss, /html\.dark \.krb-ov-hdr-docker/)
+    assert.match(stylesCss, /html\.dark \.krb-ov-gpu\.is-docker/)
+
+    const snapDocker: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: {
+          ok: true,
+          sampledAt: nowMs,
+          activeLeaseCount: 2,
+          leases: [
+            {
+              server: 'gpu3',
+              gpuIndex: 0,
+              gpuModel: 'NVIDIA GeForce RTX 5090',
+              utilPercent: 88,
+              taskName: 'demo-active-nlp-a',
+              matchedSlug: 'demo-active-nlp'
+            },
+            {
+              server: 'gpu3',
+              gpuIndex: 1,
+              gpuModel: 'NVIDIA GeForce RTX 5090',
+              utilPercent: 92,
+              taskName: 'demo-active-nlp-b',
+              matchedSlug: 'demo-active-nlp'
+            }
+          ],
+          unmatchedLeases: []
+        },
+        orcaItems: { ok: true, botName: 'rsi-kaggle', items: [] },
+        ledger: { ok: true, bySlug: {} },
+        rsiDockerAvailable: true,
+        rsiDockerContainers: [
+          {
+            containerName: 'demo-active-nlp-v862-c',
+            imageTag: 'v8.6.2',
+            statusText: 'Up 28 minutes',
+            competition: 'demo-active-nlp',
+            stage: 'workers',
+            round: 1
+          },
+          {
+            containerName: 'demo-active-nlp-v862-d',
+            imageTag: 'v8.6.2',
+            statusText: 'Up 32 minutes',
+            competition: 'demo-active-nlp',
+            stage: 'verify',
+            round: 2
+          },
+          {
+            containerName: 'demo-gold-tabular-cpu-1',
+            imageTag: 'v8.6.1',
+            statusText: 'Up 2 hours',
+            competition: 'demo-gold-tabular',
+            stage: 'plan',
+            round: 1
+          },
+          {
+            containerName: 'evil_<script>x</script>',
+            imageTag: 'v8.6.2',
+            statusText: 'Up 5 seconds',
+            competition: null
+          }
+        ]
+      }
+    }
+
+    const htmlOpen = panelApp.renderBoardHtml(
+      snapDocker,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        rsiDockerOpen: true,
+        openOptDrawers: { 'demo-active-nlp': true }
+      },
+      nowMs
+    )
+
+    // Strict CSP: zero inline style="" attributes
+    assert.equal(/\bstyle="/i.test(htmlOpen), false)
+
+    // Top summary interactive pill & expanded global drawer
+    assert.match(htmlOpen, /RSI Docker: 4 在跑/)
+    assert.match(htmlOpen, /data-action="toggle-rsi-docker"/)
+    assert.match(htmlOpen, /demo-active-nlp-v862-c/)
+    assert.match(htmlOpen, /v8\.6\.2/)
+    assert.match(htmlOpen, /Up 28m/)
+    assert.match(htmlOpen, /R1 · workers/)
+    assert.match(htmlOpen, /data-action="focus-comp" data-slug="demo-active-nlp"/)
+    assert.match(htmlOpen, /未归属赛题/)
+    // XSS escaping
+    assert.equal(htmlOpen.includes('<script>x</script>'), false)
+    assert.match(htmlOpen, /evil_&lt;script&gt;x&lt;\/script&gt;/)
+
+    // Overview table header + right column (with GPU vs 0 GPU)
+    assert.match(htmlOpen, /krb-ov-hdr-docker[^>]*>Docker×4<\/span>/)
+    assert.match(htmlOpen, /Docker×2 · 2卡/)
+    assert.match(htmlOpen, /Docker×1 · 0卡/)
+
+    // Card collapsed compute strip + 3rd optimization drawer
+    assert.match(htmlOpen, /RSI Docker 在跑（2）/)
+    assert.match(htmlOpen, /Kaggle Board v0\.7\.1/)
+
+    // 0 running containers when probe is healthy
+    const snapZero: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: { ok: true, sampledAt: nowMs, activeLeaseCount: 0, leases: [], unmatchedLeases: [] },
+        orcaItems: { ok: true, botName: 'rsi-kaggle', items: [] },
+        ledger: { ok: true, bySlug: {} },
+        rsiDockerAvailable: true,
+        rsiDockerContainers: []
+      }
+    }
+    const htmlZero = panelApp.renderBoardHtml(snapZero, { ...panelApp.DEFAULT_PREFS }, nowMs)
+    assert.match(htmlZero, /RSI Docker: 0/)
+
+    // Degraded state when docker ps failed
+    const snapFail: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: { ok: true, sampledAt: nowMs, activeLeaseCount: 0, leases: [], unmatchedLeases: [] },
+        orcaItems: { ok: true, botName: 'rsi-kaggle', items: [] },
+        ledger: { ok: true, bySlug: {} },
+        rsiDockerAvailable: false,
+        rsiDockerError: 'docker permission denied',
+        rsiDockerContainers: []
+      }
+    }
+    const htmlFail = panelApp.renderBoardHtml(snapFail, { ...panelApp.DEFAULT_PREFS }, nowMs)
+    assert.match(htmlFail, /RSI Docker: —/)
+    assert.match(htmlFail, /docker permission denied/)
+
+    // Offline CSP compliance: no external http(s) script/stylesheet links in panel/index.html
+    const indexHtml = readFileSync(resolve(ROOT, 'panel/index.html'), 'utf8')
+    assert.equal(/https?:\/\//i.test(indexHtml), false)
+  })
 })

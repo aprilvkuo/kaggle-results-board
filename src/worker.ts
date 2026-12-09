@@ -378,6 +378,15 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
             ledger: fresh.optimization?.ledger ?? null,
             ...(fresh.optimization?.cloudScoring
               ? { cloudScoring: fresh.optimization.cloudScoring }
+              : {}),
+            ...(typeof fresh.optimization?.rsiDockerAvailable === 'boolean'
+              ? { rsiDockerAvailable: fresh.optimization.rsiDockerAvailable }
+              : {}),
+            ...(fresh.optimization?.rsiDockerError
+              ? { rsiDockerError: fresh.optimization.rsiDockerError }
+              : {}),
+            ...(Array.isArray(fresh.optimization?.rsiDockerContainers)
+              ? { rsiDockerContainers: fresh.optimization.rsiDockerContainers }
               : {})
           }
           fresh.optimization = {

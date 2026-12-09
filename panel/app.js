@@ -1328,6 +1328,65 @@
     return sorted[0] || null
   }
 
+  function getOptimizationRsiDockerContainers(optimization) {
+    if (!optimization) return []
+    if (Array.isArray(optimization.rsiDockerContainers)) {
+      return optimization.rsiDockerContainers
+    }
+    if (optimization.rsiDocker && Array.isArray(optimization.rsiDocker.containers)) {
+      return optimization.rsiDocker.containers
+    }
+    return []
+  }
+
+  function isOptimizationRsiDockerAvailable(optimization) {
+    if (!optimization) return false
+    if (typeof optimization.rsiDockerAvailable === 'boolean') {
+      return optimization.rsiDockerAvailable
+    }
+    if (optimization.rsiDocker && typeof optimization.rsiDocker.available === 'boolean') {
+      return optimization.rsiDocker.available
+    }
+    if (optimization.summary && typeof optimization.summary.rsiDockerAvailable === 'boolean') {
+      return optimization.summary.rsiDockerAvailable
+    }
+    return getOptimizationRsiDockerContainers(optimization).length > 0
+  }
+
+  function getOptimizationRsiDockerError(optimization) {
+    if (!optimization) return null
+    if (typeof optimization.rsiDockerError === 'string' && optimization.rsiDockerError.trim()) {
+      return optimization.rsiDockerError.trim()
+    }
+    if (optimization.rsiDocker && typeof optimization.rsiDocker.error === 'string' && optimization.rsiDocker.error.trim()) {
+      return optimization.rsiDocker.error.trim()
+    }
+    return null
+  }
+
+  function formatDockerStatusCompact(statusText) {
+    const raw = String(statusText || '').trim()
+    if (!raw) return 'Up'
+    const cleaned = raw.replace(/\s*\((?:healthy|unhealthy|health:\s*starting)\)/gi, '').trim()
+    const compact = cleaned
+      .replace(/Less than a second/gi, '<1s')
+      .replace(/About a minute/gi, '~1m')
+      .replace(/About an hour/gi, '~1h')
+      .replace(/(\d+)\s*seconds?/gi, '$1s')
+      .replace(/(\d+)\s*minutes?/gi, '$1m')
+      .replace(/(\d+)\s*hours?/gi, '$1h')
+      .replace(/(\d+)\s*days?/gi, '$1d')
+      .replace(/(\d+)\s*weeks?/gi, '$1w')
+      .replace(/(\d+)\s*months?/gi, '$1mo')
+      .replace(/\ba second\b/gi, '1s')
+      .replace(/\ba minute\b/gi, '1m')
+      .replace(/\ban hour\b/gi, '1h')
+      .replace(/\ba day\b/gi, '1d')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return clipCompactText(compact || raw, 20)
+  }
+
   function computeOptimizationSummary(optimization) {
     const empty = {
       runningTaskCount: 0,
@@ -1335,9 +1394,20 @@
       activeWorkerCount: 0,
       cloudScoringCount: 0,
       cloudScoringCompCount: 0,
-      unboundActiveItems: []
+      unboundActiveItems: [],
+      rsiDockerCount: 0,
+      rsiDockerCompCount: 0,
+      rsiDockerAvailable: false
     }
     if (!optimization || !optimization.enabled) return empty
+    const dockerContainers = getOptimizationRsiDockerContainers(optimization)
+    const dockerAvail = isOptimizationRsiDockerAvailable(optimization)
+    const dockerCompSet = new Set()
+    for (const c of dockerContainers) {
+      if (c && typeof c.competition === 'string' && c.competition.trim()) {
+        dockerCompSet.add(c.competition.trim())
+      }
+    }
     if (optimization.summary && typeof optimization.summary === 'object') {
       const s = optimization.summary
       return {
@@ -1352,7 +1422,11 @@
               status: normalizeOrcaItemStatus(it.status),
               activeWorkers: Number.isFinite(it.activeWorkers) ? Math.max(0, Math.round(it.activeWorkers)) : 0
             }))
-          : []
+          : [],
+        rsiDockerCount: Number.isFinite(s.rsiDockerCount) ? s.rsiDockerCount : dockerContainers.length,
+        rsiDockerCompCount: Number.isFinite(s.rsiDockerCompCount) ? s.rsiDockerCompCount : dockerCompSet.size,
+        rsiDockerAvailable:
+          typeof s.rsiDockerAvailable === 'boolean' ? s.rsiDockerAvailable : dockerAvail
       }
     }
 
@@ -1417,7 +1491,10 @@
       activeWorkerCount,
       cloudScoringCount,
       cloudScoringCompCount,
-      unboundActiveItems: unboundRaw.slice(0, 8)
+      unboundActiveItems: unboundRaw.slice(0, 8),
+      rsiDockerCount: dockerContainers.length,
+      rsiDockerCompCount: dockerCompSet.size,
+      rsiDockerAvailable: dockerAvail
     }
   }
 
@@ -1429,6 +1506,7 @@
     const itemsBySlug = new Map()
     const ledgerBySlug = new Map()
     const cloudBySlug = new Map()
+    const dockerBySlug = new Map()
 
     if (optimization.gpuPool && Array.isArray(optimization.gpuPool.leases)) {
       for (const lease of optimization.gpuPool.leases) {
@@ -1467,11 +1545,20 @@
       }
     }
 
+    const allDocker = getOptimizationRsiDockerContainers(optimization)
+    for (const c of allDocker) {
+      if (!c || typeof c.competition !== 'string' || !c.competition.trim()) continue
+      const slug = c.competition.trim()
+      if (!dockerBySlug.has(slug)) dockerBySlug.set(slug, [])
+      dockerBySlug.get(slug).push(c)
+    }
+
     const allSlugs = new Set([
       ...leasesBySlug.keys(),
       ...itemsBySlug.keys(),
       ...ledgerBySlug.keys(),
-      ...cloudBySlug.keys()
+      ...cloudBySlug.keys(),
+      ...dockerBySlug.keys()
     ])
     for (const slug of allSlugs) {
       const leases = leasesBySlug.get(slug) || []
@@ -1480,6 +1567,8 @@
       const cloud = cloudBySlug.get(slug)
       const cloudScoringCount = cloud ? cloud.count : 0
       const cloudScoringItems = cloud ? cloud.items : []
+      const rsiDockerContainers = dockerBySlug.get(slug) || []
+      const rsiDockerCount = rsiDockerContainers.length
       const gpu = summarizeCompetitionGpus(leases)
       const primaryItem = pickPrimaryOrcaItem(items)
       const activeWorkers = items.reduce(
@@ -1491,6 +1580,7 @@
         0
       )
       const hasActiveGpu = leases.length > 0
+      const hasActiveRsiDocker = rsiDockerCount > 0
       const hasActiveItem = items.some(
         (it) => isActiveOrcaItemStatus(it.status) || (it.activeWorkers || 0) > 0
       )
@@ -1502,11 +1592,19 @@
         ledger,
         cloudScoringCount,
         cloudScoringItems,
+        rsiDockerCount,
+        rsiDockerContainers,
         activeWorkers,
         hasActiveGpu,
+        hasActiveRsiDocker,
         hasActiveItem,
         hasRunningItem,
-        isRunning: hasActiveGpu || hasActiveItem || activeWorkers > 0 || cloudScoringCount > 0
+        isRunning:
+          hasActiveGpu ||
+          hasActiveRsiDocker ||
+          hasActiveItem ||
+          activeWorkers > 0 ||
+          cloudScoringCount > 0
       })
     }
     return map
@@ -2105,9 +2203,13 @@
     }
 
     const activeGpuCount = allLeases.length
+    const dockerContainers = getOptimizationRsiDockerContainers(opt)
+    const rsiDockerCount = summary.rsiDockerCount || dockerContainers.length
+    const rsiDockerAvailable = Boolean(summary.rsiDockerAvailable)
+    const rsiDockerError = getOptimizationRsiDockerError(opt)
     const hasRunningTasks = summary.runningTaskCount > 0 || summary.activeWorkerCount > 0
     const hasCloudScoring = summary.cloudScoringCount > 0
-    const isLive = activeGpuCount > 0 || hasRunningTasks || hasCloudScoring
+    const isLive = activeGpuCount > 0 || rsiDockerCount > 0 || hasRunningTasks || hasCloudScoring
 
     let summaryLineHtml = ''
     if (gpuPool && gpuPool.ok) {
@@ -2230,7 +2332,104 @@
       `
     }
 
-    return `${summaryLineHtml}${unmatchedHtml}`
+    const compTitleBySlug = new Map()
+    for (const c of (snap && snap.competitions) || []) {
+      if (c && c.slug) compTitleBySlug.set(c.slug, c.title || c.slug)
+    }
+
+    const dockerOpen = Boolean(uiState && uiState.rsiDockerOpen)
+    let dockerPillHtml = ''
+    let dockerHintHtml = ''
+    if (rsiDockerCount > 0) {
+      const boundComps = new Set()
+      let unboundDocker = 0
+      for (const c of dockerContainers) {
+        if (c && c.competition) boundComps.add(c.competition)
+        else unboundDocker += 1
+      }
+      const hintParts = []
+      if (boundComps.size > 0) hintParts.push(`${boundComps.size} 赛题`)
+      if (unboundDocker > 0) hintParts.push(`${unboundDocker} 未归属`)
+      dockerPillHtml = `
+        <button
+          type="button"
+          class="krb-docker-pill is-live${dockerOpen ? ' is-open' : ''}"
+          data-action="toggle-rsi-docker"
+          aria-expanded="${dockerOpen ? 'true' : 'false'}"
+          title="点击${dockerOpen ? '收起' : '展开'}实时在跑 RSI Docker 容器明细"
+        >
+          <span class="krb-opt-dot is-live"></span>
+          <span class="num">RSI Docker: ${rsiDockerCount} 在跑</span>
+          <span class="krb-docker-caret">${dockerOpen ? '▴' : '▾'}</span>
+        </button>
+      `
+      dockerHintHtml = `<span class="krb-docker-sub-hint num">${escapeHtml(hintParts.join(' · ') || '点击查看明细')}</span>`
+    } else if (rsiDockerAvailable) {
+      dockerPillHtml = `
+        <span class="krb-docker-pill is-zero" title="docker ps 实时探测正常，当前 0 个 rsi-auto 容器在跑">
+          <span class="krb-opt-dot"></span>
+          <span class="num">RSI Docker: 0</span>
+        </span>
+      `
+      dockerHintHtml = `<span class="krb-docker-sub-hint">实时探测正常</span>`
+    } else {
+      dockerPillHtml = `
+        <span class="krb-docker-pill is-degraded" title="${escapeHtml(rsiDockerError || 'docker ps 探测暂不可用')}">
+          <span>RSI Docker: —</span>
+        </span>
+      `
+      dockerHintHtml = `<span class="krb-docker-sub-hint">${escapeHtml(clipCompactText(rsiDockerError || 'docker ps 暂不可用', 26))}</span>`
+    }
+
+    let dockerDrawerHtml = ''
+    if (dockerOpen && dockerContainers.length > 0) {
+      const rowsHtml = dockerContainers
+        .map((c) => {
+          const compactUp = formatDockerStatusCompact(c.statusText)
+          const hasRound = c.round !== undefined && c.round !== null && String(c.round).trim() !== ''
+          const stageRoundParts = []
+          if (hasRound) stageRoundParts.push(`R${c.round}`)
+          if (c.stage) stageRoundParts.push(c.stage)
+          const stageHtml =
+            stageRoundParts.length > 0
+              ? `<span class="krb-docker-stage mono">${escapeHtml(stageRoundParts.join(' · '))}</span>`
+              : ''
+          const compSlug = c.competition || null
+          const knownTitle = compSlug ? compTitleBySlug.get(compSlug) : null
+          const compHtml = compSlug && knownTitle
+            ? `<button type="button" class="krb-docker-comp-link" data-action="focus-comp" data-slug="${escapeHtml(compSlug)}" title="${escapeHtml(`定位并展开 ${knownTitle}`)}">↗ ${escapeHtml(clipCompactText(knownTitle, 26))}</button>`
+            : compSlug
+              ? `<span class="krb-docker-comp-muted" title="${escapeHtml(compSlug)}">${escapeHtml(clipCompactText(compSlug, 24))}</span>`
+              : `<span class="krb-docker-comp-muted">未归属赛题</span>`
+          return `
+            <div class="krb-docker-row">
+              <div class="krb-docker-row-top">
+                <span class="krb-docker-name mono" title="${escapeHtml(c.containerName)}">${escapeHtml(c.containerName)}</span>
+                <span class="krb-docker-tag mono">${escapeHtml(c.imageTag)}</span>
+                <span class="krb-docker-up mono" title="${escapeHtml(c.statusText || '')}">${escapeHtml(compactUp)}</span>
+              </div>
+              <div class="krb-docker-row-meta">
+                ${stageHtml}
+                ${compHtml}
+              </div>
+            </div>
+          `
+        })
+        .join('')
+      dockerDrawerHtml = `<div class="krb-docker-drawer" data-morph-key="opt-rsi-docker-list">${rowsHtml}</div>`
+    }
+
+    const dockerBarHtml = `
+      <div class="krb-docker-bar${rsiDockerCount > 0 ? ' is-live' : rsiDockerAvailable ? '' : ' is-degraded'}" data-morph-key="opt-rsi-docker">
+        <div class="krb-docker-bar-head">
+          ${dockerPillHtml}
+          ${dockerHintHtml}
+        </div>
+        ${dockerDrawerHtml}
+      </div>
+    `
+
+    return `${summaryLineHtml}${dockerBarHtml}${unmatchedHtml}`
   }
 
   function renderToolbar(snap, uiState, activeAccountId, defaultRes, accountRows, runningCount) {
@@ -2358,7 +2557,7 @@
     return `
       <section class="krb-toolbar" data-morph-key="toolbar">
         <div class="krb-chip-row">
-          <button class="krb-chip${isRunningOnly ? ' is-active is-running' : ''}" data-action="quick-running" title="仅显示有我方活跃 GPU 租约或活跃 Orca 优化 Item 的赛题">仅看在跑${optEnabled && runningCount > 0 ? ` (${runningCount})` : ''}</button>
+          <button class="krb-chip${isRunningOnly ? ' is-active is-running' : ''}" data-action="quick-running" title="仅显示有我方活跃 GPU 租约、在跑 RSI Docker、活跃 Orca 优化 Item 或云端计分的赛题">仅看在跑${optEnabled && runningCount > 0 ? ` (${runningCount})` : ''}</button>
           ${
             primary
               ? `<button class="krb-chip${isPrimaryActive ? ' is-active' : ''}" data-action="quick-primary">仅主账号</button>`
@@ -2864,8 +3063,30 @@
     return details ? `云端计分中 (${opt.cloudScoringCount} 单)：${details}` : `云端计分中 (${opt.cloudScoringCount} 单)`
   }
 
+  function formatRsiDockerTooltip(opt) {
+    const list = (opt && opt.rsiDockerContainers) || []
+    if (list.length === 0) return ''
+    return list
+      .slice(0, 4)
+      .map((c) => {
+        const meta = [c.imageTag, formatDockerStatusCompact(c.statusText)]
+        if (c.round !== undefined && c.round !== null) meta.push(`R${c.round}`)
+        if (c.stage) meta.push(c.stage)
+        return `${c.containerName} (${meta.filter(Boolean).join(' · ')})`
+      })
+      .join(' | ')
+  }
+
   function renderCardOptStrip(opt) {
-    if (!opt || (!opt.hasActiveGpu && !opt.primaryItem && !opt.cloudScoringCount)) return ''
+    if (
+      !opt ||
+      (!opt.hasActiveGpu &&
+        !opt.hasActiveRsiDocker &&
+        !opt.primaryItem &&
+        !opt.cloudScoringCount)
+    ) {
+      return ''
+    }
 
     const item = opt.primaryItem
     const itemSummary = item ? (item.waitText || item.title || '') : ''
@@ -2876,6 +3097,10 @@
     const workerBadgeHtml =
       opt.activeWorkers > 0
         ? `<span class="krb-badge is-official">⚡ ${opt.activeWorkers}W</span>`
+        : ''
+    const dockerBadgeHtml =
+      opt.rsiDockerCount > 0
+        ? `<span class="krb-badge is-docker num" title="${escapeHtml(formatRsiDockerTooltip(opt))}">Docker×${opt.rsiDockerCount}</span>`
         : ''
 
     if (opt.hasActiveGpu && opt.gpu) {
@@ -2898,7 +3123,41 @@
         <div class="krb-card-opt is-gpu-live">
           <div class="krb-card-opt-gpu mono" title="${escapeHtml(gpuLine)}">
             <span class="krb-opt-dot is-live"></span>
+            ${dockerBadgeHtml}
             <span class="krb-card-opt-ellipsis">${escapeHtml(gpuLine)}</span>
+            ${!item && workerBadgeHtml ? workerBadgeHtml : ''}
+          </div>
+          ${itemLineHtml}
+        </div>
+      `
+    }
+
+    if (opt.hasActiveRsiDocker) {
+      const first = opt.rsiDockerContainers[0]
+      const metaParts = first ? [first.imageTag, formatDockerStatusCompact(first.statusText)] : []
+      if (first && first.round !== undefined && first.round !== null) metaParts.push(`R${first.round}`)
+      if (first && first.stage) metaParts.push(first.stage)
+      const dockerLine = first
+        ? `${first.containerName}${opt.rsiDockerCount > 1 ? ` 等 ${opt.rsiDockerCount} 容器` : ''} · ${metaParts.filter(Boolean).join(' · ')}`
+        : `${opt.rsiDockerCount} 个 RSI Docker 在跑`
+      const itemLineHtml = item
+        ? `
+          <div class="krb-card-opt-note" title="${escapeHtml(`#${item.number} ${itemSummary}`)}">
+            <span class="krb-card-opt-id mono">#${item.number}</span>
+            <span class="krb-card-opt-ellipsis">${escapeHtml(itemSummary)}</span>
+            ${workerBadgeHtml}
+            ${cloudBadgeHtml}
+          </div>
+        `
+        : cloudBadgeHtml
+          ? `<div class="krb-card-opt-note">${cloudBadgeHtml}</div>`
+          : ''
+      return `
+        <div class="krb-card-opt is-gpu-live">
+          <div class="krb-card-opt-gpu mono" title="${escapeHtml(formatRsiDockerTooltip(opt))}">
+            <span class="krb-opt-dot is-live"></span>
+            ${dockerBadgeHtml}
+            <span class="krb-card-opt-ellipsis">${escapeHtml(dockerLine)}</span>
             ${!item && workerBadgeHtml ? workerBadgeHtml : ''}
           </div>
           ${itemLineHtml}
@@ -2941,6 +3200,38 @@
     if (!opt) return ''
 
     const sections = []
+
+    if (opt.rsiDockerContainers && opt.rsiDockerContainers.length > 0) {
+      const dockerRows = opt.rsiDockerContainers
+        .map((c) => {
+          const compactUp = formatDockerStatusCompact(c.statusText)
+          const hasRound = c.round !== undefined && c.round !== null && String(c.round).trim() !== ''
+          const stageBadges = []
+          if (hasRound) stageBadges.push(`<span class="krb-docker-stage mono">R${escapeHtml(c.round)}</span>`)
+          if (c.stage) stageBadges.push(`<span class="krb-docker-stage mono">${escapeHtml(c.stage)}</span>`)
+          return `
+            <div class="krb-docker-card-row">
+              <div class="krb-docker-row-top">
+                <span class="krb-opt-dot is-live"></span>
+                <span class="krb-docker-name mono" title="${escapeHtml(c.containerName)}">${escapeHtml(c.containerName)}</span>
+                <span class="krb-docker-tag mono">${escapeHtml(c.imageTag)}</span>
+                <span class="krb-docker-up mono" title="${escapeHtml(c.statusText || '')}">${escapeHtml(compactUp)}</span>
+              </div>
+              ${stageBadges.length > 0 ? `<div class="krb-docker-card-meta">${stageBadges.join('')}</div>` : ''}
+            </div>
+          `
+        })
+        .join('')
+
+      sections.push(`
+        <div class="krb-opt-sec">
+          <div class="krb-drawer-head">
+            <span class="krb-drawer-title">RSI Docker 在跑（${opt.rsiDockerContainers.length}）</span>
+          </div>
+          <div class="krb-docker-card-list">${dockerRows}</div>
+        </div>
+      `)
+    }
 
     if (opt.gpu && opt.gpu.leases && opt.gpu.leases.length > 0) {
       const rows = opt.gpu.leases
@@ -3084,6 +3375,8 @@
     return Boolean(
       optimization &&
         (optimization.hasActiveGpu ||
+          optimization.hasActiveRsiDocker ||
+          (optimization.rsiDockerContainers && optimization.rsiDockerContainers.length > 0) ||
           optimization.cloudScoringCount > 0 ||
           (optimization.items && optimization.items.length > 0) ||
           (optimization.ledger && optimization.ledger.length > 0))
@@ -3401,7 +3694,57 @@
             // Col 3: Compute / Progress / Cloud Scoring
             const optBlocks = []
             const optTitleParts = []
-            if (optimization && optimization.hasActiveGpu && optimization.gpu) {
+            if (optimization && optimization.hasActiveRsiDocker) {
+              const dockerCnt = optimization.rsiDockerCount
+              const dockerTip = formatRsiDockerTooltip(optimization)
+              if (optimization.hasActiveGpu && optimization.gpu) {
+                const gpu = optimization.gpu
+                const serverSet = new Set(
+                  (gpu.leases || []).map((l) => normalizeServerName(l.server))
+                )
+                const servers = Array.from(serverSet)
+                let subText = ''
+                if (servers.length <= 1) {
+                  const srv = servers[0] || 'gpu'
+                  subText =
+                    gpu.avgUtilPercent !== null ? `${srv} · ${gpu.avgUtilPercent}%` : srv
+                } else {
+                  subText =
+                    gpu.avgUtilPercent !== null
+                      ? `均 ${gpu.avgUtilPercent}% · ${servers.length}机`
+                      : `${servers.length}机`
+                }
+                if (optimization.primaryItem && optimization.activeWorkers > 0) {
+                  subText = `${subText} · #${optimization.primaryItem.number}`
+                } else if (optimization.activeWorkers > 0) {
+                  subText = `${subText} · ${optimization.activeWorkers}W`
+                }
+                optTitleParts.push(`Docker×${dockerCnt} · ${gpu.modelSummary} (${gpu.machineSpec}) | ${dockerTip}`)
+                optBlocks.push(`
+                  <span class="krb-ov-gpu is-run is-docker num"><span class="krb-opt-dot is-live"></span>${escapeHtml(`Docker×${dockerCnt} · ${gpu.count}卡`)}</span>
+                  <div class="krb-ov-gpu-sub num">${escapeHtml(subText)}</div>
+                `)
+              } else {
+                const firstDocker = optimization.rsiDockerContainers[0]
+                let subText = ''
+                if (optimization.activeWorkers > 0 && optimization.primaryItem) {
+                  subText = `▶ ${optimization.activeWorkers}W · #${optimization.primaryItem.number}`
+                } else if (optimization.primaryItem) {
+                  const brief = (optimization.primaryItem.waitText || optimization.primaryItem.title || '').trim()
+                  subText = brief ? `#${optimization.primaryItem.number} ${brief}` : `#${optimization.primaryItem.number}`
+                } else if (firstDocker) {
+                  const p = [firstDocker.imageTag]
+                  if (firstDocker.round !== undefined && firstDocker.round !== null) p.push(`R${firstDocker.round}`)
+                  else if (firstDocker.statusText) p.push(formatDockerStatusCompact(firstDocker.statusText))
+                  subText = p.filter(Boolean).join(' · ')
+                }
+                optTitleParts.push(`Docker×${dockerCnt} · 0卡 | ${dockerTip}`)
+                optBlocks.push(`
+                  <span class="krb-ov-gpu is-run is-docker num"><span class="krb-opt-dot is-live"></span>${escapeHtml(`Docker×${dockerCnt} · 0卡`)}</span>
+                  ${subText ? `<div class="krb-ov-gpu-sub num">${escapeHtml(subText)}</div>` : ''}
+                `)
+              }
+            } else if (optimization && optimization.hasActiveGpu && optimization.gpu) {
               const gpu = optimization.gpu
               const serverSet = new Set(
                 (gpu.leases || []).map((l) => normalizeServerName(l.server))
@@ -3536,6 +3879,10 @@
           .join('')
       : ''
 
+    const dockerHdrBadge =
+      summary.rsiDockerCount > 0
+        ? `<span class="krb-ov-hdr-docker num" title="实时在跑 RSI Docker 容器数">Docker×${summary.rsiDockerCount}</span>`
+        : ''
     const taskHdrBadge =
       summary.runningTaskCount > 0 || summary.activeWorkerCount > 0
         ? `<span class="krb-ov-hdr-task num" title="在跑任务与活跃 Worker">${summary.runningTaskCount}任务${summary.activeWorkerCount > 0 ? `·${summary.activeWorkerCount}W` : ''}</span>`
@@ -3556,6 +3903,7 @@
                 ? `<span class="krb-ov-hdr-gpu num">${escapeHtml(matchedGpuAgg.modelSummary)}</span>`
                 : ''
             }
+            ${dockerHdrBadge}
             ${taskHdrBadge}
             ${cloudHdrBadge}
           </div>
@@ -3648,6 +3996,7 @@
     let optBtnLabel = '算力与优化'
     if (hasOptDrawer) {
       const tagParts = []
+      if (optimization.rsiDockerCount > 0) tagParts.push(`Docker×${optimization.rsiDockerCount}`)
       if (optimization.gpu && optimization.gpu.count > 0) tagParts.push(`${optimization.gpu.count}卡`)
       if (optimization.activeWorkers > 0) tagParts.push(`${optimization.activeWorkers}W`)
       if (optimization.cloudScoringCount > 0) tagParts.push(`☁${optimization.cloudScoringCount}`)
@@ -3683,7 +4032,7 @@
           <div class="krb-card-action-group">
             ${
               hasOptDrawer
-                ? `<button class="krb-mini-btn${optOpen ? ' is-open' : ''}${optimization.hasActiveGpu ? ' is-gpu-btn' : ''}" data-action="toggle-opt" data-slug="${escapeHtml(slug)}">${optOpen ? '收起算力' : escapeHtml(optBtnLabel)}</button>`
+                ? `<button class="krb-mini-btn${optOpen ? ' is-open' : ''}${(optimization.hasActiveGpu || optimization.hasActiveRsiDocker) ? ' is-gpu-btn' : ''}" data-action="toggle-opt" data-slug="${escapeHtml(slug)}">${optOpen ? '收起算力' : escapeHtml(optBtnLabel)}</button>`
                 : ''
             }
             ${
@@ -3794,7 +4143,7 @@
       <main class="krb-list" data-morph-key="comp-list">${cardsHtml}</main>
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.7.0</span>
+        <span class="mono">Kaggle Board v0.7.1</span>
       </footer>
     `
   }
@@ -3937,6 +4286,7 @@
       openOptDrawers: Object.create(null),
       unmatchedOpen: false,
       unboundItemsOpen: false,
+      rsiDockerOpen: false,
       selectedOverviewSlug: null,
       flashSlug: null,
       flashTimer: null,
@@ -4157,6 +4507,12 @@
         persistPrefs()
         render()
         syncFiltersToWorker(true)
+        return
+      }
+
+      if (action === 'toggle-rsi-docker') {
+        state.rsiDockerOpen = !state.rsiDockerOpen
+        render()
         return
       }
 
@@ -4389,6 +4745,7 @@
       compactGpuModel,
       summarizeCompetitionGpus,
       normalizeOrcaItemStatus,
+      formatDockerStatusCompact,
       computeOptimizationSummary,
       buildOptimizationIndex,
       formatAccountShortName,

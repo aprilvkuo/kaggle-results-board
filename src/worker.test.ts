@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
@@ -15,6 +15,7 @@ import {
   isValidSshTarget,
   parseOrcaBotItemsOutput,
   parseSshRoutes,
+  resolveRsiDockerCompetition,
   sanitizeLoopbackHttpUrl,
   sanitizeOrcaBotName,
   type CommandExecFn
@@ -732,5 +733,272 @@ describe('v0.5.0 ui-filters.json atomic persistence & zero-SSH kaggle.setFilters
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('v0.6.2 live RSI Docker probe, checkpoint attribution & silent degradation', () => {
+  test('filters docker ps strictly to rsi-auto images, extracts imageTag & read-only checkpoints, and degrades safely', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-rsi-docker-'))
+    try {
+      const dbPath = join(tmpDir, 'demo-dashboard.db')
+      const runsDir = join(tmpDir, 'runs')
+      const binOk = join(tmpDir, 'bin-ok')
+      const binZero = join(tmpDir, 'bin-zero')
+      const binFail = join(tmpDir, 'bin-fail')
+      mkdirSync(runsDir, { recursive: true })
+      mkdirSync(binOk, { recursive: true })
+      mkdirSync(binZero, { recursive: true })
+      mkdirSync(binFail, { recursive: true })
+
+      // Run 1: work/state/checkpoint.json (lowercase)
+      const r1 = join(runsDir, 'enveda-rsi-v862-sol-qwen4-c-20261209', 'work', 'state')
+      mkdirSync(r1, { recursive: true })
+      writeFileSync(
+        join(r1, 'checkpoint.json'),
+        JSON.stringify({
+          competition: 'enveda-CASMI26-molecule-id-mass-spectra',
+          stage: 'workers',
+          round: 2
+        }),
+        'utf8'
+      )
+
+      // Run 2: work/CHECKPOINT.json (uppercase, live format)
+      const r2 = join(runsDir, 'enveda-rsi-v862-sol-qwen4-d-20261209', 'work')
+      mkdirSync(r2, { recursive: true })
+      writeFileSync(
+        join(r2, 'CHECKPOINT.json'),
+        JSON.stringify({
+          competition: 'enveda-CASMI26-molecule-id-mass-spectra',
+          current_stage: 'verify',
+          current_round: 1
+        }),
+        'utf8'
+      )
+
+      // Minimal SQLite DB
+      const setupPy = [
+        'import sqlite3, sys',
+        'conn = sqlite3.connect(sys.argv[1])',
+        'conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO users VALUES (?, ?, 1, 0, ?)", ("u1", "admin", "2026-01-01T00:00:00Z"))',
+        'conn.execute("CREATE TABLE accounts (id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT, user_id TEXT)")',
+        'conn.execute("INSERT INTO accounts VALUES (?, ?, ?, 0, ?, ?)", ("a1", "demo-primary", "TeamA", "2026-01-01T00:00:00Z", "u1"))',
+        'conn.execute("CREATE TABLE competition_groups (id TEXT, name TEXT, user_id TEXT, created_at TEXT)")',
+        'conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        'conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT)")',
+        'conn.execute("INSERT INTO competitions VALUES (?, ?, ?, ?, ?, 100, ?, 1, 1)", ("enveda-CASMI26-molecule-id-mass-spectra", "Enveda CASMI26", "F1", "higher", "2027-01-01T00:00:00Z", "active"))',
+        'conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        'conn.execute("INSERT INTO user_competitions VALUES (?, ?, ?)", ("u1", "enveda-CASMI26-molecule-id-mass-spectra", "higher"))',
+        'conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        'conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        'conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        'conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT)")',
+        'conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT, details_json TEXT)")',
+        'conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        'conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT, status TEXT)")',
+        'conn.commit(); conn.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath])
+
+      // Mock docker script 1: mixed rsi-auto + non-rsi-auto containers
+      const dockerRows = [
+        { Names: '/enveda-rsi-v862-sol-qwen4-c', Image: 'rsi-auto:v7-llm-nlp-vision-v8.6.2', Status: 'Up 28 minutes' },
+        { Names: 'enveda-rsi-v862-sol-qwen4-d', Image: 'rsi-auto:v7-llm-nlp-vision-v8.6.2', Status: 'Up 32 minutes' },
+        { Names: 'hungry_booth', Image: 'RSI-AUTO:latest', Status: 'Up 5 seconds' },
+        { Names: 'dashboard-collector-1', Image: 'dashboard-collector', Status: 'Up 7 hours' },
+        { Names: 'gpu3-portal-proxy', Image: 'jc21/nginx-proxy-manager:2.16.0', Status: 'Up 8 hours (healthy)' },
+        { Names: 'new-api-new-api-1', Image: 'new-api-gpt:rc47', Status: 'Up 9 hours' },
+        { Names: 'bold_albattani', Image: 'a293-r4:w2', Status: 'Up 43 minutes (unhealthy)' }
+      ]
+      const mockOk = join(binOk, 'docker')
+      writeFileSync(
+        mockOk,
+        `#!/usr/bin/env python3\nimport json\nfor r in ${JSON.stringify(dockerRows)}:\n    print(json.dumps(r))\n`,
+        'utf8'
+      )
+      chmodSync(mockOk, 0o755)
+
+      // Mock docker script 2: 0 rsi-auto containers
+      const mockZero = join(binZero, 'docker')
+      writeFileSync(
+        mockZero,
+        `#!/usr/bin/env python3\nimport json\nprint(json.dumps({"Names": "dashboard-1", "Image": "dashboard-dashboard", "Status": "Up 2 hours"}))\n`,
+        'utf8'
+      )
+      chmodSync(mockZero, 0o755)
+
+      // Mock docker script 3: docker daemon permission error
+      const mockFail = join(binFail, 'docker')
+      writeFileSync(
+        mockFail,
+        '#!/usr/bin/env python3\nimport sys\nsys.stderr.write("permission denied while trying to connect to the Docker daemon socket\\n")\nsys.exit(1)\n',
+        'utf8'
+      )
+      chmodSync(mockFail, 0o755)
+
+      const script = buildRemoteReadOnlyPythonScript(dbPath, '', {
+        enableOptimizationTracking: true,
+        gpuPoolOwner: 'demo',
+        gpuPoolApiUrl: 'http://127.0.0.1:1',
+        experimentLedgerPath: join(runsDir, '.experiment-ledger.jsonl')
+      })
+
+      // Ensure generated script never calls docker inspect or accesses container env
+      assert.equal(script.includes('docker inspect'), false)
+
+      const outOk = JSON.parse(
+        execFileSync('python3', ['-'], {
+          input: script,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${binOk}:${process.env.PATH || ''}` }
+        })
+      ) as {
+        rsiDocker?: {
+          available: boolean
+          containers: Array<{
+            containerName: string
+            imageTag: string
+            statusText: string
+            competition: string | null
+            stage?: string
+            round?: number | string
+          }>
+        }
+      }
+
+      assert.equal(outOk.rsiDocker?.available, true)
+      assert.equal(outOk.rsiDocker?.containers.length, 3)
+      const c1 = outOk.rsiDocker!.containers.find((c) => c.containerName === 'enveda-rsi-v862-sol-qwen4-c')!
+      assert.equal(c1.imageTag, 'v8.6.2')
+      assert.equal(c1.statusText, 'Up 28 minutes')
+      assert.equal(c1.competition, 'enveda-CASMI26-molecule-id-mass-spectra')
+      assert.equal(c1.stage, 'workers')
+      assert.equal(c1.round, 2)
+
+      const c2 = outOk.rsiDocker!.containers.find((c) => c.containerName === 'enveda-rsi-v862-sol-qwen4-d')!
+      assert.equal(c2.imageTag, 'v8.6.2')
+      assert.equal(c2.competition, 'enveda-CASMI26-molecule-id-mass-spectra')
+      assert.equal(c2.stage, 'verify')
+      assert.equal(c2.round, 1)
+
+      const c3 = outOk.rsiDocker!.containers.find((c) => c.containerName === 'hungry_booth')!
+      assert.equal(c3.imageTag, 'latest')
+      assert.equal(c3.competition, null)
+
+      // Zero rsi-auto containers -> available=true, containers=[]
+      const outZero = JSON.parse(
+        execFileSync('python3', ['-'], {
+          input: script,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${binZero}:${process.env.PATH || ''}` }
+        })
+      ) as { rsiDocker?: { available: boolean; containers: unknown[] } }
+      assert.equal(outZero.rsiDocker?.available, true)
+      assert.deepEqual(outZero.rsiDocker?.containers, [])
+
+      // Failing docker daemon -> available=false, main board query still succeeds
+      const outFail = JSON.parse(
+        execFileSync('python3', ['-'], {
+          input: script,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${binFail}:${process.env.PATH || ''}` }
+        })
+      ) as { competitions: unknown[]; rsiDocker?: { available: boolean; error?: string; containers: unknown[] } }
+      assert.equal(outFail.competitions.length, 1)
+      assert.equal(outFail.rsiDocker?.available, false)
+      assert.deepEqual(outFail.rsiDocker?.containers, [])
+      assert.match(outFail.rsiDocker?.error || '', /permission denied/i)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('resolves competition aliases, retains unmatched containers, and respects < 250 KiB budget', async () => {
+    const knownSlugs = [
+      'enveda-CASMI26-molecule-id-mass-spectra',
+      'santa-2026',
+      'google-verifiable-quantum-circuit-compilation',
+      'demo-active-nlp'
+    ]
+    assert.equal(
+      resolveRsiDockerCompetition(null, 'enveda-rsi-v862-sol-qwen4-c', knownSlugs),
+      'enveda-CASMI26-molecule-id-mass-spectra'
+    )
+    assert.equal(resolveRsiDockerCompetition('santa', 'run-01', knownSlugs), 'santa-2026')
+    assert.equal(
+      resolveRsiDockerCompetition(null, 'vqcc-exp-2', knownSlugs),
+      'google-verifiable-quantum-circuit-compilation'
+    )
+    assert.equal(resolveRsiDockerCompetition(null, 'hungry_booth', knownSlugs), null)
+
+    const snap = await collectKaggleSnapshot(
+      DEFAULT_SETTINGS,
+      async () => ({
+        stdout: JSON.stringify({
+          workspaceUser: 'demo-admin',
+          dbLastRefreshAt: SYNTHETIC_SNAPSHOT.dbLastRefreshAt,
+          privateAvailable: true,
+          accounts: SYNTHETIC_SNAPSHOT.accounts,
+          groups: SYNTHETIC_SNAPSHOT.groups,
+          competitions: SYNTHETIC_SNAPSHOT.competitions,
+          rsiDocker: {
+            available: true,
+            containers: [
+              {
+                containerName: 'demo-active-nlp-v862-a',
+                imageTag: 'v8.6.2',
+                statusText: 'Up 28 minutes',
+                competition: null,
+                stage: 'workers',
+                round: 1
+              },
+              {
+                containerName: 'hungry_booth',
+                imageTag: 'v8.6.2',
+                statusText: 'Up 5 seconds',
+                competition: null
+              }
+            ]
+          }
+        }),
+        stderr: ''
+      }),
+      () => 1_765_000_000_000
+    )
+
+    assert.equal(snap.ok, true)
+    assert.equal(snap.optimization?.rsiDockerAvailable, true)
+    assert.equal(snap.optimization?.summary?.rsiDockerAvailable, true)
+    assert.equal(snap.optimization?.summary?.rsiDockerCount, 2)
+    assert.equal(snap.optimization?.summary?.rsiDockerCompCount, 1)
+    assert.equal(snap.optimization?.rsiDockerContainers?.length, 2)
+    assert.equal(
+      snap.optimization?.rsiDockerContainers?.find((c) => c.containerName === 'demo-active-nlp-v862-a')?.competition,
+      'demo-active-nlp'
+    )
+    assert.equal(
+      snap.optimization?.rsiDockerContainers?.find((c) => c.containerName === 'hungry_booth')?.competition,
+      null
+    )
+
+    // Budget enforcement preserves summary count while trimming verbose container strings
+    const huge = {
+      ...snap,
+      optimization: {
+        ...snap.optimization!,
+        rsiDockerContainers: Array.from({ length: 22 }, (_, i) => ({
+          containerName: `demo-active-nlp-container-${i}-${'x'.repeat(55)}`,
+          imageTag: 'v8.6.2',
+          statusText: 'Up 45 minutes (healthy)',
+          competition: 'demo-active-nlp',
+          stage: 'workers-long-stage-name',
+          round: i + 1
+        }))
+      }
+    }
+    const trimmed = enforceSnapshotPayloadBudget(huge, 4096)
+    assert.ok((trimmed.optimization?.rsiDockerContainers?.length || 0) <= 16)
+    assert.ok(Buffer.byteLength(JSON.stringify(snap), 'utf8') < 250 * 1024)
   })
 })
