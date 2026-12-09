@@ -2,7 +2,9 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
-## Highlights (`v0.7.1`)
+## Highlights (`v0.7.1` / `v0.7.2`)
+
+- **Status-Bar Tooltip 256-Char Schema Compliance (`v0.7.2`)**: Enforces Orca's `<= 256` character status-bar tooltip ceiling while retaining live `RSI Docker: N 在跑` container previews so status bar updates always succeed cleanly.
 
 - **Live RSI Docker Container Probe (Single Read-Only SSH Pipeline)**:
   - Extends the existing read-only remote Python collector to run `docker ps --format '{{json .}}'` with a 3-second timeout (zero extra SSH connections, zero container `env` or mount reads), strictly filtering to `rsi-auto` images while excluding dashboard/portal/proxy/other containers.

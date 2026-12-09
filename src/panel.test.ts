@@ -420,7 +420,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(openHtml, /data-comp-slug="demo-active-nlp"/)
     assert.match(openHtml, /role="button"/)
     assert.match(openHtml, /tabindex="0"/)
-    assert.match(openHtml, /Kaggle Board v0\.7\.1/)
+    assert.match(openHtml, /Kaggle Board v0\.7\.2/)
 
     // Collapsed overview table hides <table> and shows expand toggle
     const collapsedHtml = panelApp.renderBoardHtml(
@@ -513,7 +513,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       contributes: { panels: Array<{ ui: string; entry: string }> }
     }
 
-    assert.equal(manifest.version, '0.7.1')
+    assert.equal(manifest.version, '0.7.2')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -709,7 +709,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(html, /class="krb-svg-line"/)
     assert.match(html, /class="krb-svg-area"/)
     assert.match(html, /class="krb-svg-ref-line"/)
-    assert.match(html, /Kaggle Board v0\.7\.1/)
+    assert.match(html, /Kaggle Board v0\.7\.2/)
   })
 
 })
@@ -822,7 +822,7 @@ describe('v0.7.1 RSI Docker 420px UI rendering, Matte Obsidian dark styles, degr
 
     // Card collapsed compute strip + 3rd optimization drawer
     assert.match(htmlOpen, /RSI Docker 在跑（2）/)
-    assert.match(htmlOpen, /Kaggle Board v0\.7\.1/)
+    assert.match(htmlOpen, /Kaggle Board v0\.7\.2/)
 
     // 0 running containers when probe is healthy
     const snapZero: KaggleBoardSnapshot = {

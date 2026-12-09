@@ -4143,7 +4143,7 @@
       <main class="krb-list" data-morph-key="comp-list">${cardsHtml}</main>
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.7.1</span>
+        <span class="mono">Kaggle Board v0.7.2</span>
       </footer>
     `
   }
