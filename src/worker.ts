@@ -292,7 +292,7 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
           id: STATUS_BAR_ITEM_ID,
           text: summary.text,
           tone: summary.tone,
-          tooltip: summary.tooltip,
+          tooltip: summary.tooltip.length > 256 ? `${summary.tooltip.slice(0, 255)}…` : summary.tooltip,
           visible: summary.visible
         })
       }

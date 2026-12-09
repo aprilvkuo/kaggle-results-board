@@ -1332,8 +1332,9 @@ describe('v0.6.2 RSI Docker indexing, onlyRunning filter & status bar tooltip', 
 
     const bar = buildStatusBarSummary(snapWithDocker, 'summary', 'primary', '', DEFAULT_UI_FILTERS, nowMs)
     assert.equal(bar.visible, true)
+    assert.ok(bar.tooltip.length <= 256, `tooltip too long: ${bar.tooltip.length}`)
     assert.match(bar.tooltip, /RSI Docker: 2 在跑/)
-    assert.match(bar.tooltip, /demo-active-nlp-v862-a/)
+    assert.match(bar.tooltip, /demo-active-nlp/)
 
     // Zero running containers when Docker probe is available
     const snapZero: KaggleBoardSnapshot = {

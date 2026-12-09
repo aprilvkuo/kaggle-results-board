@@ -1935,10 +1935,10 @@ export function buildStatusBarSummary(
     if (optimizationSummary.rsiDockerCount > 0) {
       const rawContainers = getOptimizationRsiDockerContainers(snapshot.optimization)
       const previewNames = rawContainers
-        .slice(0, 3)
-        .map((c) => clipCompactText(c.containerName, 30))
+        .slice(0, 2)
+        .map((c) => clipCompactText(c.containerName, 22))
       const moreSuffix =
-        rawContainers.length > 3 ? ` +${rawContainers.length - 3}` : ''
+        rawContainers.length > 2 ? ` +${rawContainers.length - 2}` : ''
       const previewStr =
         previewNames.length > 0 ? ` (${previewNames.join(', ')}${moreSuffix})` : ''
       optParts.push(`RSI Docker: ${optimizationSummary.rsiDockerCount} 在跑${previewStr}`)
@@ -1977,11 +1977,17 @@ export function buildStatusBarSummary(
     tooltipLines.push(`数据源：${via} · 更新于 ${clock}`)
   }
 
+  let tooltip = tooltipLines.join('\n')
+  if (tooltip.length > 256) {
+    // Keep core lines intact under Orca's strict 256-char statusBar tooltip schema ceiling
+    tooltip = `${tooltip.slice(0, 255)}…`
+  }
+
   return {
     visible: true,
     text,
     tone,
-    tooltip: tooltipLines.join('\n').slice(0, 420)
+    tooltip
   }
 }
 
