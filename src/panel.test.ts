@@ -420,7 +420,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(openHtml, /data-comp-slug="demo-active-nlp"/)
     assert.match(openHtml, /role="button"/)
     assert.match(openHtml, /tabindex="0"/)
-    assert.match(openHtml, /Kaggle Board v0\.6\.0/)
+    assert.match(openHtml, /Kaggle Board v0\.6\.1/)
 
     // Collapsed overview table hides <table> and shows expand toggle
     const collapsedHtml = panelApp.renderBoardHtml(
@@ -513,7 +513,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       contributes: { panels: Array<{ ui: string; entry: string }> }
     }
 
-    assert.equal(manifest.version, '0.6.0')
+    assert.equal(manifest.version, '0.6.1')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
