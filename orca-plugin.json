@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "kaggle-results-board",
   "name": "Kaggle Results Board",
-  "version": "0.5.0",
-  "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, featuring a collapsible Compute × Leaderboard overview table with card jump-and-expand linkage, filter-synced Orca status bar with matched/total counts, live gpu-pool leases, bound Orca items, OpenSOTA matrix, and SVG iteration curves.",
+  "version": "0.6.0",
+  "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, featuring Primary / Overall SOTA / OpenSOTA three-way comparison across KPIs, collapsible Compute × Leaderboard overview table & cards, running tasks/workers + 24h cloud-scoring collaboration, unbound framework/evolution tracker, filter-synced Orca status bar, and SVG iteration curves.",
   "author": {
     "name": "aprilvkuo",
     "url": "https://github.com/aprilvkuo"

@@ -11,15 +11,21 @@ import {
   computeIterationSummary,
   computeKpiSummary,
   computeMedalGap,
+  computeOptimizationSummary,
   compareWithSota,
   computeDeadlineInfo,
   DEFAULT_FILTERS,
   DEFAULT_UI_FILTERS,
   evaluateCompetition,
   evaluateFilteredBoardSummary,
+  formatAccountShortName,
+  formatCompactScore,
+  formatCompactSignedDelta,
   isActiveOrcaItemStatus,
+  isRunningOrcaItem,
   matchCompetitionSlugForItem,
   matchCompetitionSlugFromText,
+  normalizeOrcaItemStatus,
   normalizeServerName,
   normalizeUiFilterState,
   sortEvaluatedCompetitions,
@@ -1018,7 +1024,7 @@ describe('v0.5.0 UiFilterState normalization, filtered summary & filter-synced s
     assert.match(sb1.tooltip, /视角：主账号 demo-primary｜筛选：仅看在跑 · 4pd 榜单 v0 · 无官方牌 · 仅有LB · 进行中/)
     assert.match(sb1.tooltip, /比赛：命中 1 \/ 总计 4 场（进行中 1 · 已结束 0）/)
     assert.match(sb1.tooltip, /奖牌：🥇0 🥈0 🥉0｜Top1% 0 · Top5% 1 · Top10% 1/)
-    assert.match(sb1.tooltip, /我方算力：3×A100 · 2 场在训 · 1 场等待（筛选内 1×A100）/)
+    assert.match(sb1.tooltip, /算力与任务：3×A100 · 2 场在训 · 1 场等待（筛选内 1×A100）/)
     assert.match(sb1.tooltip, /数据源：SSH gpu3_ali · 更新于 \d{2}:\d{2}:\d{2}/)
 
     // Combo 1b: officialMedal='yes' matches demo-gold-tabular (1/4) with 1 gold
@@ -1068,5 +1074,193 @@ describe('v0.5.0 UiFilterState normalization, filtered summary & filter-synced s
     )
     assert.equal(sbPeer.text, 'demo-peer-2 · 1/4场 · 🥇0 🥈1 🥉0 · T10:1')
     assert.match(sbPeer.tooltip, /视角：单账号 demo-peer-2｜筛选：已结束/)
+  })
+})
+
+describe('v0.6.0 status normalization, cloud scoring, unbound active items & three-way SOTA', () => {
+  test('normalizes underscore in_progress / needs_you equivalently to hyphenated states across filters & priority', () => {
+    assert.equal(normalizeOrcaItemStatus('in_progress'), 'in-progress')
+    assert.equal(normalizeOrcaItemStatus('IN_PROGRESS'), 'in-progress')
+    assert.equal(normalizeOrcaItemStatus('needs_you'), 'needs-you')
+    assert.equal(normalizeOrcaItemStatus('needs-you'), 'needs-you')
+    assert.equal(normalizeOrcaItemStatus(' waiting '), 'waiting')
+    assert.equal(normalizeOrcaItemStatus(null), 'unknown')
+
+    assert.equal(isActiveOrcaItemStatus('in_progress'), true)
+    assert.equal(isActiveOrcaItemStatus('needs_you'), true)
+    assert.equal(isActiveOrcaItemStatus('planned'), false)
+
+    assert.equal(isRunningOrcaItem({ status: 'in_progress', activeWorkers: 0 }), true)
+    assert.equal(isRunningOrcaItem({ status: 'waiting', activeWorkers: 1 }), true)
+    assert.equal(isRunningOrcaItem({ status: 'waiting', activeWorkers: 0 }), false)
+    assert.equal(isRunningOrcaItem({ status: 'done', activeWorkers: 2 }), false)
+
+    // Bind ClimX and ROGII aliases, while keeping track: rsi2 framework items unbound
+    const slugs = ['climx-main-track', 'rogii-2-wellbore-curve-tracing', 'demo-active-nlp']
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'depends_on: none | priority: P1 | track: rsi | comp: climx-main-track\nbody',
+        'ClimX Sprint',
+        slugs
+      ),
+      'climx-main-track'
+    )
+    assert.equal(
+      matchCompetitionSlugForItem('', 'ROGII Wellbore Curve Tracing sprint', slugs),
+      'rogii-2-wellbore-curve-tracing'
+    )
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'depends_on: item:217 | priority: P1 | track: rsi2 | due: 2026-12-15\nbody',
+        '[P1 · rsi2] ClimX NetCDF image build',
+        slugs
+      ),
+      null
+    )
+  })
+
+  test('aggregates unboundActiveItems (filtering waiting/planned), running tasks, workers & cloud scoring into onlyRunning', () => {
+    const nowMs = Date.parse('2026-12-09T12:00:00Z')
+    const opt: OptimizationTrackingSnapshot = {
+      enabled: true,
+      sampledAt: nowMs,
+      gpuPool: { ok: true, activeLeaseCount: 0, leases: [], unmatchedLeases: [] },
+      orcaItems: {
+        ok: true,
+        botName: 'demo-bot',
+        items: [
+          {
+            number: 214,
+            status: 'in_progress',
+            title: 'Active NLP 0-GPU worker sprint',
+            activeWorkers: 1,
+            matchedSlug: 'demo-active-nlp'
+          },
+          {
+            number: 217,
+            status: 'in_progress',
+            title: '[P1 · rsi2] Framework defect fix '.repeat(5),
+            waitText: 'Working on stage 1.5 timeout '.repeat(6),
+            activeWorkers: 1
+          },
+          {
+            number: 216,
+            status: 'needs_you',
+            title: '[P1 · rsi2] Need approval on release policy',
+            activeWorkers: 0
+          },
+          {
+            number: 202,
+            status: 'waiting',
+            title: '[P1 · rsi2] Waiting unbound evolution job',
+            activeWorkers: 0
+          },
+          {
+            number: 219,
+            status: 'planned',
+            title: '[P1 · rsi2] Planned image rebuild',
+            activeWorkers: 0
+          }
+        ]
+      },
+      ledger: { ok: true, bySlug: {} },
+      cloudScoring: {
+        ok: true,
+        bySlug: {
+          'demo-single-shot': {
+            count: 2,
+            items: [
+              { accountName: 'demo-primary', submittedAt: '2026-12-09T11:30:00Z' },
+              { accountName: 'demo-peer-2', submittedAt: '2026-12-09T10:15:00Z' }
+            ]
+          }
+        }
+      }
+    }
+
+    const summary = computeOptimizationSummary(opt, SYNTHETIC_SNAPSHOT.competitions)
+    assert.equal(summary.runningTaskCount, 2) // #214 + #217
+    assert.equal(summary.needsYouTaskCount, 1) // #216
+    assert.equal(summary.activeWorkerCount, 2) // #214 (1) + #217 (1)
+    assert.equal(summary.cloudScoringCount, 2)
+    assert.equal(summary.cloudScoringCompCount, 1)
+    // Only unbound in_progress (#217) & needs_you (#216); waiting (#202) & planned (#219) excluded
+    assert.deepEqual(
+      summary.unboundActiveItems.map((x) => x.number),
+      [217, 216]
+    )
+    assert.equal(summary.unboundActiveItems[0].status, 'in-progress')
+    assert.equal(summary.unboundActiveItems[1].status, 'needs-you')
+    assert.ok(summary.unboundActiveItems[0].title.length <= 96)
+    assert.ok((summary.unboundActiveItems[0].waitText || '').length <= 120)
+
+    // onlyRunning includes BOTH 0-GPU in_progress (#214) AND cloud-scoring-only (demo-single-shot)!
+    const idx = buildOptimizationIndex(opt, SYNTHETIC_SNAPSHOT.competitions)
+    assert.equal(idx.get('demo-active-nlp')?.isRunning, true)
+    assert.equal(idx.get('demo-active-nlp')?.hasRunningItem, true)
+    assert.equal(idx.get('demo-single-shot')?.isRunning, true)
+    assert.equal(idx.get('demo-single-shot')?.cloudScoringCount, 2)
+
+    const running = filterAndEvaluateCompetitions(
+      SYNTHETIC_SNAPSHOT.competitions,
+      { ...DEFAULT_FILTERS, accountId: 'all', onlyRunning: true },
+      nowMs,
+      opt,
+      'acc-1'
+    )
+    assert.deepEqual(
+      running.map((x) => x.comp.slug).sort(),
+      ['demo-active-nlp', 'demo-single-shot']
+    )
+
+    // Status bar tooltip surfaces running tasks, workers, and cloud scoring even with 0 GPU
+    const sb = buildStatusBarSummary(
+      { ...SYNTHETIC_SNAPSHOT, collectedAt: nowMs, optimization: opt },
+      'summary',
+      'primary',
+      '',
+      { accountId: 'all' },
+      nowMs
+    )
+    assert.match(sb.tooltip, /算力与任务：0 GPU · 任务 2 在跑\(2W\) · 云端 2 单计分/)
+  })
+
+  test('computes primary vs overall vs OpenSOTA three-way metrics and KPI breakdown cleanly', () => {
+    const nowMs = Date.parse('2026-12-09T00:00:00Z')
+    const evaluated = filterAndEvaluateCompetitions(
+      SYNTHETIC_SNAPSHOT.competitions,
+      { ...DEFAULT_FILTERS, accountId: 'all' },
+      nowMs,
+      null,
+      'acc-1'
+    )
+    const nlp = evaluated.find((x) => x.comp.slug === 'demo-active-nlp')!
+    assert.equal(nlp.primaryAccount?.accountId, 'acc-1')
+    assert.equal(nlp.overallBestAccount?.accountId, 'acc-2')
+    // Lower-is-better: primary 0.418 vs OpenSOTA 0.405 -> behind (+0.013); overall 0.412 -> behind (+0.007)
+    assert.equal(nlp.primarySotaComparison.status, 'behind')
+    assert.equal(nlp.overallSotaComparison.status, 'behind')
+
+    const gold = evaluated.find((x) => x.comp.slug === 'demo-gold-tabular')!
+    assert.equal(gold.primaryAccount?.accountId, 'acc-1')
+    assert.equal(gold.overallBestAccount?.accountId, 'acc-1')
+    assert.equal(gold.primarySotaComparison.status, 'beat')
+    assert.equal(gold.overallSotaComparison.status, 'beat')
+
+    const kpi = computeKpiSummary(evaluated, SYNTHETIC_SNAPSHOT.competitions.length)
+    assert.equal(kpi.primaryOfficialMedals.gold, 1)
+    assert.equal(kpi.overallOfficialMedals.gold, 1)
+    assert.equal(kpi.primarySurpassedSota, 1)
+    assert.equal(kpi.primaryWithSota, 2)
+    assert.equal(kpi.overallSurpassedSota, 1)
+    assert.equal(kpi.overallWithSota, 2)
+
+    assert.equal(formatAccountShortName('alpha', 6), 'alpha')
+    assert.equal(formatAccountShortName('demo-peer-2', 6), 'demo…')
+    assert.equal(formatAccountShortName('jane doe', 6), 'jane')
+    assert.equal(formatCompactScore(124913), '124,913')
+    assert.equal(formatCompactScore(33.62821), '33.628')
+    assert.equal(formatCompactSignedDelta(-0.01612), '-0.0161')
+    assert.equal(formatCompactSignedDelta(0.00297), '+0.00297')
   })
 })

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -125,6 +126,118 @@ describe('SSH target parsing, safety validation, and read-only SQLite script', (
     const serialized = JSON.stringify(parsed)
     assert.equal(serialized.includes('VERY_LONG_SECRET_DESCRIPTION_BODY'), false)
     assert.equal(serialized.includes('HUGE_REPORT_BODY'), false)
+  })
+
+  test('normalizes underscore in_progress / needs_you statuses and counts working dispatches in parseOrcaBotItemsOutput', () => {
+    const rawOrcaJson = JSON.stringify({
+      ok: true,
+      result: {
+        items: [
+          {
+            number: 214,
+            status: 'in_progress',
+            title: 'ClimX sprint',
+            description: 'priority: P1 | track: rsi | comp: climx-main-track\nFull private notes',
+            wait: null,
+            links: [{ kind: 'dispatch', ref: 'ctx_w1', state: 'working' }]
+          },
+          {
+            number: 217,
+            status: 'needs_you',
+            title: '[P1 · rsi2] Framework fix for ClimX',
+            description: 'priority: P1 | track: rsi2\nShould remain unbound',
+            wait: null,
+            links: []
+          }
+        ]
+      }
+    })
+    const parsed = parseOrcaBotItemsOutput(rawOrcaJson, 'demo-bot', ['climx-main-track'])
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.items.length, 2)
+    assert.equal(parsed.items[0].status, 'in-progress')
+    assert.equal(parsed.items[0].activeWorkers, 1)
+    assert.equal(parsed.items[0].matchedSlug, 'climx-main-track')
+    assert.equal(parsed.items[1].status, 'needs-you')
+    assert.equal(parsed.items[1].matchedSlug, undefined)
+  })
+
+  test('read-only Python script extracts 24h public pending cloud-scoring submissions and degrades safely without status column', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-cloud-sql-'))
+    try {
+      const dbPath = join(tmpDir, 'demo-dashboard.db')
+      const noStatusDbPath = join(tmpDir, 'demo-nostatus.db')
+
+      // Build two tiny synthetic SQLite databases using python3
+      const setupPy = [
+        'import datetime, json, sqlite3, sys',
+        'now = datetime.datetime.now(datetime.timezone.utc)',
+        't_recent = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")',
+        't_old = (now - datetime.timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S.000Z")',
+        'def init_base(conn, with_status):',
+        '    conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        '    conn.execute("INSERT INTO users VALUES (\'u1\', \'admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        '    conn.execute("CREATE TABLE accounts (id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT, user_id TEXT)")',
+        '    conn.execute("INSERT INTO accounts VALUES (\'a1\', \'demo-primary\', \'TeamA\', 0, \'2026-01-01T00:00:00Z\', \'u1\')")',
+        '    conn.execute("CREATE TABLE competition_groups (id TEXT, name TEXT, user_id TEXT, created_at TEXT)")',
+        '    conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        '    conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT)")',
+        '    conn.execute("INSERT INTO competitions VALUES (\'demo-comp\', \'Demo Comp\', \'AUC\', \'higher\', \'2027-01-01T00:00:00Z\', 100, \'active\', 1, 1)")',
+        '    conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        '    conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'demo-comp\', \'higher\')")',
+        '    conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        '    conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        '    conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        '    conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT)")',
+        '    conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT, details_json TEXT)")',
+        '    conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        '    if with_status:',
+        '        conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT, status TEXT)")',
+        '        conn.execute("INSERT INTO submissions VALUES (\'demo-comp\', \'a1\', \'r1\', \'public\', NULL, ?, \'\')", (t_recent,))',
+        '        conn.execute("INSERT INTO submissions VALUES (\'demo-comp\', \'a1\', \'r2\', \'public\', NULL, ?, \'PENDING\')", (t_recent,))',
+        '        conn.execute("INSERT INTO submissions VALUES (\'demo-comp\', \'a1\', \'r3\', \'private\', NULL, ?, \'\')", (t_recent,))',
+        '        conn.execute("INSERT INTO submissions VALUES (\'demo-comp\', \'a1\', \'r4\', \'public\', NULL, ?, \'\')", (t_old,))',
+        '        conn.execute("INSERT INTO submissions VALUES (\'demo-comp\', \'a1\', \'r5\', \'public\', 0.91, ?, \'COMPLETE\')", (t_recent,))',
+        '        conn.execute("INSERT INTO submissions VALUES (\'demo-comp\', \'a1\', \'r6\', \'public\', NULL, ?, \'ERROR\')", (t_recent,))',
+        '    else:',
+        '        conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT)")',
+        '        conn.execute("INSERT INTO submissions VALUES (\'demo-comp\', \'a1\', \'r1\', \'public\', 0.91, ?)", (t_recent,))',
+        '    conn.commit()',
+        'c1 = sqlite3.connect(sys.argv[1]); init_base(c1, True); c1.close()',
+        'c2 = sqlite3.connect(sys.argv[2]); init_base(c2, False); c2.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath, noStatusDbPath])
+
+      // 1. With status column -> matches r1 ('') + r2 ('PENDING') on public within 24h; excludes private, >24h, COMPLETE, ERROR
+      const script1 = buildRemoteReadOnlyPythonScript(dbPath, '', {
+        enableOptimizationTracking: true,
+        gpuPoolOwner: 'demo',
+        gpuPoolApiUrl: 'http://127.0.0.1:1',
+        experimentLedgerPath: ''
+      })
+      const out1 = JSON.parse(execFileSync('python3', ['-'], { input: script1, encoding: 'utf8' })) as {
+        cloudScoring?: { ok: boolean; bySlug: Record<string, { count: number; items?: unknown[] }> }
+      }
+      assert.equal(out1.cloudScoring?.ok, true)
+      assert.equal(out1.cloudScoring?.bySlug['demo-comp']?.count, 2)
+      assert.equal(out1.cloudScoring?.bySlug['demo-comp']?.items?.length, 2)
+
+      // 2. Without status column -> degrades silently to empty bySlug without failing main query
+      const script2 = buildRemoteReadOnlyPythonScript(noStatusDbPath, '', {
+        enableOptimizationTracking: true,
+        gpuPoolOwner: 'demo',
+        gpuPoolApiUrl: 'http://127.0.0.1:1',
+        experimentLedgerPath: ''
+      })
+      const out2 = JSON.parse(execFileSync('python3', ['-'], { input: script2, encoding: 'utf8' })) as {
+        competitions: unknown[]
+        cloudScoring?: { ok: boolean; bySlug: Record<string, unknown> }
+      }
+      assert.equal(out2.competitions.length, 1)
+      assert.deepEqual(out2.cloudScoring?.bySlug, {})
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 
   test('enforces < 250 KiB snapshot payload budget cleanly', () => {

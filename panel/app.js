@@ -236,6 +236,31 @@
     return Number(Math.abs(value).toPrecision(4)).toString()
   }
 
+  function formatAccountShortName(name, maxLen) {
+    const limit = typeof maxLen === 'number' && maxLen >= 3 ? maxLen : 6
+    const raw = String(name || '').trim()
+    if (!raw) return ''
+    if (raw.length <= limit) return raw
+    const firstWord = raw.split(/\s+/)[0] || raw
+    if (firstWord.length <= limit) return firstWord
+    const clipped = firstWord.slice(0, Math.max(2, limit - 1)).replace(/[-_.]+$/, '')
+    return `${clipped || firstWord.slice(0, 2)}…`
+  }
+
+  function formatCompactScore(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+    if (Math.abs(value) >= 10000) return Math.round(value).toLocaleString('en-US')
+    return Number(value.toPrecision(5)).toString()
+  }
+
+  function formatCompactSignedDelta(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+    if (Math.abs(value) <= SCORE_EPS) return '0'
+    const sign = value > 0 ? '+' : ''
+    if (Math.abs(value) >= 1000) return `${sign}${Math.round(value).toLocaleString('en-US')}`
+    return `${sign}${Number(value.toPrecision(3)).toString()}`
+  }
+
   function formatRankDelta(deltaRank) {
     if (typeof deltaRank !== 'number' || !Number.isFinite(deltaRank)) return '—'
     if (deltaRank === 0) return '持平'
@@ -927,7 +952,7 @@
     }
   }
 
-  function evaluateCompetition(comp, boardMode, accountFilterId, nowMs) {
+  function evaluateCompetition(comp, boardMode, accountFilterId, nowMs, primaryAccountId) {
     const activeBoard = resolveActiveBoard(comp, boardMode, accountFilterId)
     const allEntries = Object.values(comp.accounts || {})
 
@@ -965,8 +990,26 @@
           ? scopedViews[0] || null
           : null
 
+    let primaryAccount = null
+    if (primaryAccountId) {
+      primaryAccount =
+        participatingAccounts.find((v) => v.accountId === primaryAccountId) || null
+    } else if (accountFilterId && accountFilterId !== 'all' && accountFilterId !== 'non-test') {
+      primaryAccount = bestAccount
+    }
+
     const deadlineInfo = computeDeadlineInfo(comp.deadline, comp.status, nowMs)
     const sotaComparison = compareWithSota(comp, activeBoard, bestAccount ? bestAccount.bestScore : null)
+    const primarySotaComparison = compareWithSota(
+      comp,
+      activeBoard,
+      primaryAccount ? primaryAccount.bestScore : null
+    )
+    const overallSotaComparison = compareWithSota(
+      comp,
+      activeBoard,
+      overallBestAccount ? overallBestAccount.bestScore : null
+    )
     const medalGap = computeMedalGap(comp, activeBoard, bestAccount)
     const leader = comp.leader ? comp.leader[activeBoard] || null : null
     const pct = bestAccount ? bestAccount.percent : null
@@ -976,10 +1019,13 @@
       activeBoard,
       deadlineInfo,
       bestAccount,
+      primaryAccount,
       overallBestAccount,
       overallBestTiedNames,
       participatingAccounts,
       sotaComparison,
+      primarySotaComparison,
+      overallSotaComparison,
       medalGap,
       leader,
       top1: pct !== null && pct <= 1,
@@ -1146,11 +1192,35 @@
   // ===== Optimization Tracking Helpers (1:1 parity with src/scoring.ts) =====
 
   const ACTIVE_ORCA_ITEM_STATUSES = new Set(['in-progress', 'waiting', 'needs-you'])
+  const CLOSED_ORCA_ITEM_STATUSES = new Set(['done', 'canceled', 'cancelled'])
   const ORCA_ITEM_STATUS_PRIORITY = { 'needs-you': 0, 'in-progress': 1, waiting: 2, planned: 3 }
+
+  function normalizeOrcaItemStatus(status) {
+    if (typeof status !== 'string') return 'unknown'
+    const normalized = status.trim().toLowerCase().replace(/_/g, '-')
+    return normalized || 'unknown'
+  }
 
   function isActiveOrcaItemStatus(status) {
     if (!status) return false
-    return ACTIVE_ORCA_ITEM_STATUSES.has(String(status).trim().toLowerCase())
+    return ACTIVE_ORCA_ITEM_STATUSES.has(normalizeOrcaItemStatus(status))
+  }
+
+  function isOpenOrcaItemStatus(status) {
+    return !CLOSED_ORCA_ITEM_STATUSES.has(normalizeOrcaItemStatus(status))
+  }
+
+  function isRunningOrcaItem(item) {
+    if (!item) return false
+    const norm = normalizeOrcaItemStatus(item.status)
+    if (CLOSED_ORCA_ITEM_STATUSES.has(norm)) return false
+    return norm === 'in-progress' || (typeof item.activeWorkers === 'number' && item.activeWorkers > 0)
+  }
+
+  function clipCompactText(raw, maxLen) {
+    const s = String(raw || '').replace(/\s+/g, ' ').trim()
+    if (s.length <= maxLen) return s
+    return `${s.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`
   }
 
   function normalizeServerName(raw) {
@@ -1245,8 +1315,8 @@
   function pickPrimaryOrcaItem(items) {
     if (!items || items.length === 0) return null
     const sorted = [...items].sort((a, b) => {
-      const pa = ORCA_ITEM_STATUS_PRIORITY[String(a.status || '').toLowerCase()]
-      const pb = ORCA_ITEM_STATUS_PRIORITY[String(b.status || '').toLowerCase()]
+      const pa = ORCA_ITEM_STATUS_PRIORITY[normalizeOrcaItemStatus(a.status)]
+      const pb = ORCA_ITEM_STATUS_PRIORITY[normalizeOrcaItemStatus(b.status)]
       const ra = pa !== undefined ? pa : 9
       const rb = pb !== undefined ? pb : 9
       if (ra !== rb) return ra - rb
@@ -1258,6 +1328,99 @@
     return sorted[0] || null
   }
 
+  function computeOptimizationSummary(optimization) {
+    const empty = {
+      runningTaskCount: 0,
+      needsYouTaskCount: 0,
+      activeWorkerCount: 0,
+      cloudScoringCount: 0,
+      cloudScoringCompCount: 0,
+      unboundActiveItems: []
+    }
+    if (!optimization || !optimization.enabled) return empty
+    if (optimization.summary && typeof optimization.summary === 'object') {
+      const s = optimization.summary
+      return {
+        runningTaskCount: Number.isFinite(s.runningTaskCount) ? s.runningTaskCount : 0,
+        needsYouTaskCount: Number.isFinite(s.needsYouTaskCount) ? s.needsYouTaskCount : 0,
+        activeWorkerCount: Number.isFinite(s.activeWorkerCount) ? s.activeWorkerCount : 0,
+        cloudScoringCount: Number.isFinite(s.cloudScoringCount) ? s.cloudScoringCount : 0,
+        cloudScoringCompCount: Number.isFinite(s.cloudScoringCompCount) ? s.cloudScoringCompCount : 0,
+        unboundActiveItems: Array.isArray(s.unboundActiveItems)
+          ? s.unboundActiveItems.map((it) => ({
+              ...it,
+              status: normalizeOrcaItemStatus(it.status),
+              activeWorkers: Number.isFinite(it.activeWorkers) ? Math.max(0, Math.round(it.activeWorkers)) : 0
+            }))
+          : []
+      }
+    }
+
+    let runningTaskCount = 0
+    let needsYouTaskCount = 0
+    let activeWorkerCount = 0
+    const unboundRaw = []
+
+    if (optimization.orcaItems && Array.isArray(optimization.orcaItems.items)) {
+      for (const item of optimization.orcaItems.items) {
+        if (!item) continue
+        const normStatus = normalizeOrcaItemStatus(item.status)
+        if (!isOpenOrcaItemStatus(normStatus)) continue
+        const workers =
+          typeof item.activeWorkers === 'number' && Number.isFinite(item.activeWorkers)
+            ? Math.max(0, Math.round(item.activeWorkers))
+            : 0
+        activeWorkerCount += workers
+        if (normStatus === 'in-progress' || workers > 0) runningTaskCount += 1
+        if (normStatus === 'needs-you') needsYouTaskCount += 1
+        if (!item.matchedSlug && (normStatus === 'in-progress' || normStatus === 'needs-you' || workers > 0)) {
+          const compact = {
+            number: item.number,
+            status: normStatus,
+            title: clipCompactText(item.title, 96),
+            activeWorkers: workers
+          }
+          if (item.waitText && String(item.waitText).trim()) {
+            compact.waitText = clipCompactText(item.waitText, 120)
+          }
+          unboundRaw.push(compact)
+        }
+      }
+    }
+
+    unboundRaw.sort((a, b) => {
+      if (a.activeWorkers !== b.activeWorkers) return b.activeWorkers - a.activeWorkers
+      const aProg = a.status === 'in-progress' ? 0 : a.status === 'needs-you' ? 1 : 2
+      const bProg = b.status === 'in-progress' ? 0 : b.status === 'needs-you' ? 1 : 2
+      if (aProg !== bProg) return aProg - bProg
+      return (b.number || 0) - (a.number || 0)
+    })
+
+    let cloudScoringCount = 0
+    let cloudScoringCompCount = 0
+    if (optimization.cloudScoring && optimization.cloudScoring.bySlug) {
+      for (const entry of Object.values(optimization.cloudScoring.bySlug)) {
+        const cnt =
+          entry && typeof entry.count === 'number' && Number.isFinite(entry.count)
+            ? Math.max(0, Math.round(entry.count))
+            : 0
+        if (cnt > 0) {
+          cloudScoringCount += cnt
+          cloudScoringCompCount += 1
+        }
+      }
+    }
+
+    return {
+      runningTaskCount,
+      needsYouTaskCount,
+      activeWorkerCount,
+      cloudScoringCount,
+      cloudScoringCompCount,
+      unboundActiveItems: unboundRaw.slice(0, 8)
+    }
+  }
+
   function buildOptimizationIndex(optimization) {
     const map = new Map()
     if (!optimization || !optimization.enabled) return map
@@ -1265,6 +1428,7 @@
     const leasesBySlug = new Map()
     const itemsBySlug = new Map()
     const ledgerBySlug = new Map()
+    const cloudBySlug = new Map()
 
     if (optimization.gpuPool && Array.isArray(optimization.gpuPool.leases)) {
       for (const lease of optimization.gpuPool.leases) {
@@ -1274,8 +1438,9 @@
       }
     }
     if (optimization.orcaItems && Array.isArray(optimization.orcaItems.items)) {
-      for (const item of optimization.orcaItems.items) {
-        if (!item || !item.matchedSlug) continue
+      for (const rawItem of optimization.orcaItems.items) {
+        if (!rawItem || !rawItem.matchedSlug) continue
+        const item = { ...rawItem, status: normalizeOrcaItemStatus(rawItem.status) }
         if (!itemsBySlug.has(item.matchedSlug)) itemsBySlug.set(item.matchedSlug, [])
         itemsBySlug.get(item.matchedSlug).push(item)
       }
@@ -1287,24 +1452,61 @@
         }
       }
     }
+    if (optimization.cloudScoring && optimization.cloudScoring.bySlug) {
+      for (const [slug, entry] of Object.entries(optimization.cloudScoring.bySlug)) {
+        const cnt =
+          entry && typeof entry.count === 'number' && Number.isFinite(entry.count)
+            ? Math.max(0, Math.round(entry.count))
+            : 0
+        if (cnt > 0) {
+          cloudBySlug.set(slug, {
+            count: cnt,
+            items: Array.isArray(entry.items) ? entry.items.slice(0, 3) : []
+          })
+        }
+      }
+    }
 
-    const allSlugs = new Set([...leasesBySlug.keys(), ...itemsBySlug.keys(), ...ledgerBySlug.keys()])
+    const allSlugs = new Set([
+      ...leasesBySlug.keys(),
+      ...itemsBySlug.keys(),
+      ...ledgerBySlug.keys(),
+      ...cloudBySlug.keys()
+    ])
     for (const slug of allSlugs) {
       const leases = leasesBySlug.get(slug) || []
       const items = itemsBySlug.get(slug) || []
       const ledger = ledgerBySlug.get(slug) || []
+      const cloud = cloudBySlug.get(slug)
+      const cloudScoringCount = cloud ? cloud.count : 0
+      const cloudScoringItems = cloud ? cloud.items : []
       const gpu = summarizeCompetitionGpus(leases)
       const primaryItem = pickPrimaryOrcaItem(items)
+      const activeWorkers = items.reduce(
+        (sum, it) =>
+          sum +
+          (typeof it.activeWorkers === 'number' && Number.isFinite(it.activeWorkers)
+            ? Math.max(0, it.activeWorkers)
+            : 0),
+        0
+      )
       const hasActiveGpu = leases.length > 0
-      const hasActiveItem = items.some((it) => isActiveOrcaItemStatus(it.status))
+      const hasActiveItem = items.some(
+        (it) => isActiveOrcaItemStatus(it.status) || (it.activeWorkers || 0) > 0
+      )
+      const hasRunningItem = items.some((it) => isRunningOrcaItem(it))
       map.set(slug, {
         gpu,
         items,
         primaryItem,
         ledger,
+        cloudScoringCount,
+        cloudScoringItems,
+        activeWorkers,
         hasActiveGpu,
         hasActiveItem,
-        isRunning: hasActiveGpu || hasActiveItem
+        hasRunningItem,
+        isRunning: hasActiveGpu || hasActiveItem || activeWorkers > 0 || cloudScoringCount > 0
       })
     }
     return map
@@ -1330,7 +1532,7 @@
   }
 
   function formatItemStatusBadge(status) {
-    const st = String(status || '').trim().toLowerCase()
+    const st = normalizeOrcaItemStatus(status)
     if (st === 'in-progress') return { icon: '▶', label: 'In progress', cls: 'is-item-active' }
     if (st === 'needs-you') return { icon: '🟠', label: 'Needs you', cls: 'is-item-needs' }
     if (st === 'waiting') return { icon: '⏸', label: 'Waiting', cls: 'is-item-wait' }
@@ -1346,14 +1548,20 @@
     return ''
   }
 
-  function filterAndEvaluateCompetitions(competitions, filters, nowMs, optimization) {
+  function filterAndEvaluateCompetitions(competitions, filters, nowMs, optimization, primaryAccountId) {
     const optIndex = optimization && optimization.enabled ? buildOptimizationIndex(optimization) : null
     const result = []
     for (const comp of competitions || []) {
       if (!matchesOrthogonalFilters(comp, filters)) continue
       const optView = optIndex ? optIndex.get(comp.slug) || null : null
       if (filters.onlyRunning && !(optView && optView.isRunning)) continue
-      const evaluated = evaluateCompetition(comp, filters.boardMode, filters.accountId, nowMs)
+      const evaluated = evaluateCompetition(
+        comp,
+        filters.boardMode,
+        filters.accountId,
+        nowMs,
+        primaryAccountId
+      )
       if (optView) evaluated.optimization = optView
       if (filters.accountId && filters.accountId !== 'all') {
         const entries = selectScopedEntries(comp, filters.accountId)
@@ -1372,6 +1580,10 @@
   function computeKpiSummary(evaluated, totalCompetitions) {
     const officialMedals = emptyMedalCounts()
     const unofficialMedals = emptyMedalCounts()
+    const primaryOfficialMedals = emptyMedalCounts()
+    const primaryUnofficialMedals = emptyMedalCounts()
+    const overallOfficialMedals = emptyMedalCounts()
+    const overallUnofficialMedals = emptyMedalCounts()
     let activeCount = 0
     let closedCount = 0
     let participatedCount = 0
@@ -1380,6 +1592,10 @@
     let top10 = 0
     let surpassedSota = 0
     let withSota = 0
+    let primarySurpassedSota = 0
+    let primaryWithSota = 0
+    let overallSurpassedSota = 0
+    let overallWithSota = 0
 
     for (const item of evaluated) {
       if (item.comp.status === 'active') activeCount += 1
@@ -1389,6 +1605,22 @@
         participatedCount += 1
         addMedal(officialMedals, item.bestAccount.medal)
         addMedal(unofficialMedals, item.bestAccount.unofficialMedal)
+      }
+
+      if (
+        item.primaryAccount &&
+        (item.primaryAccount.rank !== null || item.primaryAccount.bestScore !== null)
+      ) {
+        addMedal(primaryOfficialMedals, item.primaryAccount.medal)
+        addMedal(primaryUnofficialMedals, item.primaryAccount.unofficialMedal)
+      }
+
+      if (
+        item.overallBestAccount &&
+        (item.overallBestAccount.rank !== null || item.overallBestAccount.bestScore !== null)
+      ) {
+        addMedal(overallOfficialMedals, item.overallBestAccount.medal)
+        addMedal(overallUnofficialMedals, item.overallBestAccount.unofficialMedal)
       }
 
       if (item.top1) top1 += 1
@@ -1404,6 +1636,26 @@
         withSota += 1
         if (item.sotaComparison.status === 'beat') surpassedSota += 1
       }
+
+      if (
+        item.primarySotaComparison &&
+        item.primarySotaComparison.status !== 'none' &&
+        item.primaryAccount &&
+        item.primaryAccount.bestScore !== null
+      ) {
+        primaryWithSota += 1
+        if (item.primarySotaComparison.status === 'beat') primarySurpassedSota += 1
+      }
+
+      if (
+        item.overallSotaComparison &&
+        item.overallSotaComparison.status !== 'none' &&
+        item.overallBestAccount &&
+        item.overallBestAccount.bestScore !== null
+      ) {
+        overallWithSota += 1
+        if (item.overallSotaComparison.status === 'beat') overallSurpassedSota += 1
+      }
     }
 
     return {
@@ -1414,11 +1666,19 @@
       participatedCount,
       officialMedals,
       unofficialMedals,
+      primaryOfficialMedals,
+      primaryUnofficialMedals,
+      overallOfficialMedals,
+      overallUnofficialMedals,
       top1,
       top5,
       top10,
       surpassedSota,
-      withSota
+      withSota,
+      primarySurpassedSota,
+      primaryWithSota,
+      overallSurpassedSota,
+      overallWithSota
     }
   }
 
@@ -1750,21 +2010,63 @@
     `
   }
 
-  function renderKpis(kpi) {
+  function renderKpis(kpi, activeAccountId, defaultRes) {
     const om = kpi.officialMedals
-    const um = kpi.unofficialMedals
-    const sotaSub =
-      kpi.withSota > 0 ? `超 SOTA ${kpi.surpassedSota}/${kpi.withSota}` : '暂无 SOTA 对照'
-    const sotaClass = kpi.surpassedSota > 0 ? 'krb-kpi-sub is-beat num' : 'krb-kpi-sub num'
+    const pm = kpi.primaryOfficialMedals || om
+    const ovm = kpi.overallOfficialMedals || om
+    const pum = kpi.primaryUnofficialMedals || kpi.unofficialMedals
+    const ovum = kpi.overallUnofficialMedals || kpi.unofficialMedals
+    const primary = defaultRes && defaultRes.primaryAccount
+    const isExplicitOtherSingle = Boolean(
+      activeAccountId &&
+        activeAccountId !== 'all' &&
+        activeAccountId !== 'non-test' &&
+        (!primary || activeAccountId !== primary.id)
+    )
+    const medalsSame =
+      pm.gold === ovm.gold && pm.silver === ovm.silver && pm.bronze === ovm.bronze
+
+    let medalMainHtml = ''
+    let medalSubHtml = ''
+    const medalTitle = `主账号官方 🥇${pm.gold} 🥈${pm.silver} 🥉${pm.bronze}（等值 🥇${pum.gold} 🥈${pum.silver} 🥉${pum.bronze}）｜全账号最佳官方 🥇${ovm.gold} 🥈${ovm.silver} 🥉${ovm.bronze}（等值 🥇${ovum.gold} 🥈${ovum.silver} 🥉${ovum.bronze}）`
+
+    if (isExplicitOtherSingle) {
+      medalMainHtml = `<span class="krb-kpi-tag is-pri">选</span>🥇${om.gold} 🥈${om.silver} 🥉${om.bronze}`
+      medalSubHtml = `主 🥇${pm.gold}🥈${pm.silver}🥉${pm.bronze} · 全 🥇${ovm.gold}🥈${ovm.silver}🥉${ovm.bronze}`
+    } else if (primary) {
+      medalMainHtml = `<span class="krb-kpi-tag is-pri">主</span>🥇${pm.gold} 🥈${pm.silver} 🥉${pm.bronze}`
+      medalSubHtml =
+        medalsSame && activeAccountId === primary.id
+          ? `<span class="krb-kpi-tag is-all">全</span>🥇${ovm.gold} 🥈${ovm.silver} 🥉${ovm.bronze} · 同主`
+          : `<span class="krb-kpi-tag is-all">全</span>🥇${ovm.gold} 🥈${ovm.silver} 🥉${ovm.bronze}`
+    } else {
+      medalMainHtml = `🥇${om.gold} 🥈${om.silver} 🥉${om.bronze}`
+      medalSubHtml = `等值 🥇${kpi.unofficialMedals.gold} 🥈${kpi.unofficialMedals.silver} 🥉${kpi.unofficialMedals.bronze}`
+    }
+
+    const pWith = typeof kpi.primaryWithSota === 'number' ? kpi.primaryWithSota : kpi.withSota
+    const pBeat = typeof kpi.primarySurpassedSota === 'number' ? kpi.primarySurpassedSota : kpi.surpassedSota
+    const oWith = typeof kpi.overallWithSota === 'number' ? kpi.overallWithSota : kpi.withSota
+    const oBeat = typeof kpi.overallSurpassedSota === 'number' ? kpi.overallSurpassedSota : kpi.surpassedSota
+    let sotaSub = '暂无 SOTA 对照'
+    if (primary && (pWith > 0 || oWith > 0)) {
+      sotaSub = `超SOTA 主${pBeat}/${pWith} · 全${oBeat}/${oWith}`
+    } else if (kpi.withSota > 0) {
+      sotaSub = `超 SOTA ${kpi.surpassedSota}/${kpi.withSota}`
+    }
+    const sotaClass =
+      pBeat > 0 || oBeat > 0 || kpi.surpassedSota > 0
+        ? 'krb-kpi-sub is-beat num'
+        : 'krb-kpi-sub num'
 
     return `
       <section class="krb-kpi-grid" data-morph-key="kpi-grid">
-        <div class="krb-kpi-card" data-morph-key="kpi-medals">
+        <div class="krb-kpi-card" data-morph-key="kpi-medals" title="${escapeHtml(medalTitle)}">
           <span class="krb-kpi-label">官方奖牌</span>
-          <span class="krb-kpi-val num">🥇${om.gold} 🥈${om.silver} 🥉${om.bronze}</span>
-          <span class="krb-kpi-sub num">等值 🥇${um.gold} 🥈${um.silver} 🥉${um.bronze}</span>
+          <span class="krb-kpi-val is-medal-row num">${medalMainHtml}</span>
+          <span class="krb-kpi-sub is-medal-sub num">${medalSubHtml}</span>
         </div>
-        <div class="krb-kpi-card" data-morph-key="kpi-top">
+        <div class="krb-kpi-card" data-morph-key="kpi-top" title="${escapeHtml(`Top1%:${kpi.top1} Top5%:${kpi.top5} Top10%:${kpi.top10}｜${sotaSub}`)}">
           <span class="krb-kpi-label">Top &amp; SOTA</span>
           <span class="krb-kpi-top-row num"><span>1%:${kpi.top1}</span><span>5%:${kpi.top5}</span><span>10%:${kpi.top10}</span></span>
           <span class="${sotaClass}">${escapeHtml(sotaSub)}</span>
@@ -1778,7 +2080,7 @@
     `
   }
 
-  function renderOptSummaryBar(snap, optIndex, uiState) {
+  function renderOptSummaryBar(snap, optIndex, optSummary, uiState) {
     const opt = snap && snap.optimization
     if (!opt || !opt.enabled) return ''
 
@@ -1786,48 +2088,91 @@
     const unmatched = (gpuPool && Array.isArray(gpuPool.unmatchedLeases) && gpuPool.unmatchedLeases) || []
     const matched = (gpuPool && Array.isArray(gpuPool.leases) && gpuPool.leases) || []
     const allLeases = [...matched, ...unmatched]
+    const summary = optSummary || computeOptimizationSummary(opt)
 
     let trainingComps = 0
     let waitingOnlyComps = 0
     for (const view of optIndex.values()) {
       if (view.hasActiveGpu) trainingComps += 1
-      else if (view.hasActiveItem) waitingOnlyComps += 1
+      else if (view.hasActiveItem && !view.hasRunningItem) waitingOnlyComps += 1
     }
+
+    const activeGpuCount = allLeases.length
+    const hasRunningTasks = summary.runningTaskCount > 0 || summary.activeWorkerCount > 0
+    const hasCloudScoring = summary.cloudScoringCount > 0
+    const isLive = activeGpuCount > 0 || hasRunningTasks || hasCloudScoring
 
     let summaryLineHtml = ''
     if (gpuPool && gpuPool.ok) {
       const sampleClock = formatClockTime(gpuPool.sampledAt || opt.sampledAt || snap.collectedAt)
       const agg = summarizeCompetitionGpus(allLeases)
-      const gpuText = agg ? agg.modelSummary : '0 GPU'
-      const parts = [`我方算力 ${gpuText}`]
-      if (trainingComps > 0) parts.push(`${trainingComps} 场在训`)
-      if (waitingOnlyComps > 0) parts.push(`${waitingOnlyComps} 场等待`)
-      if (trainingComps === 0 && waitingOnlyComps === 0) parts.push('暂无在跑实验')
+      const parts = []
+      if (agg) {
+        parts.push(`我方算力 ${agg.modelSummary}`)
+      } else if (isLive) {
+        parts.push('GPU 0卡')
+      } else {
+        parts.push('我方算力 0 GPU')
+      }
+      if (hasRunningTasks) {
+        const wSuffix = summary.activeWorkerCount > 0 ? ` (${summary.activeWorkerCount}W)` : ''
+        parts.push(`任务 ${summary.runningTaskCount} 在跑${wSuffix}`)
+      } else if (trainingComps > 0) {
+        parts.push(`${trainingComps} 场在训`)
+      }
+      if (summary.needsYouTaskCount > 0) {
+        parts.push(`⚠ ${summary.needsYouTaskCount} 待拍`)
+      }
+      if (hasCloudScoring) {
+        parts.push(`云端 ${summary.cloudScoringCount} 单`)
+      }
+      if (waitingOnlyComps > 0) {
+        parts.push(`${waitingOnlyComps} 等待`)
+      }
+      if (!isLive && waitingOnlyComps === 0) {
+        parts.push('暂无在跑实验')
+      }
+      const barText = parts.join(' · ')
       summaryLineHtml = `
-        <div class="krb-opt-bar${agg ? ' is-live' : ''}" data-morph-key="opt-summary">
+        <div class="krb-opt-bar${isLive ? ' is-live' : ''}" data-morph-key="opt-summary" title="${escapeHtml(barText)}">
           <div class="krb-opt-bar-main">
-            <span class="krb-opt-dot${agg ? ' is-live' : ''}"></span>
-            <span class="krb-opt-bar-text num">${escapeHtml(parts.join(' · '))}</span>
+            <span class="krb-opt-dot${isLive ? ' is-live' : ''}"></span>
+            <span class="krb-opt-bar-text num">${escapeHtml(barText)}</span>
           </div>
           <span class="krb-opt-clock mono">采样 ${escapeHtml(sampleClock)}</span>
         </div>
       `
     } else if (gpuPool && !gpuPool.ok) {
-      const extraWait = waitingOnlyComps > 0 ? ` · ${waitingOnlyComps} 场优化等待` : ''
+      const extraParts = []
+      if (hasRunningTasks) {
+        extraParts.push(
+          `任务 ${summary.runningTaskCount} 在跑${summary.activeWorkerCount > 0 ? `(${summary.activeWorkerCount}W)` : ''}`
+        )
+      }
+      if (hasCloudScoring) extraParts.push(`云端 ${summary.cloudScoringCount} 单`)
+      if (waitingOnlyComps > 0) extraParts.push(`${waitingOnlyComps} 等待`)
+      const extraText = extraParts.length > 0 ? ` · ${extraParts.join(' · ')}` : ''
       summaryLineHtml = `
         <div class="krb-opt-bar is-degraded" data-morph-key="opt-summary" title="${escapeHtml(gpuPool.error || 'gpu-pool 采集失败')}">
           <div class="krb-opt-bar-main">
-            <span class="krb-opt-bar-text">⚠ 算力池暂不可用${escapeHtml(extraWait)}</span>
+            <span class="krb-opt-bar-text">⚠ 算力池暂不可用${escapeHtml(extraText)}</span>
           </div>
-          <span class="krb-opt-clock">${escapeHtml((gpuPool.error || '降级').slice(0, 26))}</span>
+          <span class="krb-opt-clock">${escapeHtml((gpuPool.error || '降级').slice(0, 22))}</span>
         </div>
       `
-    } else if (waitingOnlyComps > 0) {
+    } else if (isLive || waitingOnlyComps > 0) {
+      const parts = []
+      if (hasRunningTasks) {
+        const wSuffix = summary.activeWorkerCount > 0 ? ` (${summary.activeWorkerCount}W)` : ''
+        parts.push(`任务 ${summary.runningTaskCount} 在跑${wSuffix}`)
+      }
+      if (hasCloudScoring) parts.push(`云端 ${summary.cloudScoringCount} 单`)
+      if (waitingOnlyComps > 0) parts.push(`${waitingOnlyComps} 场等待`)
       summaryLineHtml = `
-        <div class="krb-opt-bar" data-morph-key="opt-summary">
+        <div class="krb-opt-bar${isLive ? ' is-live' : ''}" data-morph-key="opt-summary">
           <div class="krb-opt-bar-main">
-            <span class="krb-opt-dot"></span>
-            <span class="krb-opt-bar-text num">${waitingOnlyComps} 场活跃优化 Item</span>
+            <span class="krb-opt-dot${isLive ? ' is-live' : ''}"></span>
+            <span class="krb-opt-bar-text num">${escapeHtml(parts.join(' · '))}</span>
           </div>
         </div>
       `
@@ -2054,66 +2399,119 @@
     return ''
   }
 
-  function renderComparisonMatrix(item, activeAccountId) {
-    const { comp, bestAccount, overallBestAccount, overallBestTiedNames, sotaComparison } = item
-    const isSingleAccount =
-      activeAccountId && activeAccountId !== 'all' && activeAccountId !== 'non-test'
+  function renderComparisonMatrix(item, activeAccountId, primaryAccountObj) {
+    const {
+      comp,
+      bestAccount,
+      primaryAccount,
+      overallBestAccount,
+      overallBestTiedNames,
+      sotaComparison,
+      primarySotaComparison,
+      overallSotaComparison
+    } = item
+    const isExplicitOtherSingle = Boolean(
+      activeAccountId &&
+        activeAccountId !== 'all' &&
+        activeAccountId !== 'non-test' &&
+        (!primaryAccountObj || activeAccountId !== primaryAccountObj.id)
+    )
 
-    // Col 1: My Score
-    const myTitle = isSingleAccount ? '我的成绩' : '视角最佳'
-    const mySubName = bestAccount ? bestAccount.accountName : ''
+    // Col 1: Anchored to primary account by default (even under 'all'/'non-test'), or explicitly selected single account
+    const col1Account = isExplicitOtherSingle ? bestAccount : (primaryAccount || (!primaryAccountObj ? bestAccount : null))
+    const col1Title = isExplicitOtherSingle ? '选定账号' : primaryAccountObj ? '主账号' : '我的成绩'
+    const col1SubName = isExplicitOtherSingle
+      ? col1Account
+        ? col1Account.accountName
+        : ''
+      : primaryAccountObj
+        ? primaryAccountObj.name
+        : col1Account
+          ? col1Account.accountName
+          : ''
+
     const myScoreStr =
-      bestAccount && bestAccount.bestScore !== null
-        ? formatScore(bestAccount.bestScore)
+      col1Account && col1Account.bestScore !== null
+        ? formatScore(col1Account.bestScore)
         : comp.hasLeaderboard === false
           ? '无 LB'
-          : '未上榜'
+          : '未提交'
     const myRankHtml =
-      bestAccount && bestAccount.rank !== null && bestAccount.total !== null
-        ? `<span class="mono">#${escapeHtml(formatInt(bestAccount.rank))}/${escapeHtml(formatInt(bestAccount.total))}</span><span class="krb-rank-pct mono">Top ${escapeHtml(formatPercent(bestAccount.percent))}</span>`
-        : bestAccount && bestAccount.submissionCount > 0
-          ? `<span>已提交 ${bestAccount.submissionCount} 次</span>`
+      col1Account && col1Account.rank !== null && col1Account.total !== null
+        ? `<span class="mono">#${escapeHtml(formatInt(col1Account.rank))}/${escapeHtml(formatInt(col1Account.total))}</span><span class="krb-rank-pct mono">Top ${escapeHtml(formatPercent(col1Account.percent))}</span>`
+        : col1Account && col1Account.submissionCount > 0
+          ? `<span>已提交 ${col1Account.submissionCount} 次</span>`
           : '<span>暂无排名</span>'
 
-    // Col 2: OpenSOTA
+    // Col 2: OpenSOTA (anchored to Col 1 comparison, with extra hint if overall best beats SOTA while primary is behind)
+    const activeSotaCmp = isExplicitOtherSingle ? sotaComparison : (primarySotaComparison || sotaComparison)
     let sotaCellClass = 'krb-cell'
     let sotaMainHtml = ''
-    if (sotaComparison && sotaComparison.status !== 'none') {
-      if (sotaComparison.status === 'beat') sotaCellClass += ' is-sota-beat'
-      else if (sotaComparison.status === 'behind') sotaCellClass += ' is-sota-behind'
-      else if (sotaComparison.status === 'tied') sotaCellClass += ' is-sota-tied'
+    if (activeSotaCmp && activeSotaCmp.status !== 'none') {
+      if (activeSotaCmp.status === 'beat') sotaCellClass += ' is-sota-beat'
+      else if (activeSotaCmp.status === 'behind') sotaCellClass += ' is-sota-behind'
+      else if (activeSotaCmp.status === 'tied') sotaCellClass += ' is-sota-tied'
 
-      const sotaScoreStr = formatScore(sotaComparison.sotaScore)
+      const sotaScoreStr = formatScore(activeSotaCmp.sotaScore)
       const projStr =
-        sotaComparison.projectedRank !== null
-          ? `~#${formatInt(sotaComparison.projectedRank)}${sotaComparison.projectedPercent !== null ? ` (T${formatPercent(sotaComparison.projectedPercent)})` : ''}`
+        activeSotaCmp.projectedRank !== null
+          ? `~#${formatInt(activeSotaCmp.projectedRank)}${activeSotaCmp.projectedPercent !== null ? ` (T${formatPercent(activeSotaCmp.projectedPercent)})` : ''}`
           : '开源基准'
 
-      let deltaBadgeHtml = '<span class="krb-delta-badge is-muted">未上榜对照</span>'
-      if (sotaComparison.status === 'beat') {
-        deltaBadgeHtml = `<span class="krb-delta-badge is-beat mono" title="我的分数 - SOTA 分数 = ${escapeHtml(sotaComparison.deltaText)}">▲ 超 ${escapeHtml(sotaComparison.deltaText)}</span>`
-      } else if (sotaComparison.status === 'behind') {
-        deltaBadgeHtml = `<span class="krb-delta-badge is-behind mono" title="我的分数 - SOTA 分数 = ${escapeHtml(sotaComparison.deltaText)}">▼ 差 ${escapeHtml(sotaComparison.deltaText)}</span>`
-      } else if (sotaComparison.status === 'tied') {
+      const cmpPrefix = isExplicitOtherSingle ? '选' : '主'
+      let deltaBadgeHtml = `<span class="krb-delta-badge is-muted">${cmpPrefix}未上榜</span>`
+      if (activeSotaCmp.status === 'beat') {
+        deltaBadgeHtml = `<span class="krb-delta-badge is-beat mono" title="${cmpPrefix}分数 - SOTA 分数 = ${escapeHtml(activeSotaCmp.deltaText)}">▲ 超 ${escapeHtml(activeSotaCmp.deltaText)}</span>`
+      } else if (activeSotaCmp.status === 'behind') {
+        deltaBadgeHtml = `<span class="krb-delta-badge is-behind mono" title="${cmpPrefix}分数 - SOTA 分数 = ${escapeHtml(activeSotaCmp.deltaText)}">▼ 差 ${escapeHtml(activeSotaCmp.deltaText)}</span>`
+      } else if (activeSotaCmp.status === 'tied') {
         deltaBadgeHtml = '<span class="krb-delta-badge is-tied">= 平 SOTA</span>'
       }
 
-      const sotaUrl = safeHttpUrl(sotaComparison.url)
-      const authorLabel = sotaComparison.author ? sotaComparison.author : 'Notebook'
-      const sotaTooltip = [sotaComparison.title, sotaComparison.author ? `by ${sotaComparison.author}` : '']
+      let overallSotaHint = ''
+      if (
+        !isExplicitOtherSingle &&
+        overallSotaComparison &&
+        overallBestAccount &&
+        (!col1Account || col1Account.accountId !== overallBestAccount.accountId) &&
+        overallSotaComparison.status !== 'none' &&
+        overallSotaComparison.status !== 'unranked'
+      ) {
+        const ovCls =
+          overallSotaComparison.status === 'beat'
+            ? 'is-beat'
+            : overallSotaComparison.status === 'tied'
+              ? 'is-tied'
+              : 'is-behind'
+        const ovSym =
+          overallSotaComparison.status === 'beat'
+            ? '▲'
+            : overallSotaComparison.status === 'tied'
+              ? '='
+              : '▼'
+        const ovVal =
+          overallSotaComparison.status === 'tied'
+            ? '平'
+            : formatCompactSignedDelta(overallSotaComparison.delta)
+        overallSotaHint = `<span class="krb-delta-badge ${ovCls} mono" title="全账号最佳 (${escapeHtml(overallBestAccount.accountName)}) 对比 SOTA: ${escapeHtml(overallSotaComparison.deltaText || '0')}">全${ovSym}${escapeHtml(ovVal)}</span>`
+      }
+
+      const sotaUrl = safeHttpUrl(activeSotaCmp.url)
+      const authorLabel = activeSotaCmp.author ? activeSotaCmp.author : 'Notebook'
+      const sotaTooltip = [activeSotaCmp.title, activeSotaCmp.author ? `by ${activeSotaCmp.author}` : '']
         .filter(Boolean)
         .join(' · ')
 
       const linkHtml = sotaUrl
         ? `<button class="krb-sota-link-btn" data-open-url="${escapeHtml(sotaUrl)}" title="${escapeHtml(sotaTooltip || sotaUrl)}">${escapeHtml(authorLabel)} ↗</button>`
-        : sotaComparison.author
-          ? `<span class="krb-cell-rank" title="${escapeHtml(sotaTooltip)}">${escapeHtml(sotaComparison.author)}</span>`
+        : activeSotaCmp.author
+          ? `<span class="krb-cell-rank" title="${escapeHtml(sotaTooltip)}">${escapeHtml(activeSotaCmp.author)}</span>`
           : ''
 
       sotaMainHtml = `
         <div class="krb-cell-score mono">${escapeHtml(sotaScoreStr)}</div>
         <div class="krb-cell-rank num">${escapeHtml(projStr)}</div>
-        <div class="krb-cell-foot">${deltaBadgeHtml}${linkHtml}</div>
+        <div class="krb-cell-foot">${deltaBadgeHtml}${overallSotaHint}${linkHtml}</div>
       `
     } else {
       const emptyLabel = comp.hasLeaderboard === false ? '无 LB 论文赛' : '暂无开源 SOTA'
@@ -2133,31 +2531,32 @@
           : '<span>有分无排</span>'
 
       const isSelfBest =
-        bestAccount &&
-        (bestAccount.accountId === overallBestAccount.accountId ||
-          overallBestTiedNames.includes(bestAccount.accountName))
+        col1Account &&
+        (col1Account.accountId === overallBestAccount.accountId ||
+          overallBestTiedNames.includes(col1Account.accountName))
 
       let ownerFoot = ''
       if (isSelfBest) {
         const tiedNote =
           overallBestTiedNames.length > 0 ? ` (并列+${overallBestTiedNames.length})` : ''
-        ownerFoot = `<span class="krb-best-owner is-self" title="${escapeHtml([overallBestAccount.accountName, ...overallBestTiedNames].join(', '))}">✓ 当前最强${escapeHtml(tiedNote)}</span>`
+        const selfLabel = isExplicitOtherSingle ? '✓ 当前最强' : '✓ 主号最强'
+        ownerFoot = `<span class="krb-best-owner is-self" title="${escapeHtml([overallBestAccount.accountName, ...overallBestTiedNames].join(', '))}">${selfLabel}${escapeHtml(tiedNote)}</span>`
       } else {
         let gapNote = ''
         if (
-          bestAccount &&
-          bestAccount.bestScore !== null &&
+          col1Account &&
+          col1Account.bestScore !== null &&
           overallBestAccount.bestScore !== null &&
-          Math.abs(overallBestAccount.bestScore - bestAccount.bestScore) > SCORE_EPS
+          Math.abs(overallBestAccount.bestScore - col1Account.bestScore) > SCORE_EPS
         ) {
-          gapNote = `领先 ${formatAbsDelta(overallBestAccount.bestScore - bestAccount.bestScore)}`
+          gapNote = `领先 ${formatAbsDelta(overallBestAccount.bestScore - col1Account.bestScore)}`
         } else if (
-          bestAccount &&
-          bestAccount.rank !== null &&
+          col1Account &&
+          col1Account.rank !== null &&
           overallBestAccount.rank !== null &&
-          bestAccount.rank > overallBestAccount.rank
+          col1Account.rank > overallBestAccount.rank
         ) {
-          gapNote = `领先 ${bestAccount.rank - overallBestAccount.rank}名`
+          gapNote = `领先 ${col1Account.rank - overallBestAccount.rank}名`
         }
         const gapBadge = gapNote ? `<span class="krb-peer-gap mono">${escapeHtml(gapNote)}</span>` : ''
         ownerFoot = `<span class="krb-best-owner is-peer" title="全账号最佳: ${escapeHtml(overallBestAccount.accountName)}">${escapeHtml(overallBestAccount.accountName)}</span>${gapBadge}`
@@ -2179,12 +2578,12 @@
       <div class="krb-matrix">
         <div class="krb-cell">
           <div class="krb-cell-head">
-            <span>${myTitle}</span>
-            ${mySubName ? `<span class="krb-cell-sub-name" title="${escapeHtml(mySubName)}">${escapeHtml(mySubName)}</span>` : ''}
+            <span>${col1Title}</span>
+            ${col1SubName ? `<span class="krb-cell-sub-name" title="${escapeHtml(col1SubName)}">${escapeHtml(col1SubName)}</span>` : ''}
           </div>
-          <div class="krb-cell-score${bestAccount && bestAccount.bestScore !== null ? ' mono' : ' is-muted'}">${escapeHtml(myScoreStr)}</div>
+          <div class="krb-cell-score${col1Account && col1Account.bestScore !== null ? ' mono' : ' is-muted'}">${escapeHtml(myScoreStr)}</div>
           <div class="krb-cell-rank krb-rank-wrap num">${myRankHtml}</div>
-          <div class="krb-cell-foot">${renderMedalBadge(bestAccount)}</div>
+          <div class="krb-cell-foot">${renderMedalBadge(col1Account)}</div>
         </div>
         <div class="${sotaCellClass}">
           <div class="krb-cell-head"><span>开源 OpenSOTA</span></div>
@@ -2400,11 +2799,31 @@
     `
   }
 
+  function formatCloudScoringTooltip(opt) {
+    if (!opt || !opt.cloudScoringCount) return ''
+    const details = (opt.cloudScoringItems || [])
+      .map((e) => {
+        const who = e.accountName || '账号'
+        const at = e.submittedAt ? formatDateTimeShort(e.submittedAt) : ''
+        return at ? `${who} (${at})` : who
+      })
+      .join(' · ')
+    return details ? `云端计分中 (${opt.cloudScoringCount} 单)：${details}` : `云端计分中 (${opt.cloudScoringCount} 单)`
+  }
+
   function renderCardOptStrip(opt) {
-    if (!opt || (!opt.hasActiveGpu && !opt.primaryItem)) return ''
+    if (!opt || (!opt.hasActiveGpu && !opt.primaryItem && !opt.cloudScoringCount)) return ''
 
     const item = opt.primaryItem
     const itemSummary = item ? (item.waitText || item.title || '') : ''
+    const cloudBadgeHtml =
+      opt.cloudScoringCount > 0
+        ? `<span class="krb-ov-cloud num" title="${escapeHtml(formatCloudScoringTooltip(opt))}">☁ ${opt.cloudScoringCount}单计分</span>`
+        : ''
+    const workerBadgeHtml =
+      opt.activeWorkers > 0
+        ? `<span class="krb-badge is-official">⚡ ${opt.activeWorkers}W</span>`
+        : ''
 
     if (opt.hasActiveGpu && opt.gpu) {
       const utilPart =
@@ -2415,27 +2834,49 @@
           <div class="krb-card-opt-note" title="${escapeHtml(`#${item.number} ${itemSummary}`)}">
             <span class="krb-card-opt-id mono">#${item.number}</span>
             <span class="krb-card-opt-ellipsis">${escapeHtml(itemSummary)}</span>
+            ${workerBadgeHtml}
+            ${cloudBadgeHtml}
           </div>
         `
-        : ''
+        : cloudBadgeHtml
+          ? `<div class="krb-card-opt-note">${cloudBadgeHtml}</div>`
+          : ''
       return `
         <div class="krb-card-opt is-gpu-live">
           <div class="krb-card-opt-gpu mono" title="${escapeHtml(gpuLine)}">
             <span class="krb-opt-dot is-live"></span>
             <span class="krb-card-opt-ellipsis">${escapeHtml(gpuLine)}</span>
+            ${!item && workerBadgeHtml ? workerBadgeHtml : ''}
           </div>
           ${itemLineHtml}
         </div>
       `
     }
 
-    const st = formatItemStatusBadge(item.status)
+    if (item) {
+      const st = formatItemStatusBadge(item.status)
+      const pillLabel =
+        opt.activeWorkers > 0
+          ? `▶ ${opt.activeWorkers}W · 0 GPU`
+          : `${st.icon} 0 GPU · ${st.label}`
+      const stripCls = opt.activeWorkers > 0 ? 'is-item-active' : st.cls
+      return `
+        <div class="krb-card-opt ${stripCls}">
+          <div class="krb-card-opt-note" title="${escapeHtml(`#${item.number} ${itemSummary}`)}">
+            <span class="krb-item-pill ${stripCls}">${escapeHtml(pillLabel)}</span>
+            <span class="krb-card-opt-id mono">#${item.number}</span>
+            <span class="krb-card-opt-ellipsis">${escapeHtml(itemSummary)}</span>
+            ${cloudBadgeHtml}
+          </div>
+        </div>
+      `
+    }
+
     return `
-      <div class="krb-card-opt ${st.cls}">
-        <div class="krb-card-opt-note" title="${escapeHtml(`#${item.number} ${itemSummary}`)}">
-          <span class="krb-item-pill ${st.cls}">${st.icon} 0 GPU · ${escapeHtml(st.label)}</span>
-          <span class="krb-card-opt-id mono">#${item.number}</span>
-          <span class="krb-card-opt-ellipsis">${escapeHtml(itemSummary)}</span>
+      <div class="krb-card-opt is-cloud-live">
+        <div class="krb-card-opt-note" title="${escapeHtml(formatCloudScoringTooltip(opt))}">
+          ${cloudBadgeHtml}
+          <span class="krb-card-opt-ellipsis">Public 榜云端计分中</span>
         </div>
       </div>
     `
@@ -2515,6 +2956,33 @@
       `)
     }
 
+    if (opt.cloudScoringCount > 0) {
+      const cloudItems = opt.cloudScoringItems || []
+      const rowsHtml =
+        cloudItems.length > 0
+          ? cloudItems
+              .map(
+                (c) => `
+                  <div class="krb-cloud-row">
+                    <span class="krb-cloud-acct">${escapeHtml(c.accountName || '未知账号')}</span>
+                    <span class="mono text-muted">${escapeHtml(c.submittedAt ? formatDateTimeShort(c.submittedAt) : '近24h')}</span>
+                    <span class="krb-ov-cloud">☁ 计分中</span>
+                  </div>
+                `
+              )
+              .join('')
+          : `<div class="krb-cloud-row"><span class="text-muted">近 24h 内有 ${opt.cloudScoringCount} 单 Public 榜云端计分中</span></div>`
+
+      sections.push(`
+        <div class="krb-opt-sec">
+          <div class="krb-drawer-head">
+            <span class="krb-drawer-title">☁ 云端计分中 (${opt.cloudScoringCount} 单 · 近24h Public)</span>
+          </div>
+          <div class="krb-cloud-list">${rowsHtml}</div>
+        </div>
+      `)
+    }
+
     if (opt.ledger && opt.ledger.length > 0) {
       const ledgerCards = opt.ledger
         .map((entry) => {
@@ -2563,6 +3031,7 @@
     return Boolean(
       optimization &&
         (optimization.hasActiveGpu ||
+          optimization.cloudScoringCount > 0 ||
           (optimization.items && optimization.items.length > 0) ||
           (optimization.ledger && optimization.ledger.length > 0))
     )
@@ -2627,8 +3096,97 @@
     return { text: deadlineInfo.label || '待定', cls: '' }
   }
 
-  function renderOverviewTable(evaluated, totalComps, uiState) {
-    if (!Array.isArray(evaluated) || evaluated.length === 0) return ''
+  function renderOverviewDeltaSpan(cmp) {
+    if (!cmp || cmp.status === 'none' || cmp.status === 'unranked') return ''
+    if (cmp.status === 'beat') {
+      return `<span class="krb-ov-d is-beat mono" title="领先 OpenSOTA (${escapeHtml(formatScore(cmp.sotaScore))}): ${escapeHtml(cmp.deltaText)}">▲${escapeHtml(formatCompactSignedDelta(cmp.delta))}</span>`
+    }
+    if (cmp.status === 'behind') {
+      return `<span class="krb-ov-d is-behind mono" title="落后 OpenSOTA (${escapeHtml(formatScore(cmp.sotaScore))}): ${escapeHtml(cmp.deltaText)}">▼${escapeHtml(formatCompactSignedDelta(cmp.delta))}</span>`
+    }
+    if (cmp.status === 'tied') {
+      return `<span class="krb-ov-d is-tied mono" title="平 OpenSOTA (${escapeHtml(formatScore(cmp.sotaScore))})">=0</span>`
+    }
+    return ''
+  }
+
+  function renderUnboundActiveFooter(unboundItems, isOpen) {
+    if (!Array.isArray(unboundItems) || unboundItems.length === 0) return ''
+
+    const summaryParts = unboundItems.slice(0, 3).map((it) => {
+      const shortTitle = clipCompactText(
+        String(it.title || '').replace(/^\[[^\]]+\]\s*/, ''),
+        18
+      )
+      const wTag = it.activeWorkers > 0 ? `(${it.activeWorkers}W)` : ''
+      return `#${it.number} ${shortTitle}${wTag}`
+    })
+    const moreSuffix = unboundItems.length > 3 ? ` +${unboundItems.length - 3}` : ''
+    const summaryLine = `⚙ 框架/进化在跑 (${unboundItems.length}): ${summaryParts.join(' · ')}${moreSuffix}`
+
+    const detailHtml = isOpen
+      ? `
+        <div class="krb-unbound-list">
+          ${unboundItems
+            .map((it) => {
+              const st = formatItemStatusBadge(it.status)
+              const stShort =
+                normalizeOrcaItemStatus(it.status) === 'in-progress'
+                  ? '进行'
+                  : normalizeOrcaItemStatus(it.status) === 'needs-you'
+                    ? '待拍'
+                    : st.label
+              return `
+                <div class="krb-unbound-item">
+                  <div class="krb-unbound-item-head">
+                    <span class="krb-item-card-id mono">#${it.number}</span>
+                    <span class="krb-item-pill ${st.cls}">${st.icon} ${escapeHtml(stShort)}</span>
+                    ${it.activeWorkers > 0 ? `<span class="krb-badge is-official">▶ ${it.activeWorkers}W</span>` : ''}
+                  </div>
+                  <div class="krb-unbound-item-title">${escapeHtml(it.title)}</div>
+                  ${it.waitText ? `<div class="krb-unbound-item-wait">${escapeHtml(it.waitText)}</div>` : ''}
+                </div>
+              `
+            })
+            .join('')}
+        </div>
+      `
+      : ''
+
+    return `
+      <div class="krb-unbound-bar" data-morph-key="ov-unbound-items">
+        <button
+          type="button"
+          class="krb-unbound-toggle"
+          data-action="toggle-unbound-items"
+          aria-expanded="${isOpen ? 'true' : 'false'}"
+          title="${escapeHtml(summaryLine)}"
+        >
+          <span class="krb-unbound-summary">${escapeHtml(summaryLine)}</span>
+          <span class="krb-unbound-caret">${isOpen ? '▾' : '▸'}</span>
+        </button>
+        ${detailHtml}
+      </div>
+    `
+  }
+
+  function renderOverviewTable(evaluated, totalComps, uiState, optSummary, primaryAccountObj) {
+    const summary = optSummary || {
+      runningTaskCount: 0,
+      needsYouTaskCount: 0,
+      activeWorkerCount: 0,
+      cloudScoringCount: 0,
+      cloudScoringCompCount: 0,
+      unboundActiveItems: []
+    }
+    const unboundHtml = renderUnboundActiveFooter(
+      summary.unboundActiveItems,
+      Boolean(uiState.unboundItemsOpen)
+    )
+    if (!Array.isArray(evaluated) || evaluated.length === 0) {
+      if (!unboundHtml) return ''
+      return `<section class="krb-overview-card" data-morph-key="overview-table">${unboundHtml}</section>`
+    }
 
     const isOpen = uiState.overviewTableOpen !== false
     const matchedLeases = []
@@ -2642,52 +3200,154 @@
     const rowsHtml = isOpen
       ? evaluated
           .map((item) => {
-            const { comp, deadlineInfo, bestAccount, overallBestAccount, sotaComparison, optimization } = item
+            const {
+              comp,
+              deadlineInfo,
+              primaryAccount,
+              overallBestAccount,
+              overallBestTiedNames,
+              primarySotaComparison,
+              overallSotaComparison,
+              optimization
+            } = item
             const slug = comp.slug
             const dl = formatCompactDeadline(deadlineInfo)
             const selected = uiState.selectedOverviewSlug === slug
 
-            // Col 2: Rank & SOTA
-            let rankHtml = '<span class="krb-ov-muted">未提交</span>'
-            let rankTitle = '暂无成绩'
-            if (bestAccount && bestAccount.rank !== null && bestAccount.percent !== null) {
-              const officialIcon = bestAccount.medal ? `${MEDAL_EMOJI[bestAccount.medal]} ` : ''
-              const unofficialIcon =
-                !bestAccount.medal && bestAccount.unofficialMedal
-                  ? `<span class="krb-ov-unmedal" title="等值${MEDAL_LABEL[bestAccount.unofficialMedal]}">${MEDAL_EMOJI[bestAccount.unofficialMedal]}</span> `
-                  : ''
-              const rankText = `#${formatInt(bestAccount.rank)} · ${formatPercent(bestAccount.percent)}`
-              rankHtml = `${officialIcon}${unofficialIcon}<span class="krb-ov-rank-main">${escapeHtml(rankText)}</span>`
-              rankTitle = `${bestAccount.accountName}: #${formatInt(bestAccount.rank)}/${formatInt(bestAccount.total)} (Top ${formatPercent(bestAccount.percent)})`
-            } else if (bestAccount && bestAccount.bestScore !== null) {
-              const scoreStr = formatScore(bestAccount.bestScore)
-              rankHtml = `<span class="krb-ov-rank-main">${escapeHtml(scoreStr)}</span>`
-              rankTitle = `${bestAccount.accountName}: 分数 ${scoreStr}`
-            } else if (comp.hasLeaderboard === false) {
-              rankHtml = '<span class="krb-ov-muted">无 LB</span>'
-              rankTitle = '无 Leaderboard 论文赛'
+            // Col 2: Three-Way Comparison (Primary / Overall SOTA / OpenSOTA)
+            let col2Html = ''
+            const col2TooltipParts = []
+            if (comp.hasLeaderboard === false) {
+              col2Html = '<div class="krb-ov-tline"><span class="krb-ov-muted">无 LB 论文赛</span></div>'
+              col2TooltipParts.push('无 Leaderboard 论文赛')
+            } else {
+              const priAcc = primaryAccount
+              const hasPri = Boolean(priAcc && (priAcc.rank !== null || priAcc.bestScore !== null))
+              const hasOverall = Boolean(
+                overallBestAccount &&
+                  (overallBestAccount.rank !== null || overallBestAccount.bestScore !== null)
+              )
+              const isPrimarySameAsOverall = Boolean(
+                hasPri &&
+                  hasOverall &&
+                  (priAcc.accountId === overallBestAccount.accountId ||
+                    overallBestTiedNames.includes(priAcc.accountName))
+              )
+
+              // Layer 1: Primary Account
+              let priLineHtml = ''
+              if (hasPri) {
+                const medalHtml = priAcc.medal
+                  ? `${MEDAL_EMOJI[priAcc.medal]}`
+                  : priAcc.unofficialMedal
+                    ? `<span class="krb-ov-unmedal" title="等值${MEDAL_LABEL[priAcc.unofficialMedal]}">${MEDAL_EMOJI[priAcc.unofficialMedal]}</span>`
+                    : ''
+                const valParts = []
+                if (priAcc.rank !== null) valParts.push(`#${formatInt(priAcc.rank)}`)
+                if (priAcc.bestScore !== null) valParts.push(formatCompactScore(priAcc.bestScore))
+                const deltaHtml = renderOverviewDeltaSpan(primarySotaComparison)
+                priLineHtml = `
+                  <div class="krb-ov-tline">
+                    <span class="krb-ov-tkey is-pri">主</span>
+                    <span class="krb-ov-tval mono">${medalHtml}${escapeHtml(valParts.join(' '))}</span>
+                    ${deltaHtml}
+                  </div>
+                `
+                col2TooltipParts.push(
+                  `主(${priAcc.accountName}): ${priAcc.rank !== null ? `#${formatInt(priAcc.rank)}/${formatInt(priAcc.total)}` : '未排'} · ${formatScore(priAcc.bestScore)}${primarySotaComparison && primarySotaComparison.deltaText ? ` (Δ${primarySotaComparison.deltaText})` : ''}`
+                )
+              } else {
+                priLineHtml = `
+                  <div class="krb-ov-tline">
+                    <span class="krb-ov-tkey is-pri">主</span>
+                    <span class="krb-ov-muted">未交</span>
+                  </div>
+                `
+                col2TooltipParts.push(
+                  `主(${primaryAccountObj ? primaryAccountObj.name : '主账号'}): 未提交`
+                )
+              }
+
+              // Layer 2: Overall Best Account
+              let allLineHtml = ''
+              if (isPrimarySameAsOverall) {
+                const tieNote =
+                  overallBestTiedNames.length > 0 ? ` +${overallBestTiedNames.length}` : ''
+                allLineHtml = `
+                  <div class="krb-ov-tline">
+                    <span class="krb-ov-same-pill">主=全优${escapeHtml(tieNote)}</span>
+                  </div>
+                `
+              } else if (hasOverall) {
+                const oAcc = overallBestAccount
+                const oMedalHtml = oAcc.medal
+                  ? `${MEDAL_EMOJI[oAcc.medal]}`
+                  : oAcc.unofficialMedal
+                    ? `<span class="krb-ov-unmedal" title="等值${MEDAL_LABEL[oAcc.unofficialMedal]}">${MEDAL_EMOJI[oAcc.unofficialMedal]}</span>`
+                    : ''
+                const oValParts = []
+                if (oAcc.rank !== null) oValParts.push(`#${formatInt(oAcc.rank)}`)
+                if (oAcc.bestScore !== null) oValParts.push(formatCompactScore(oAcc.bestScore))
+                const shortName = formatAccountShortName(oAcc.accountName, 6)
+                const oDeltaHtml = renderOverviewDeltaSpan(overallSotaComparison)
+                allLineHtml = `
+                  <div class="krb-ov-tline" title="${escapeHtml(`全账号最优: ${oAcc.accountName}`)}">
+                    <span class="krb-ov-tkey is-all">全</span>
+                    <span class="krb-ov-tval mono">${oMedalHtml}${escapeHtml(oValParts.join(' '))}</span>
+                    ${shortName ? `<span class="krb-ov-who" title="${escapeHtml(oAcc.accountName)}">(${escapeHtml(shortName)})</span>` : ''}
+                    ${oDeltaHtml}
+                  </div>
+                `
+                col2TooltipParts.push(
+                  `全(${oAcc.accountName}): ${oAcc.rank !== null ? `#${formatInt(oAcc.rank)}/${formatInt(oAcc.total)}` : '未排'} · ${formatScore(oAcc.bestScore)}${overallSotaComparison && overallSotaComparison.deltaText ? ` (Δ${overallSotaComparison.deltaText})` : ''}`
+                )
+              } else {
+                allLineHtml = `
+                  <div class="krb-ov-tline">
+                    <span class="krb-ov-tkey is-all">全</span>
+                    <span class="krb-ov-muted">未提交</span>
+                  </div>
+                `
+              }
+
+              // Layer 3: OpenSOTA Anchor
+              let osLineHtml = ''
+              const osRef =
+                (primarySotaComparison && primarySotaComparison.status !== 'none'
+                  ? primarySotaComparison
+                  : overallSotaComparison && overallSotaComparison.status !== 'none'
+                    ? overallSotaComparison
+                    : null)
+              if (osRef && osRef.sotaScore !== null) {
+                const osTitle = [
+                  `OpenSOTA ${formatScore(osRef.sotaScore)}`,
+                  osRef.author ? `by ${osRef.author}` : '',
+                  osRef.title || ''
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+                osLineHtml = `
+                  <div class="krb-ov-tline is-os" title="${escapeHtml(osTitle)}">
+                    <span class="krb-ov-tkey is-os">OS</span>
+                    <span class="krb-ov-os-val mono">${escapeHtml(formatCompactScore(osRef.sotaScore))}</span>
+                  </div>
+                `
+                col2TooltipParts.push(osTitle)
+              } else if (hasPri || hasOverall) {
+                osLineHtml = `
+                  <div class="krb-ov-tline is-os">
+                    <span class="krb-ov-tkey is-os">OS</span>
+                    <span class="krb-ov-muted">—</span>
+                  </div>
+                `
+              }
+
+              col2Html = `${priLineHtml}${allLineHtml}${osLineHtml}`
             }
 
-            let sotaHtml = '<div class="krb-ov-sota is-muted num">—</div>'
-            if (sotaComparison && sotaComparison.status === 'beat') {
-              const sotaTxt = `▲ ${sotaComparison.deltaText} SOTA`
-              sotaHtml = `<div class="krb-ov-sota is-beat num" title="领先 OpenSOTA (${escapeHtml(formatScore(sotaComparison.sotaScore))})">${escapeHtml(sotaTxt)}</div>`
-            } else if (sotaComparison && sotaComparison.status === 'behind') {
-              const sotaTxt = `▼ ${sotaComparison.deltaText} SOTA`
-              sotaHtml = `<div class="krb-ov-sota is-behind num" title="落后 OpenSOTA (${escapeHtml(formatScore(sotaComparison.sotaScore))})">${escapeHtml(sotaTxt)}</div>`
-            } else if (sotaComparison && sotaComparison.status === 'tied') {
-              sotaHtml = `<div class="krb-ov-sota is-tied num" title="平 OpenSOTA (${escapeHtml(formatScore(sotaComparison.sotaScore))})">= 平 SOTA</div>`
-            } else if (sotaComparison && sotaComparison.status === 'unranked' && sotaComparison.sotaScore !== null) {
-              sotaHtml = `<div class="krb-ov-sota is-muted num" title="OpenSOTA 分数">SOTA ${escapeHtml(formatScore(sotaComparison.sotaScore))}</div>`
-            } else if (bestAccount && bestAccount.bestScore !== null) {
-              sotaHtml = `<div class="krb-ov-sota is-muted num" title="当前视角得分">分 ${escapeHtml(formatScore(bestAccount.bestScore))}</div>`
-            } else if (overallBestAccount && overallBestAccount.bestScore !== null) {
-              sotaHtml = `<div class="krb-ov-sota is-muted num" title="全账号最好 ${escapeHtml(overallBestAccount.accountName)}">佳 ${escapeHtml(formatScore(overallBestAccount.bestScore))}</div>`
-            }
-
-            // Col 3: Compute / Progress
-            let optCellHtml = '<span class="krb-ov-idle">—</span>'
-            let optCellTitle = '暂无活跃算力或优化 Item'
+            // Col 3: Compute / Progress / Cloud Scoring
+            const optBlocks = []
+            const optTitleParts = []
             if (optimization && optimization.hasActiveGpu && optimization.gpu) {
               const gpu = optimization.gpu
               const serverSet = new Set(
@@ -2705,34 +3365,55 @@
                     ? `均 ${gpu.avgUtilPercent}% · ${servers.length}机`
                     : `${servers.length}机`
               }
+              const wTag = optimization.activeWorkers > 0 ? ` · ${optimization.activeWorkers}W` : ''
+              if (optimization.primaryItem && optimization.activeWorkers > 0) {
+                subText = `${subText} · #${optimization.primaryItem.number}`
+              }
               const itemNote = optimization.primaryItem
                 ? ` | #${optimization.primaryItem.number} ${optimization.primaryItem.waitText || optimization.primaryItem.title}`
                 : ''
-              optCellTitle = `${gpu.modelSummary} (${gpu.machineSpec})${itemNote}`
-              optCellHtml = `
-                <span class="krb-ov-gpu is-run num"><span class="krb-opt-dot is-live"></span>${escapeHtml(gpu.modelSummary)}</span>
+              optTitleParts.push(`${gpu.modelSummary}${wTag} (${gpu.machineSpec})${itemNote}`)
+              optBlocks.push(`
+                <span class="krb-ov-gpu is-run num"><span class="krb-opt-dot is-live"></span>${escapeHtml(`${gpu.modelSummary}${wTag}`)}</span>
                 <div class="krb-ov-gpu-sub num">${escapeHtml(subText)}</div>
-              `
+              `)
             } else if (optimization && optimization.hasActiveItem && optimization.primaryItem) {
               const it = optimization.primaryItem
-              const st = String(it.status || '').toLowerCase()
+              const st = normalizeOrcaItemStatus(it.status)
+              const workers = optimization.activeWorkers || 0
               let pillCls = 'is-wait'
               let pillText = '⏸ 0卡 · 等'
-              if (st === 'in-progress') {
+              if (workers > 0) {
                 pillCls = 'is-active'
-                pillText = '● 0卡 · 进'
+                pillText = `▶ ${workers}W · 0卡`
+              } else if (st === 'in-progress') {
+                pillCls = 'is-active'
+                pillText = '▶ 进行 · 0卡'
               } else if (st === 'needs-you') {
                 pillCls = 'is-needs'
-                pillText = '⚠ 0卡 · 审'
+                pillText = '⚠ 待拍 · 0卡'
               }
               const brief = (it.waitText || it.title || '').trim()
               const subLine = brief ? `#${it.number} ${brief}` : `#${it.number}`
-              optCellTitle = `#${it.number} ${it.title}${it.waitText ? ` · ${it.waitText}` : ''}`
-              optCellHtml = `
+              optTitleParts.push(`#${it.number} ${it.title}${it.waitText ? ` · ${it.waitText}` : ''}`)
+              optBlocks.push(`
                 <span class="krb-ov-gpu ${pillCls}">${pillText}</span>
                 <div class="krb-ov-gpu-sub">${escapeHtml(subLine)}</div>
-              `
+              `)
             }
+
+            if (optimization && optimization.cloudScoringCount > 0) {
+              const cloudTip = formatCloudScoringTooltip(optimization)
+              optTitleParts.push(cloudTip)
+              optBlocks.push(
+                `<div class="krb-ov-cloud-wrap"><span class="krb-ov-cloud num" title="${escapeHtml(cloudTip)}">☁ ${optimization.cloudScoringCount}单计分</span></div>`
+              )
+            }
+
+            const optCellHtml =
+              optBlocks.length > 0 ? optBlocks.join('') : '<span class="krb-ov-idle">—</span>'
+            const optCellTitle =
+              optTitleParts.length > 0 ? optTitleParts.join(' | ') : '暂无活跃算力、任务或云端计分'
 
             return `
               <tr
@@ -2752,9 +3433,8 @@
                     ${comp.hasLeaderboard === false ? '<span class="krb-ov-tag is-nolb" title="无 Leaderboard">无LB</span>' : ''}
                   </div>
                 </td>
-                <td class="krb-ov-col-rank" title="${escapeHtml(rankTitle)}">
-                  <div class="krb-ov-rank num">${rankHtml}</div>
-                  ${sotaHtml}
+                <td class="krb-ov-col-rank" title="${escapeHtml(col2TooltipParts.join(' | ') || '暂无成绩')}">
+                  ${col2Html}
                 </td>
                 <td class="krb-ov-col-opt" title="${escapeHtml(optCellTitle)}">
                   ${optCellHtml}
@@ -2764,6 +3444,15 @@
           })
           .join('')
       : ''
+
+    const taskHdrBadge =
+      summary.runningTaskCount > 0 || summary.activeWorkerCount > 0
+        ? `<span class="krb-ov-hdr-task num" title="在跑任务与活跃 Worker">${summary.runningTaskCount}任务${summary.activeWorkerCount > 0 ? `·${summary.activeWorkerCount}W` : ''}</span>`
+        : ''
+    const cloudHdrBadge =
+      summary.cloudScoringCount > 0
+        ? `<span class="krb-ov-hdr-cloud num" title="近24h Public 榜云端计分中">☁${summary.cloudScoringCount}单</span>`
+        : ''
 
     return `
       <section class="krb-overview-card" data-morph-key="overview-table">
@@ -2776,6 +3465,8 @@
                 ? `<span class="krb-ov-hdr-gpu num">${escapeHtml(matchedGpuAgg.modelSummary)}</span>`
                 : ''
             }
+            ${taskHdrBadge}
+            ${cloudHdrBadge}
           </div>
           <button
             type="button"
@@ -2796,7 +3487,7 @@
                 <thead>
                   <tr>
                     <th>赛题 / 截止</th>
-                    <th>榜单 &amp; SOTA</th>
+                    <th>主 / 全 / OS</th>
                     <th class="is-right">算力 / 进度</th>
                   </tr>
                 </thead>
@@ -2805,12 +3496,14 @@
             `
             : ''
         }
+        ${unboundHtml}
       </section>
     `
   }
 
-  function renderCompetitionCard(item, idx, uiState, activeAccountId, primaryAccountId) {
+  function renderCompetitionCard(item, idx, uiState, activeAccountId, primaryAccountObj) {
     const { comp, activeBoard, deadlineInfo, bestAccount, participatingAccounts, medalGap, optimization } = item
+    const primaryAccountId = primaryAccountObj ? primaryAccountObj.id : null
     const slug = comp.slug
     const compUrl = safeHttpUrl(comp.url)
 
@@ -2865,6 +3558,8 @@
     if (hasOptDrawer) {
       const tagParts = []
       if (optimization.gpu && optimization.gpu.count > 0) tagParts.push(`${optimization.gpu.count}卡`)
+      if (optimization.activeWorkers > 0) tagParts.push(`${optimization.activeWorkers}W`)
+      if (optimization.cloudScoringCount > 0) tagParts.push(`☁${optimization.cloudScoringCount}`)
       if (optimization.primaryItem) tagParts.push(`#${optimization.primaryItem.number}`)
       else if (optimization.ledger && optimization.ledger.length > 0 && tagParts.length === 0) {
         tagParts.push(`台账${optimization.ledger.length}`)
@@ -2889,7 +3584,7 @@
         </div>
 
         ${renderCardOptStrip(optimization)}
-        ${renderComparisonMatrix(item, activeAccountId)}
+        ${renderComparisonMatrix(item, activeAccountId, primaryAccountObj)}
         ${renderMedalBar(medalGap)}
         ${renderIterationSection(item, idx)}
 
@@ -2938,10 +3633,14 @@
     }
 
     const optIndex = buildOptimizationIndex(snap && snap.optimization)
+    const optSummary = computeOptimizationSummary(snap && snap.optimization)
     let runningCount = 0
     for (const view of optIndex.values()) {
       if (view.isRunning) runningCount += 1
     }
+
+    const primaryAccountObj = defaultRes.primaryAccount || null
+    const primaryId = primaryAccountObj ? primaryAccountObj.id : null
 
     const filters = {
       groupId: uiState.groupId || 'all',
@@ -2959,14 +3658,13 @@
       snap.competitions || [],
       filters,
       nowMs,
-      snap && snap.optimization
+      snap && snap.optimization,
+      primaryId
     )
     const kpi = computeKpiSummary(evaluated, (snap.competitions || []).length)
     const accountRows = uiState.advancedOpen
       ? computeAccountSummaries(snap.competitions || [], accounts, filters)
       : []
-
-    const primaryId = defaultRes.primaryAccount ? defaultRes.primaryAccount.id : null
 
     const bannerHtml =
       snap.stale || !snap.ok
@@ -2983,7 +3681,9 @@
     const cardsHtml =
       evaluated.length > 0
         ? evaluated
-            .map((item, idx) => renderCompetitionCard(item, idx, uiState, activeAccountId, primaryId))
+            .map((item, idx) =>
+              renderCompetitionCard(item, idx, uiState, activeAccountId, primaryAccountObj)
+            )
             .join('')
         : `
           <div class="krb-empty" data-morph-key="empty-state">
@@ -2995,15 +3695,15 @@
     return `
       ${renderTopbar(snap, Boolean(uiState.loading))}
       ${renderFocusBar(snap, activeAccountId, defaultRes, evaluated.length)}
-      ${renderKpis(kpi)}
-      ${renderOptSummaryBar(snap, optIndex, uiState)}
+      ${renderKpis(kpi, activeAccountId, defaultRes)}
+      ${renderOptSummaryBar(snap, optIndex, optSummary, uiState)}
       ${bannerHtml}
       ${renderToolbar(snap, uiState, activeAccountId, defaultRes, accountRows, runningCount)}
-      ${renderOverviewTable(evaluated, (snap.competitions || []).length, uiState)}
+      ${renderOverviewTable(evaluated, (snap.competitions || []).length, uiState, optSummary, primaryAccountObj)}
       <main class="krb-list" data-morph-key="comp-list">${cardsHtml}</main>
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.5.0</span>
+        <span class="mono">Kaggle Board v0.6.0</span>
       </footer>
     `
   }
@@ -3145,6 +3845,7 @@
       openAccDrawers: Object.create(null),
       openOptDrawers: Object.create(null),
       unmatchedOpen: false,
+      unboundItemsOpen: false,
       selectedOverviewSlug: null,
       flashSlug: null,
       flashTimer: null,
@@ -3374,6 +4075,12 @@
         return
       }
 
+      if (action === 'toggle-unbound-items') {
+        state.unboundItemsOpen = !state.unboundItemsOpen
+        render()
+        return
+      }
+
       if (action === 'quick-primary') {
         const defRes = resolveDefaultAccountFilter(state.snapshot)
         const primaryId = defRes.primaryAccount ? defRes.primaryAccount.id : null
@@ -3590,7 +4297,12 @@
       compressGpuIndices,
       compactGpuModel,
       summarizeCompetitionGpus,
+      normalizeOrcaItemStatus,
+      computeOptimizationSummary,
       buildOptimizationIndex,
+      formatAccountShortName,
+      formatCompactScore,
+      formatCompactSignedDelta,
       competitionHasOptDrawer,
       buildFilterSyncPayload,
       applyOverviewRowSelection,

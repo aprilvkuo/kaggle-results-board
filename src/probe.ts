@@ -1,10 +1,15 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import {
+  computeOptimizationSummary,
+  isFrameworkTrackText,
   matchCompetitionSlugForItem,
   matchCompetitionSlugFromText,
+  normalizeOrcaItemStatus,
   normalizeServerName
 } from './scoring'
 import type {
+  CloudScoringEntry,
+  CompetitionCloudScoring,
   CompetitionGroup,
   CompetitionRecord,
   ExperimentLedgerEntry,
@@ -803,12 +808,42 @@ export function buildRemoteReadOnlyPythonScript(
     '    ).fetchall()',
     '    comp_slugs = {r["slug"] for r in comp_rows}',
     '',
+    '    acct_name_by_id = {a["id"]: a["name"] for a in accounts}',
     '    subs_map = {}',
+    '    cloud_scoring_by_slug = {}',
+    '    cloud_scoring_ok = True',
     '    if acct_ids:',
     '        ph = ",".join("?" for _ in acct_ids)',
-    '        for r in conn.execute(f"SELECT slug, account_id, board, ref, score, submitted_at FROM submissions WHERE account_id IN ({ph}) ORDER BY submitted_at ASC, ref ASC", acct_ids):',
+    '        has_sub_status = False',
+    '        try:',
+    '            sub_cols = {row[1] for row in conn.execute("PRAGMA table_info(submissions)").fetchall()}',
+    '            has_sub_status = "status" in sub_cols',
+    '        except Exception:',
+    '            has_sub_status = False',
+    '            cloud_scoring_ok = False',
+    '        sub_select = "SELECT slug, account_id, board, ref, score, submitted_at, status FROM submissions" if has_sub_status else "SELECT slug, account_id, board, ref, score, submitted_at FROM submissions"',
+    '        pending_by_slug = {}',
+    '        for r in conn.execute(f"{sub_select} WHERE account_id IN ({ph}) ORDER BY submitted_at ASC, ref ASC", acct_ids):',
     '            if r["slug"] in comp_slugs:',
-    '                subs_map.setdefault((r["slug"], r["account_id"], r["board"]), []).append(dict(r))',
+    '                rd = dict(r)',
+    '                subs_map.setdefault((r["slug"], r["account_id"], r["board"]), []).append(rd)',
+    '                if has_sub_status and r["board"] == "public" and not is_finite_num(r["score"]):',
+    '                    st_norm = str(rd.get("status") or "").strip().upper()',
+    '                    if st_norm in ("", "PENDING", "RUNNING", "SCORING", "QUEUED"):',
+    '                        dt = parse_ts(rd.get("submitted_at"))',
+    '                        if dt is not None:',
+    '                            age_sec = (as_of - dt).total_seconds()',
+    '                            if -300.0 <= age_sec <= 86400.0:',
+    '                                pending_by_slug.setdefault(r["slug"], []).append({',
+    '                                    "accountName": compact_text(acct_name_by_id.get(r["account_id"], ""), 48),',
+    '                                    "submittedAt": compact_iso(rd.get("submitted_at"))',
+    '                                })',
+    '        for slug_k, p_list in pending_by_slug.items():',
+    '            p_list.sort(key=lambda x: x.get("submittedAt") or "", reverse=True)',
+    '            cloud_scoring_by_slug[slug_k] = {',
+    '                "count": len(p_list),',
+    '                "items": p_list[:3]',
+    '            }',
     '',
     '    ranks_map = {}',
     '    if acct_ids:',
@@ -1078,6 +1113,7 @@ export function buildRemoteReadOnlyPythonScript(
     '    if CFG.get("enableTracking"):',
     '        payload["gpuPool"] = collect_gpu_pool(as_of)',
     '        payload["ledger"] = collect_experiment_ledger()',
+    '        payload["cloudScoring"] = {"ok": cloud_scoring_ok, "bySlug": cloud_scoring_by_slug}',
     '    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))',
     '',
     'if __name__ == "__main__":',
@@ -1230,6 +1266,21 @@ interface RawRemoteLedger {
   entries?: RawRemoteLedgerEntry[]
 }
 
+interface RawRemoteCloudScoring {
+  ok?: boolean
+  error?: string | null
+  bySlug?: Record<
+    string,
+    {
+      count?: number
+      items?: Array<{
+        accountName?: string
+        submittedAt?: string
+      }>
+    }
+  >
+}
+
 interface RawRemotePayload {
   workspaceUser?: string | null
   dbLastRefreshAt?: string | null
@@ -1239,6 +1290,7 @@ interface RawRemotePayload {
   competitions?: CompetitionRecord[]
   gpuPool?: RawRemoteGpuPool | null
   ledger?: RawRemoteLedger | null
+  cloudScoring?: RawRemoteCloudScoring | null
 }
 
 export interface OrcaItemsCollectResult {
@@ -1314,7 +1366,7 @@ export function parseOrcaBotItemsOutput(
     if (typeof it.number !== 'number' || !Number.isInteger(it.number)) continue
     const title = truncateText(typeof it.title === 'string' ? it.title : `#${it.number}`, 120)
     const description = typeof it.description === 'string' ? it.description : ''
-    const status = typeof it.status === 'string' && it.status.trim() ? it.status.trim() : 'unknown'
+    const status = normalizeOrcaItemStatus(it.status)
     const matchedSlug = matchCompetitionSlugForItem(description, title, knownSlugs)
     const summary: OrcaItemSummary = {
       number: it.number,
@@ -1372,7 +1424,8 @@ export function buildOptimizationTrackingSnapshot(
   orcaItems: OrcaItemsCollectResult | null | undefined,
   settings: PluginSettings,
   knownSlugs: readonly string[],
-  nowMs: number
+  nowMs: number,
+  rawCloudScoring?: RawRemoteCloudScoring | null
 ): OptimizationTrackingSnapshot | null {
   if (!settings.enableOptimizationTracking) return null
 
@@ -1469,11 +1522,17 @@ export function buildOptimizationTrackingSnapshot(
   let orcaItemsSection: OptimizationTrackingSnapshot['orcaItems'] = null
   if (orcaItems) {
     // Re-bind matchedSlug against final knownSlugs if items were collected in parallel before SSH finished
-    const boundItems = orcaItems.items.map((it) => {
+    const boundItems = orcaItems.items.map((rawIt) => {
+      const it: OrcaItemSummary = {
+        ...rawIt,
+        status: normalizeOrcaItemStatus(rawIt.status)
+      }
       if (it.matchedSlug && knownSlugs.includes(it.matchedSlug)) return it
       const rematched = it.matchedSlug
         ? matchCompetitionSlugFromText(it.matchedSlug, knownSlugs)
-        : matchCompetitionSlugFromText(it.title, knownSlugs)
+        : isFrameworkTrackText(it.title)
+          ? null
+          : matchCompetitionSlugFromText(it.title, knownSlugs)
       if (rematched) return { ...it, matchedSlug: rematched }
       const { matchedSlug: _drop, ...rest } = it
       return rest
@@ -1486,13 +1545,44 @@ export function buildOptimizationTrackingSnapshot(
     }
   }
 
-  return {
+  let cloudScoringSection: OptimizationTrackingSnapshot['cloudScoring'] = null
+  if (rawCloudScoring) {
+    const bySlug: Record<string, CompetitionCloudScoring> = {}
+    if (rawCloudScoring.bySlug && typeof rawCloudScoring.bySlug === 'object') {
+      for (const [slug, val] of Object.entries(rawCloudScoring.bySlug)) {
+        if (!val || typeof val.count !== 'number' || !Number.isFinite(val.count)) continue
+        const count = Math.max(0, Math.round(val.count))
+        if (count <= 0) continue
+        const resolvedSlug = knownSlugs.length > 0 ? matchCompetitionSlugFromText(slug, knownSlugs) ?? slug : slug
+        const items: CloudScoringEntry[] = Array.isArray(val.items)
+          ? val.items
+              .filter((e) => Boolean(e && typeof e === 'object'))
+              .slice(0, 3)
+              .map((e) => ({
+                accountName: truncateText(e.accountName || '', 48),
+                submittedAt: typeof e.submittedAt === 'string' ? e.submittedAt.slice(0, 32) : ''
+              }))
+          : []
+        bySlug[resolvedSlug] = items.length > 0 ? { count, items } : { count }
+      }
+    }
+    cloudScoringSection = {
+      ok: Boolean(rawCloudScoring.ok),
+      ...(rawCloudScoring.error ? { error: rawCloudScoring.error } : {}),
+      bySlug
+    }
+  }
+
+  const baseSnapshot: OptimizationTrackingSnapshot = {
     enabled: true,
     sampledAt: nowMs,
     gpuPool: gpuPoolSection,
     orcaItems: orcaItemsSection,
-    ledger: ledgerSection
+    ledger: ledgerSection,
+    ...(cloudScoringSection ? { cloudScoring: cloudScoringSection } : {})
   }
+  baseSnapshot.summary = computeOptimizationSummary(baseSnapshot)
+  return baseSnapshot
 }
 
 /**
@@ -1528,6 +1618,13 @@ export function enforceSnapshotPayloadBudget(
           ...e,
           summary: truncateText(e.summary, 96)
         }))
+    }
+  }
+  if (clone.optimization?.cloudScoring?.bySlug) {
+    for (const entry of Object.values(clone.optimization.cloudScoring.bySlug)) {
+      if (entry.items && entry.items.length > 2) {
+        entry.items = entry.items.slice(0, 2)
+      }
     }
   }
   if (byteSize(clone) <= maxBytes) return clone
@@ -1628,7 +1725,8 @@ export async function collectKaggleSnapshot(
         null,
         settings,
         knownSlugs,
-        finishedAt
+        finishedAt,
+        parsed.cloudScoring
       )
       return enforceSnapshotPayloadBudget({
         ok: true,

@@ -4,6 +4,7 @@ import type {
   AccountSummaryRow,
   BoardKind,
   BoardMode,
+  CloudScoringEntry,
   CompetitionAccountView,
   CompetitionGpuSummary,
   CompetitionOptimizationView,
@@ -30,7 +31,9 @@ import type {
   MedalGapSummary,
   MedalTier,
   MedalTierGap,
+  OptimizationSummarySnapshot,
   OptimizationTrackingSnapshot,
+  OrcaItemStatus,
   OrcaItemSummary,
   PhaseFilter,
   ScoreDirection,
@@ -1043,7 +1046,8 @@ export function evaluateCompetition(
   comp: CompetitionRecord,
   boardMode: BoardMode,
   accountFilterId = 'all',
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  primaryAccountId?: string | null
 ): EvaluatedCompetition {
   const activeBoard = resolveActiveBoard(comp, boardMode, accountFilterId)
   const allEntries = Object.values(comp.accounts)
@@ -1082,8 +1086,26 @@ export function evaluateCompetition(
         ? scopedViews[0] ?? null
         : null
 
+  let primaryAccount: CompetitionAccountView | null = null
+  if (primaryAccountId) {
+    primaryAccount =
+      participatingAccounts.find((v) => v.accountId === primaryAccountId) ?? null
+  } else if (accountFilterId && accountFilterId !== 'all' && accountFilterId !== 'non-test') {
+    primaryAccount = bestAccount
+  }
+
   const deadlineInfo = computeDeadlineInfo(comp.deadline, comp.status, nowMs)
   const sotaComparison = compareWithSota(comp, activeBoard, bestAccount?.bestScore ?? null)
+  const primarySotaComparison = compareWithSota(
+    comp,
+    activeBoard,
+    primaryAccount?.bestScore ?? null
+  )
+  const overallSotaComparison = compareWithSota(
+    comp,
+    activeBoard,
+    overallBestAccount?.bestScore ?? null
+  )
   const medalGap = computeMedalGap(comp, activeBoard, bestAccount)
   const leader = comp.leader[activeBoard] ?? null
   const pct = bestAccount?.percent ?? null
@@ -1093,10 +1115,13 @@ export function evaluateCompetition(
     activeBoard,
     deadlineInfo,
     bestAccount,
+    primaryAccount,
     overallBestAccount,
     overallBestTiedNames,
     participatingAccounts,
     sotaComparison,
+    primarySotaComparison,
+    overallSotaComparison,
     medalGap,
     leader,
     top1: pct !== null && pct <= 1,
@@ -1281,7 +1306,8 @@ export function filterAndEvaluateCompetitions(
   competitions: readonly CompetitionRecord[],
   filters: FilterState,
   nowMs: number = Date.now(),
-  optimization?: OptimizationTrackingSnapshot | null
+  optimization?: OptimizationTrackingSnapshot | null,
+  primaryAccountId?: string | null
 ): EvaluatedCompetition[] {
   const optIndex = optimization?.enabled ? buildOptimizationIndex(optimization, competitions) : null
   const result: EvaluatedCompetition[] = []
@@ -1289,7 +1315,13 @@ export function filterAndEvaluateCompetitions(
     if (!matchesOrthogonalFilters(comp, filters)) continue
     const optView = optIndex ? (optIndex.get(comp.slug) ?? null) : null
     if (filters.onlyRunning && !(optView && optView.isRunning)) continue
-    const evaluated = evaluateCompetition(comp, filters.boardMode, filters.accountId, nowMs)
+    const evaluated = evaluateCompetition(
+      comp,
+      filters.boardMode,
+      filters.accountId,
+      nowMs,
+      primaryAccountId
+    )
     if (optView) {
       evaluated.optimization = optView
     }
@@ -1313,6 +1345,10 @@ export function computeKpiSummary(
 ): KpiSummary {
   const officialMedals = emptyMedalCounts()
   const unofficialMedals = emptyMedalCounts()
+  const primaryOfficialMedals = emptyMedalCounts()
+  const primaryUnofficialMedals = emptyMedalCounts()
+  const overallOfficialMedals = emptyMedalCounts()
+  const overallUnofficialMedals = emptyMedalCounts()
   let activeCount = 0
   let closedCount = 0
   let unknownCount = 0
@@ -1323,6 +1359,10 @@ export function computeKpiSummary(
   let top10 = 0
   let surpassedSota = 0
   let withSota = 0
+  let primarySurpassedSota = 0
+  let primaryWithSota = 0
+  let overallSurpassedSota = 0
+  let overallWithSota = 0
 
   for (const item of evaluated) {
     if (item.comp.status === 'active') activeCount += 1
@@ -1334,6 +1374,22 @@ export function computeKpiSummary(
       if (item.bestAccount.rank !== null) rankedCount += 1
       addMedal(officialMedals, item.bestAccount.medal)
       addMedal(unofficialMedals, item.bestAccount.unofficialMedal)
+    }
+
+    if (
+      item.primaryAccount &&
+      (item.primaryAccount.rank !== null || item.primaryAccount.bestScore !== null)
+    ) {
+      addMedal(primaryOfficialMedals, item.primaryAccount.medal)
+      addMedal(primaryUnofficialMedals, item.primaryAccount.unofficialMedal)
+    }
+
+    if (
+      item.overallBestAccount &&
+      (item.overallBestAccount.rank !== null || item.overallBestAccount.bestScore !== null)
+    ) {
+      addMedal(overallOfficialMedals, item.overallBestAccount.medal)
+      addMedal(overallUnofficialMedals, item.overallBestAccount.unofficialMedal)
     }
 
     if (item.top1) top1 += 1
@@ -1348,6 +1404,24 @@ export function computeKpiSummary(
       withSota += 1
       if (item.sotaComparison.status === 'beat') surpassedSota += 1
     }
+
+    if (
+      item.primarySotaComparison.status !== 'none' &&
+      item.primaryAccount?.bestScore !== null &&
+      item.primaryAccount
+    ) {
+      primaryWithSota += 1
+      if (item.primarySotaComparison.status === 'beat') primarySurpassedSota += 1
+    }
+
+    if (
+      item.overallSotaComparison.status !== 'none' &&
+      item.overallBestAccount?.bestScore !== null &&
+      item.overallBestAccount
+    ) {
+      overallWithSota += 1
+      if (item.overallSotaComparison.status === 'beat') overallSurpassedSota += 1
+    }
   }
 
   return {
@@ -1360,11 +1434,19 @@ export function computeKpiSummary(
     rankedCount,
     officialMedals,
     unofficialMedals,
+    primaryOfficialMedals,
+    primaryUnofficialMedals,
+    overallOfficialMedals,
+    overallUnofficialMedals,
     top1,
     top5,
     top10,
     surpassedSota,
-    withSota
+    withSota,
+    primarySurpassedSota,
+    primaryWithSota,
+    overallSurpassedSota,
+    overallWithSota
   }
 }
 
@@ -1610,11 +1692,13 @@ export function evaluateFilteredBoardSummary(
   }
 
   const nowMs = options?.nowMs ?? Date.now()
+  const primaryAccountId = defaultRes.primaryAccount?.id ?? null
   const filteredCompetitions = filterAndEvaluateCompetitions(
     snapshot.competitions,
     effectiveFilters,
     nowMs,
-    snapshot.optimization
+    snapshot.optimization,
+    primaryAccountId
   )
   const totalCount = snapshot.competitions.length
   const matchedCount = filteredCompetitions.length
@@ -1646,7 +1730,7 @@ export function evaluateFilteredBoardSummary(
     activeFilterLabels.push(`搜:${shortQ}`)
   }
 
-  // Optimization / GPU summary (global vs filtered)
+  // Optimization / GPU / Tasks / Cloud Scoring summary (global vs filtered)
   const opt = snapshot.optimization
   const optEnabled = Boolean(opt?.enabled)
   let globalActiveGpuCount = 0
@@ -1657,13 +1741,32 @@ export function evaluateFilteredBoardSummary(
   let filteredGpuModelSummary: string | null = null
   let filteredRunningCompCount = 0
   let filteredWaitingCompCount = 0
+  let runningTaskCount = 0
+  let needsYouTaskCount = 0
+  let activeWorkerCount = 0
+  let cloudScoringCount = 0
+  let cloudScoringCompCount = 0
+  let unboundActiveCount = 0
+  let filteredActiveWorkerCount = 0
+  let filteredCloudScoringCount = 0
 
   if (optEnabled && opt) {
     const globalOptIndex = buildOptimizationIndex(opt, snapshot.competitions)
     for (const view of globalOptIndex.values()) {
-      if (view.hasActiveGpu) globalRunningCompCount += 1
-      else if (view.hasActiveItem) globalWaitingCompCount += 1
+      if (view.hasActiveGpu || view.hasRunningItem || view.cloudScoringCount > 0) {
+        globalRunningCompCount += 1
+      } else if (view.hasActiveItem) {
+        globalWaitingCompCount += 1
+      }
     }
+
+    const optSummary = opt.summary ?? computeOptimizationSummary(opt, snapshot.competitions)
+    runningTaskCount = optSummary.runningTaskCount
+    needsYouTaskCount = optSummary.needsYouTaskCount
+    activeWorkerCount = optSummary.activeWorkerCount
+    cloudScoringCount = optSummary.cloudScoringCount
+    cloudScoringCompCount = optSummary.cloudScoringCompCount
+    unboundActiveCount = optSummary.unboundActiveItems.length
 
     if (opt.gpuPool?.ok) {
       const allLeases = [
@@ -1679,10 +1782,14 @@ export function evaluateFilteredBoardSummary(
     for (const item of filteredCompetitions) {
       const view = item.optimization
       if (!view) continue
+      filteredActiveWorkerCount += view.activeWorkers
+      filteredCloudScoringCount += view.cloudScoringCount
       if (view.hasActiveGpu && view.gpu) {
         filteredRunningCompCount += 1
         filteredActiveGpuCount += view.gpu.count
         filteredLeases.push(...view.gpu.leases)
+      } else if (view.hasRunningItem || view.cloudScoringCount > 0) {
+        filteredRunningCompCount += 1
       } else if (view.hasActiveItem) {
         filteredWaitingCompCount += 1
       }
@@ -1700,7 +1807,15 @@ export function evaluateFilteredBoardSummary(
     filteredActiveGpuCount,
     filteredGpuModelSummary,
     filteredRunningCompCount,
-    filteredWaitingCompCount
+    filteredWaitingCompCount,
+    runningTaskCount,
+    needsYouTaskCount,
+    activeWorkerCount,
+    cloudScoringCount,
+    cloudScoringCompCount,
+    unboundActiveCount,
+    filteredActiveWorkerCount,
+    filteredCloudScoringCount
   }
 
   return {
@@ -1789,18 +1904,30 @@ export function buildStatusBarSummary(
     optimizationSummary.enabled &&
     (optimizationSummary.globalActiveGpuCount > 0 ||
       optimizationSummary.globalRunningCompCount > 0 ||
-      optimizationSummary.globalWaitingCompCount > 0)
+      optimizationSummary.globalWaitingCompCount > 0 ||
+      optimizationSummary.runningTaskCount > 0 ||
+      optimizationSummary.activeWorkerCount > 0 ||
+      optimizationSummary.cloudScoringCount > 0)
   ) {
     const gpuLabel =
       optimizationSummary.globalGpuModelSummary || `${optimizationSummary.globalActiveGpuCount} GPU`
     const optParts = [gpuLabel]
-    if (optimizationSummary.globalRunningCompCount > 0) {
+    if (optimizationSummary.runningTaskCount > 0 || optimizationSummary.activeWorkerCount > 0) {
+      const wSuffix =
+        optimizationSummary.activeWorkerCount > 0
+          ? `(${optimizationSummary.activeWorkerCount}W)`
+          : ''
+      optParts.push(`任务 ${optimizationSummary.runningTaskCount} 在跑${wSuffix}`)
+    } else if (optimizationSummary.globalRunningCompCount > 0) {
       optParts.push(`${optimizationSummary.globalRunningCompCount} 场在训`)
+    }
+    if (optimizationSummary.cloudScoringCount > 0) {
+      optParts.push(`云端 ${optimizationSummary.cloudScoringCount} 单计分`)
     }
     if (optimizationSummary.globalWaitingCompCount > 0) {
       optParts.push(`${optimizationSummary.globalWaitingCompCount} 场等待`)
     }
-    let optLine = `我方算力：${optParts.join(' · ')}`
+    let optLine = `算力与任务：${optParts.join(' · ')}`
     if (optimizationSummary.filteredActiveGpuCount !== optimizationSummary.globalActiveGpuCount) {
       const filtLabel =
         optimizationSummary.filteredGpuModelSummary || `${optimizationSummary.filteredActiveGpuCount}卡`
@@ -1821,7 +1948,7 @@ export function buildStatusBarSummary(
     visible: true,
     text,
     tone,
-    tooltip: tooltipLines.join('\n').slice(0, 320)
+    tooltip: tooltipLines.join('\n').slice(0, 360)
   }
 }
 
@@ -1848,6 +1975,33 @@ export function formatRankDelta(deltaRank: number | null | undefined): string {
   if (typeof deltaRank !== 'number' || !Number.isFinite(deltaRank)) return '—'
   if (deltaRank === 0) return '持平'
   return deltaRank > 0 ? `↑${deltaRank}` : `↓${Math.abs(deltaRank)}`
+}
+
+export function formatAccountShortName(
+  name: string | null | undefined,
+  maxLen = 6
+): string {
+  const raw = (name || '').trim()
+  if (!raw) return ''
+  if (raw.length <= maxLen) return raw
+  const firstWord = raw.split(/\s+/)[0] || raw
+  if (firstWord.length <= maxLen) return firstWord
+  const clipped = firstWord.slice(0, Math.max(2, maxLen - 1)).replace(/[-_.]+$/, '')
+  return `${clipped || firstWord.slice(0, 2)}…`
+}
+
+export function formatCompactScore(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (Math.abs(value) >= 10000) return Math.round(value).toLocaleString('en-US')
+  return Number(value.toPrecision(5)).toString()
+}
+
+export function formatCompactSignedDelta(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (Math.abs(value) <= SCORE_EPS) return '0'
+  const sign = value > 0 ? '+' : ''
+  if (Math.abs(value) >= 1000) return `${sign}${Math.round(value).toLocaleString('en-US')}`
+  return `${sign}${Number(value.toPrecision(3)).toString()}`
 }
 
 export function clampInteger(value: unknown, fallback: number, min: number, max: number): number {
@@ -1910,12 +2064,17 @@ export const COMPETITION_ALIAS_RULES: readonly CompetitionAliasRule[] = [
     aliases: ['climx-main-track', 'climx']
   },
   {
+    slug: 'rogii-2-wellbore-curve-tracing',
+    aliases: ['rogii-2-wellbore-curve-tracing', 'rogii', 'wellbore']
+  },
+  {
     slug: 'one-dollar',
     aliases: ['one-dollar', 'one_dollar', 'onedollar']
   }
 ]
 
 const ACTIVE_ORCA_ITEM_STATUSES = new Set(['in-progress', 'waiting', 'needs-you'])
+const CLOSED_ORCA_ITEM_STATUSES = new Set(['done', 'canceled', 'cancelled'])
 
 const ORCA_ITEM_STATUS_PRIORITY: Record<string, number> = {
   'needs-you': 0,
@@ -1924,9 +2083,38 @@ const ORCA_ITEM_STATUS_PRIORITY: Record<string, number> = {
   planned: 3
 }
 
+/**
+ * Normalize Orca bot item status strings across snake_case (CLI JSON: `in_progress`, `needs_you`)
+ * and kebab-case (`in-progress`, `needs-you`) so all filters, badges, and priorities stay 1:1.
+ */
+export function normalizeOrcaItemStatus(status: unknown): OrcaItemStatus {
+  if (typeof status !== 'string') return 'unknown'
+  const normalized = status.trim().toLowerCase().replace(/_/g, '-')
+  return normalized || 'unknown'
+}
+
 export function isActiveOrcaItemStatus(status: string | null | undefined): boolean {
   if (!status) return false
-  return ACTIVE_ORCA_ITEM_STATUSES.has(status.trim().toLowerCase())
+  return ACTIVE_ORCA_ITEM_STATUSES.has(normalizeOrcaItemStatus(status))
+}
+
+export function isOpenOrcaItemStatus(status: string | null | undefined): boolean {
+  const norm = normalizeOrcaItemStatus(status)
+  return !CLOSED_ORCA_ITEM_STATUSES.has(norm)
+}
+
+export function isRunningOrcaItem(
+  item: Pick<OrcaItemSummary, 'status' | 'activeWorkers'> | null | undefined
+): boolean {
+  if (!item) return false
+  const norm = normalizeOrcaItemStatus(item.status)
+  if (CLOSED_ORCA_ITEM_STATUSES.has(norm)) return false
+  return norm === 'in-progress' || (typeof item.activeWorkers === 'number' && item.activeWorkers > 0)
+}
+
+export function isFrameworkTrackText(text: string | null | undefined): boolean {
+  if (!text) return false
+  return /\btrack\s*:\s*rsi2\b/i.test(text) || /\[\s*p\d+\s*[·•-]\s*rsi2\s*\]/i.test(text)
 }
 
 export function normalizeServerName(raw: string | null | undefined): string {
@@ -2108,7 +2296,8 @@ export function matchCompetitionSlugFromText(
  * Resolve a competition slug for an Orca bot item.
  * Priority:
  * 1. Explicit `comp: <slug>` metadata on the first header line of `description`.
- * 2. Fallback to `title` via slug/alias matching (never scanning full description body to avoid false binds).
+ * 2. Framework/evolution track items (`track: rsi2` / `[P* · rsi2]`) without `comp:` stay unbound.
+ * 3. Fallback to `title` via slug/alias matching (never scanning full description body to avoid false binds).
  */
 export function matchCompetitionSlugForItem(
   description: string | null | undefined,
@@ -2125,19 +2314,119 @@ export function matchCompetitionSlugForItem(
     if (knownSlugs.length === 0) return candidate
   }
 
+  if (isFrameworkTrackText(firstLine) || isFrameworkTrackText(title)) {
+    return null
+  }
+
   return matchCompetitionSlugFromText(title, knownSlugs)
 }
 
 export function pickPrimaryOrcaItem(items: readonly OrcaItemSummary[]): OrcaItemSummary | null {
   if (!items || items.length === 0) return null
   const sorted = [...items].sort((a, b) => {
-    const pa = ORCA_ITEM_STATUS_PRIORITY[String(a.status || '').toLowerCase()] ?? 9
-    const pb = ORCA_ITEM_STATUS_PRIORITY[String(b.status || '').toLowerCase()] ?? 9
+    const pa = ORCA_ITEM_STATUS_PRIORITY[normalizeOrcaItemStatus(a.status)] ?? 9
+    const pb = ORCA_ITEM_STATUS_PRIORITY[normalizeOrcaItemStatus(b.status)] ?? 9
     if (pa !== pb) return pa - pb
     if (a.activeWorkers !== b.activeWorkers) return b.activeWorkers - a.activeWorkers
     return b.number - a.number
   })
   return sorted[0] ?? null
+}
+
+function clipCompactText(raw: string | null | undefined, maxLen: number): string {
+  const s = (raw || '').replace(/\s+/g, ' ').trim()
+  if (s.length <= maxLen) return s
+  return `${s.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`
+}
+
+export function computeOptimizationSummary(
+  optimization: OptimizationTrackingSnapshot | null | undefined,
+  competitions?: readonly CompetitionRecord[]
+): OptimizationSummarySnapshot {
+  const empty: OptimizationSummarySnapshot = {
+    runningTaskCount: 0,
+    needsYouTaskCount: 0,
+    activeWorkerCount: 0,
+    cloudScoringCount: 0,
+    cloudScoringCompCount: 0,
+    unboundActiveItems: []
+  }
+  if (!optimization || !optimization.enabled) return empty
+
+  const knownSlugs = competitions ? competitions.map((c) => c.slug) : []
+  let runningTaskCount = 0
+  let needsYouTaskCount = 0
+  let activeWorkerCount = 0
+  const unboundRaw: OrcaItemSummary[] = []
+
+  if (optimization.orcaItems?.items) {
+    for (const item of optimization.orcaItems.items) {
+      const normStatus = normalizeOrcaItemStatus(item.status)
+      if (!isOpenOrcaItemStatus(normStatus)) continue
+      const workers =
+        typeof item.activeWorkers === 'number' && Number.isFinite(item.activeWorkers)
+          ? Math.max(0, Math.round(item.activeWorkers))
+          : 0
+      activeWorkerCount += workers
+      if (normStatus === 'in-progress' || workers > 0) {
+        runningTaskCount += 1
+      }
+      if (normStatus === 'needs-you') {
+        needsYouTaskCount += 1
+      }
+
+      const boundSlug =
+        item.matchedSlug ||
+        (knownSlugs.length > 0 && !isFrameworkTrackText(item.title)
+          ? matchCompetitionSlugFromText(item.title, knownSlugs)
+          : null)
+
+      if (!boundSlug && (normStatus === 'in-progress' || normStatus === 'needs-you' || workers > 0)) {
+        const compact: OrcaItemSummary = {
+          number: item.number,
+          status: normStatus,
+          title: clipCompactText(item.title, 96),
+          activeWorkers: workers
+        }
+        if (item.waitText && item.waitText.trim()) {
+          compact.waitText = clipCompactText(item.waitText, 120)
+        }
+        unboundRaw.push(compact)
+      }
+    }
+  }
+
+  unboundRaw.sort((a, b) => {
+    if (a.activeWorkers !== b.activeWorkers) return b.activeWorkers - a.activeWorkers
+    const aProg = a.status === 'in-progress' ? 0 : a.status === 'needs-you' ? 1 : 2
+    const bProg = b.status === 'in-progress' ? 0 : b.status === 'needs-you' ? 1 : 2
+    if (aProg !== bProg) return aProg - bProg
+    return b.number - a.number
+  })
+
+  let cloudScoringCount = 0
+  let cloudScoringCompCount = 0
+  if (optimization.cloudScoring?.bySlug) {
+    for (const entry of Object.values(optimization.cloudScoring.bySlug)) {
+      const cnt =
+        entry && typeof entry.count === 'number' && Number.isFinite(entry.count)
+          ? Math.max(0, Math.round(entry.count))
+          : 0
+      if (cnt > 0) {
+        cloudScoringCount += cnt
+        cloudScoringCompCount += 1
+      }
+    }
+  }
+
+  return {
+    runningTaskCount,
+    needsYouTaskCount,
+    activeWorkerCount,
+    cloudScoringCount,
+    cloudScoringCompCount,
+    unboundActiveItems: unboundRaw.slice(0, 8)
+  }
 }
 
 export function buildOptimizationIndex(
@@ -2151,6 +2440,7 @@ export function buildOptimizationIndex(
   const leasesBySlug = new Map<string, GpuLeaseRecord[]>()
   const itemsBySlug = new Map<string, OrcaItemSummary[]>()
   const ledgerBySlug = new Map<string, ExperimentLedgerEntry[]>()
+  const cloudBySlug = new Map<string, { count: number; items: CloudScoringEntry[] }>()
 
   if (optimization.gpuPool?.leases) {
     for (const lease of optimization.gpuPool.leases) {
@@ -2165,10 +2455,16 @@ export function buildOptimizationIndex(
   }
 
   if (optimization.orcaItems?.items) {
-    for (const item of optimization.orcaItems.items) {
+    for (const rawItem of optimization.orcaItems.items) {
+      const item: OrcaItemSummary = {
+        ...rawItem,
+        status: normalizeOrcaItemStatus(rawItem.status)
+      }
       const slug =
         item.matchedSlug ||
-        (knownSlugs.length > 0 ? matchCompetitionSlugFromText(item.title, knownSlugs) : null)
+        (knownSlugs.length > 0 && !isFrameworkTrackText(item.title)
+          ? matchCompetitionSlugFromText(item.title, knownSlugs)
+          : null)
       if (!slug) continue
       const arr = itemsBySlug.get(slug)
       if (arr) arr.push(item)
@@ -2184,29 +2480,60 @@ export function buildOptimizationIndex(
     }
   }
 
+  if (optimization.cloudScoring?.bySlug) {
+    for (const [slug, entry] of Object.entries(optimization.cloudScoring.bySlug)) {
+      const cnt =
+        entry && typeof entry.count === 'number' && Number.isFinite(entry.count)
+          ? Math.max(0, Math.round(entry.count))
+          : 0
+      if (cnt > 0) {
+        cloudBySlug.set(slug, {
+          count: cnt,
+          items: Array.isArray(entry.items) ? entry.items.slice(0, 3) : []
+        })
+      }
+    }
+  }
+
   const allSlugs = new Set<string>([
     ...leasesBySlug.keys(),
     ...itemsBySlug.keys(),
-    ...ledgerBySlug.keys()
+    ...ledgerBySlug.keys(),
+    ...cloudBySlug.keys()
   ])
 
   for (const slug of allSlugs) {
     const leases = leasesBySlug.get(slug) ?? []
     const items = itemsBySlug.get(slug) ?? []
     const ledger = ledgerBySlug.get(slug) ?? []
+    const cloud = cloudBySlug.get(slug)
+    const cloudScoringCount = cloud?.count ?? 0
+    const cloudScoringItems = cloud?.items ?? []
     const gpu = summarizeCompetitionGpus(leases)
     const primaryItem = pickPrimaryOrcaItem(items)
+    const activeWorkers = items.reduce(
+      (sum, it) =>
+        sum + (typeof it.activeWorkers === 'number' && Number.isFinite(it.activeWorkers) ? Math.max(0, it.activeWorkers) : 0),
+      0
+    )
     const hasActiveGpu = leases.length > 0
-    const hasActiveItem = items.some((it) => isActiveOrcaItemStatus(it.status))
+    const hasActiveItem = items.some(
+      (it) => isActiveOrcaItemStatus(it.status) || (it.activeWorkers || 0) > 0
+    )
+    const hasRunningItem = items.some((it) => isRunningOrcaItem(it))
 
     map.set(slug, {
       gpu,
       items,
       primaryItem,
       ledger,
+      cloudScoringCount,
+      cloudScoringItems,
+      activeWorkers,
       hasActiveGpu,
       hasActiveItem,
-      isRunning: hasActiveGpu || hasActiveItem
+      hasRunningItem,
+      isRunning: hasActiveGpu || hasActiveItem || activeWorkers > 0 || cloudScoringCount > 0
     })
   }
 

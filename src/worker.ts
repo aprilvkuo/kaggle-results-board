@@ -17,8 +17,11 @@ import {
 import {
   buildStatusBarSummary,
   clampInteger,
+  computeOptimizationSummary,
   DEFAULT_UI_FILTERS,
+  isFrameworkTrackText,
   matchCompetitionSlugFromText,
+  normalizeOrcaItemStatus,
   normalizeUiFilterState
 } from './scoring'
 import type {
@@ -350,23 +353,36 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
                 ok: orcaItems.ok,
                 ...(orcaItems.error ? { error: orcaItems.error } : {}),
                 botName: orcaItems.botName,
-                items: orcaItems.items.map((it) => {
+                items: orcaItems.items.map((rawIt) => {
+                  const it = {
+                    ...rawIt,
+                    status: normalizeOrcaItemStatus(rawIt.status)
+                  }
                   if (it.matchedSlug && knownSlugs.includes(it.matchedSlug)) return it
                   const rematched = it.matchedSlug
                     ? matchCompetitionSlugFromText(it.matchedSlug, knownSlugs)
-                    : matchCompetitionSlugFromText(it.title, knownSlugs)
+                    : isFrameworkTrackText(it.title)
+                      ? null
+                      : matchCompetitionSlugFromText(it.title, knownSlugs)
                   if (rematched) return { ...it, matchedSlug: rematched }
                   const { matchedSlug: _drop, ...rest } = it
                   return rest
                 })
               }
             : null
-          fresh.optimization = {
+          const mergedOptimization = {
             enabled: true,
             sampledAt: fresh.optimization?.sampledAt ?? fresh.collectedAt,
             gpuPool: fresh.optimization?.gpuPool ?? null,
             orcaItems: mergedItems,
-            ledger: fresh.optimization?.ledger ?? null
+            ledger: fresh.optimization?.ledger ?? null,
+            ...(fresh.optimization?.cloudScoring
+              ? { cloudScoring: fresh.optimization.cloudScoring }
+              : {})
+          }
+          fresh.optimization = {
+            ...mergedOptimization,
+            summary: computeOptimizationSummary(mergedOptimization, fresh.competitions)
           }
         }
 

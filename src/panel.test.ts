@@ -158,10 +158,10 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.equal(html.includes('krb-adv-panel'), false)
 
     // 3-column OpenSOTA comparison matrix & badges
-    assert.match(html, /我的成绩/)
+    assert.match(html, /主账号/)
     assert.match(html, /开源 OpenSOTA/)
     assert.match(html, /全账号最好/)
-    assert.match(html, /✓ 当前最强/)
+    assert.match(html, /✓ 主号最强/)
     assert.match(html, /demo-peer-2/)
     assert.match(html, /▲ 超|▼ 差/)
 
@@ -305,8 +305,8 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       nowMs
     )
 
-    // Top runtime summary & unmatched leases
-    assert.match(html, /我方算力 3×A100 · 1 场在训 · 1 场等待/)
+    // Top runtime summary & unmatched leases (1 active worker on item #127 -> shows running task count)
+    assert.match(html, /我方算力 3×A100 · 任务 1 在跑 \(1W\) · 1 等待/)
     assert.match(html, /未归属活跃租约 \(1 张卡\)/)
     assert.match(html, /unowned-adhoc-run/)
     assert.match(html, /仅看在跑 \(2\)/)
@@ -411,16 +411,16 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(openHtml, /▾ 收起/)
     assert.match(openHtml, /<table class="krb-ov-table">/)
     assert.match(openHtml, /赛题 \/ 截止/)
-    assert.match(openHtml, /榜单 &amp; SOTA/)
+    assert.match(openHtml, /主 \/ 全 \/ OS/)
     assert.match(openHtml, /算力 \/ 进度/)
-    assert.match(openHtml, /2×A100/)
+    assert.match(openHtml, /2×A100 · 1W/)
     assert.match(openHtml, /均 90% · 2机/)
     assert.match(openHtml, /⏸ 0卡 · 等/)
-    assert.match(openHtml, /⚠ 0卡 · 审/)
+    assert.match(openHtml, /⚠ 待拍 · 0卡/)
     assert.match(openHtml, /data-comp-slug="demo-active-nlp"/)
     assert.match(openHtml, /role="button"/)
     assert.match(openHtml, /tabindex="0"/)
-    assert.match(openHtml, /Kaggle Board v0\.5\.0/)
+    assert.match(openHtml, /Kaggle Board v0\.6\.0/)
 
     // Collapsed overview table hides <table> and shows expand toggle
     const collapsedHtml = panelApp.renderBoardHtml(
@@ -513,7 +513,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       contributes: { panels: Array<{ ui: string; entry: string }> }
     }
 
-    assert.equal(manifest.version, '0.5.0')
+    assert.equal(manifest.version, '0.6.0')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -524,5 +524,155 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.equal(/\bon(?:click|change|input|load|error)=/i.test(indexHtml), false)
     assert.equal(/@import\s+url\s*\(\s*["']?https?:/i.test(stylesCss), false)
     assert.equal(/https?:\/\/(?:cdn|fonts\.googleapis|unpkg|jsdelivr|cdnjs)/i.test(indexHtml + stylesCss + appJs), false)
+  })
+
+  test('renders v0.6.0 0-GPU active tasks, cloud scoring badges, unbound footer bar & three-way Primary/Overall/OS table + KPI', () => {
+    const nowMs = Date.parse('2026-12-09T12:00:00Z')
+    // Add a competition where primary has NOT submitted while peer HAS submitted
+    const snapV06: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      competitions: [
+        ...SYNTHETIC_SNAPSHOT.competitions,
+        {
+          slug: 'demo-peer-only',
+          title: 'Demo Peer-Only Active Track',
+          url: 'https://www.kaggle.com/competitions/demo-peer-only',
+          metric: 'F1',
+          direction: 'higher',
+          deadline: '2026-12-18T23:59:00Z',
+          teamCount: 500,
+          status: 'active',
+          awardsMedals: true,
+          hasLeaderboard: true,
+          groupIds: ['grp-4pd'],
+          groupNames: ['4pd 榜单 v0'],
+          accounts: {
+            'acc-2': {
+              accountId: 'acc-2',
+              accountName: 'demo-peer-2',
+              teamName: 'Demo Beta',
+              isTest: false,
+              public: {
+                bestScore: 0.812,
+                bestAt: '2026-12-09T09:00:00Z',
+                submissionCount: 3,
+                rank: { rank: 15, total: 500, score: 0.812, rankedAt: '2026-12-09T09:00:00Z', source: 'kaggle_leaderboard' },
+                medal: 'silver',
+                unofficialMedal: null
+              },
+              private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null },
+              lastSyncAt: '2026-12-09T09:00:00Z',
+              syncError: null
+            }
+          },
+          openSota: {
+            public: {
+              board: 'public',
+              score: 0.79,
+              title: 'Open F1 Baseline',
+              url: 'https://www.kaggle.com/code/demo/f1-base',
+              author: 'demo-os-author',
+              source: 'kaggle_code_list_score',
+              discoveredAt: '2026-12-08T00:00:00Z',
+              projectedRankMin: 30,
+              projectedTotal: 500,
+              projectedPercent: 6.0
+            },
+            private: null
+          },
+          leader: { public: null, private: null },
+          lastUpdatedAt: '2026-12-09T09:00:00Z'
+        }
+      ],
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: { ok: true, sampledAt: nowMs, activeLeaseCount: 0, leases: [], unmatchedLeases: [] },
+        orcaItems: {
+          ok: true,
+          botName: 'demo-bot',
+          items: [
+            {
+              number: 214,
+              status: 'in_progress',
+              title: 'Zero-GPU active worker run',
+              activeWorkers: 1,
+              matchedSlug: 'demo-active-nlp'
+            },
+            {
+              number: 217,
+              status: 'in_progress',
+              title: '[P1 · rsi2] Fix stage 1.5 timeout <img src=x>',
+              waitText: 'Running regression checks',
+              activeWorkers: 1
+            },
+            {
+              number: 202,
+              status: 'waiting',
+              title: '[P1 · rsi2] Waiting unbound item (must not appear in unbound active bar)',
+              activeWorkers: 0
+            }
+          ]
+        },
+        ledger: { ok: true, bySlug: {} },
+        cloudScoring: {
+          ok: true,
+          bySlug: {
+            'demo-peer-only': {
+              count: 3,
+              items: [{ accountName: 'demo-peer-2', submittedAt: '2026-12-09T11:20:00Z' }]
+            }
+          }
+        }
+      }
+    }
+
+    const htmlAll = panelApp.renderBoardHtml(
+      snapV06,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        accountId: 'all',
+        unboundItemsOpen: true,
+        openOptDrawers: { 'demo-peer-only': true }
+      },
+      nowMs
+    )
+
+    // 0 GPU with active tasks & cloud scoring stays live green with rich summary
+    assert.match(htmlAll, /krb-opt-bar is-live/)
+    assert.match(htmlAll, /GPU 0卡 · 任务 2 在跑 \(2W\) · 云端 3 单/)
+    assert.match(htmlAll, /2任务·2W/)
+    assert.match(htmlAll, /☁3单/)
+    assert.match(htmlAll, /▶ 1W · 0卡/)
+    assert.match(htmlAll, /☁ 3单计分/)
+
+    // Unbound active footer renders #217 (XSS escaped) and excludes waiting #202
+    assert.match(htmlAll, /⚙ 框架\/进化在跑 \(1\)/)
+    assert.match(htmlAll, /#217/)
+    assert.match(htmlAll, /&lt;img src=x&gt;/)
+    assert.equal(htmlAll.includes('Waiting unbound item'), false)
+
+    // Three-way table rows: primary=overall -> 主=全优, primary unsubmitted -> 主 未交 + 全 with short name, OS anchor
+    assert.match(htmlAll, /主=全优/)
+    assert.match(htmlAll, /未交/)
+    assert.match(htmlAll, /\(demo…\)/)
+    assert.match(htmlAll, /krb-ov-tkey is-os">OS<\/span>/)
+    assert.match(htmlAll, /0\.79/)
+
+    // KPI distinguishes Primary vs Overall medals & SOTA beats (primary: 🥇1🥈0, overall: 🥇1🥈1; SOTA: 主1/2 · 全2/3)
+    assert.match(htmlAll, /<span class="krb-kpi-tag is-pri">主<\/span>🥇1 🥈0 🥉0/)
+    assert.match(htmlAll, /<span class="krb-kpi-tag is-all">全<\/span>🥇1 🥈1 🥉0/)
+    assert.match(htmlAll, /超SOTA 主1\/2 · 全2\/3/)
+
+    // Card Col 1 stays anchored to primary account even under 'all' scope; explicit non-primary single account shows '选定账号'
+    assert.match(htmlAll, /主账号/)
+    assert.match(htmlAll, /☁ 云端计分中 \(3 单 · 近24h Public\)/)
+
+    const htmlPeerSingle = panelApp.renderBoardHtml(
+      snapV06,
+      { ...panelApp.DEFAULT_PREFS, accountId: 'acc-2' },
+      nowMs
+    )
+    assert.match(htmlPeerSingle, /选定账号/)
   })
 })

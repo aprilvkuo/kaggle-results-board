@@ -81,6 +81,25 @@ export interface ExperimentLedgerEntry {
   matchedSlug?: string | null
 }
 
+export interface CloudScoringEntry {
+  accountName: string
+  submittedAt: string
+}
+
+export interface CompetitionCloudScoring {
+  count: number
+  items?: CloudScoringEntry[]
+}
+
+export interface OptimizationSummarySnapshot {
+  runningTaskCount: number
+  needsYouTaskCount: number
+  activeWorkerCount: number
+  cloudScoringCount: number
+  cloudScoringCompCount: number
+  unboundActiveItems: OrcaItemSummary[]
+}
+
 export interface CompetitionGpuSummary {
   count: number
   modelSummary: string
@@ -94,8 +113,12 @@ export interface CompetitionOptimizationView {
   items: OrcaItemSummary[]
   primaryItem: OrcaItemSummary | null
   ledger: ExperimentLedgerEntry[]
+  cloudScoringCount: number
+  cloudScoringItems: CloudScoringEntry[]
+  activeWorkers: number
   hasActiveGpu: boolean
   hasActiveItem: boolean
+  hasRunningItem: boolean
   isRunning: boolean
 }
 
@@ -122,6 +145,12 @@ export interface OptimizationTrackingSnapshot {
     error?: string | null
     bySlug: Record<string, ExperimentLedgerEntry[]>
   } | null
+  cloudScoring?: {
+    ok: boolean
+    error?: string | null
+    bySlug: Record<string, CompetitionCloudScoring>
+  } | null
+  summary?: OptimizationSummarySnapshot | null
 }
 
 export interface SshRoute {
@@ -308,6 +337,14 @@ export interface FilteredOptimizationSummary {
   filteredGpuModelSummary: string | null
   filteredRunningCompCount: number
   filteredWaitingCompCount: number
+  runningTaskCount: number
+  needsYouTaskCount: number
+  activeWorkerCount: number
+  cloudScoringCount: number
+  cloudScoringCompCount: number
+  unboundActiveCount: number
+  filteredActiveWorkerCount: number
+  filteredCloudScoringCount: number
 }
 
 export interface FilteredBoardSummary {
@@ -449,10 +486,13 @@ export interface EvaluatedCompetition {
   activeBoard: BoardKind
   deadlineInfo: DeadlineInfo
   bestAccount: CompetitionAccountView | null
+  primaryAccount: CompetitionAccountView | null
   overallBestAccount: CompetitionAccountView | null
   overallBestTiedNames: string[]
   participatingAccounts: CompetitionAccountView[]
   sotaComparison: SotaComparison
+  primarySotaComparison: SotaComparison
+  overallSotaComparison: SotaComparison
   medalGap: MedalGapSummary | null
   leader: LeaderboardLeader | null
   top1: boolean
@@ -478,11 +518,19 @@ export interface KpiSummary {
   rankedCount: number
   officialMedals: MedalCounts
   unofficialMedals: MedalCounts
+  primaryOfficialMedals: MedalCounts
+  primaryUnofficialMedals: MedalCounts
+  overallOfficialMedals: MedalCounts
+  overallUnofficialMedals: MedalCounts
   top1: number
   top5: number
   top10: number
   surpassedSota: number
   withSota: number
+  primarySurpassedSota: number
+  primaryWithSota: number
+  overallSurpassedSota: number
+  overallWithSota: number
 }
 
 export interface AccountSummaryRow {

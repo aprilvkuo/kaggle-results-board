@@ -2,6 +2,20 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.6.0`)
+
+- **P0 Status Normalization (`in_progress` / `needs_you`)**:
+  - Normalizes Orca bot item statuses across snake_case (`in_progress`, `needs_you`) and kebab-case (`in-progress`, `needs-you`) in `parseOrcaBotItemsOutput`, scoring filters (`onlyRunning`), badges, and priority sorting so active items are never dropped.
+  - Refines competition slug binding (`comp:` header priority + active-competition aliases while keeping `track: rsi2` framework/evolution items cleanly unbound).
+- **Coordinated Running Tasks, Workers & 24h Cloud-Scoring Visibility**:
+  - Extends the single read-only SQLite probe (`mode=ro`, `PRAGMA query_only = ON`) to count recent (≤ 24h) unscored `public` cloud-scoring submissions per competition without adding any extra SSH hops or services, degrading silently if the column is unavailable.
+  - Summarizes global running tasks, active workers, needs-you items, and cloud-scoring counts across the top runtime bar (staying live even at `0 GPU`), overview table header, per-row `算力 / 进度` column (`▶ NW · 0卡`, `☁ N单计分`), expanded optimization drawer, `onlyRunning` filter, and Orca status-bar tooltip.
+  - Adds a compact collapsible **⚙ 框架/进化在跑** footer inside the overview table card for unbound active framework/evolution items (filtering out idle `waiting`/`planned` items, capped to 8 compact summaries).
+- **Three-Way Primary / Overall SOTA / OpenSOTA Comparison**:
+  - Redesigns the `420px`-safe overview table (`33% / 43% / 24%`, `table-layout: fixed`) with a 3-layer **主 / 全 / OS** column showing the dynamically resolved primary account, overall best account (with compact `主=全优` deduplication or short account tag), OpenSOTA score anchor, and direction-aware colored `▲`/`▼` deltas.
+  - Anchors competition card Column 1 to the primary account even under multi-account views (or explicitly selected single account) and splits top KPI medals & SOTA beats clearly between **主** and **全**.
+  - Keeps `capabilities: [{ "kind": "settings:own" }]` and adds zero new manifest settings or contributions (`approval: "kept"`).
+
 ## Highlights (`v0.5.0`)
 
 - **Collapsible Compute × Leaderboard Overview Table (Option A) with Card Linkage**:
