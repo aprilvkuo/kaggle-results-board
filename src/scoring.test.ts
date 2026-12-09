@@ -14,11 +14,14 @@ import {
   compareWithSota,
   computeDeadlineInfo,
   DEFAULT_FILTERS,
+  DEFAULT_UI_FILTERS,
   evaluateCompetition,
+  evaluateFilteredBoardSummary,
   isActiveOrcaItemStatus,
   matchCompetitionSlugForItem,
   matchCompetitionSlugFromText,
   normalizeServerName,
+  normalizeUiFilterState,
   sortEvaluatedCompetitions,
   summarizeCompetitionGpus,
   filterAndEvaluateCompetitions,
@@ -510,11 +513,12 @@ describe('4D orthogonal filters, account summaries, KPI & status bar consistency
     const primarySummary = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'summary')
     assert.equal(primarySummary.visible, true)
     assert.equal(primarySummary.tone, 'success')
-    assert.match(primarySummary.text, /^demo-primary · 🥇1 🥈0 🥉0 · T10:2$/)
-    assert.match(primarySummary.tooltip, /主账号 demo-primary/)
+    assert.match(primarySummary.text, /^demo-primary · 3\/4场 · 🥇1 🥈0 🥉0 · T10:2$/)
+    assert.match(primarySummary.tooltip, /视角：主账号 demo-primary｜筛选：全部/)
+    assert.match(primarySummary.tooltip, /比赛：命中 3 \/ 总计 4 场/)
 
     const allSummary = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'summary', 'all')
-    assert.match(allSummary.text, /^🥇1 🥈0 🥉0 · T10:2$/)
+    assert.match(allSummary.text, /^全账号 · 4\/4场 · 🥇1 🥈0 🥉0 · T10:2$/)
 
     const peerSummary = buildStatusBarSummary(
       SYNTHETIC_SNAPSHOT,
@@ -522,7 +526,7 @@ describe('4D orthogonal filters, account summaries, KPI & status bar consistency
       'primary',
       'demo-peer-2'
     )
-    assert.match(peerSummary.text, /^demo-peer-2 · 🥇0 🥈1 🥉0 · T10:2$/)
+    assert.match(peerSummary.text, /^demo-peer-2 · 2\/4场 · 🥇0 🥈1 🥉0 · T10:2$/)
     assert.equal(peerSummary.tone, 'accent')
 
     const evaluatedPrimary = filterAndEvaluateCompetitions(SYNTHETIC_SNAPSHOT.competitions, {
@@ -551,7 +555,8 @@ describe('4D orthogonal filters, account summaries, KPI & status bar consistency
       'summary'
     )
     assert.equal(staleSummary.tone, 'warning')
-    assert.match(staleSummary.text, /^⚠ demo-primary · /)
+    assert.match(staleSummary.text, /^⚠ demo-primary · 3\/4场 · /)
+    assert.match(staleSummary.tooltip, /缓存降级：timeout/)
 
     const errorsOnlyOk = buildStatusBarSummary(SYNTHETIC_SNAPSHOT, 'errors-only')
     assert.equal(errorsOnlyOk.visible, false)
@@ -882,5 +887,186 @@ describe('v0.4.0 optimization tracking: dual-track mapping, GPU aggregation & on
       runningActive.map((x) => x.comp.slug),
       ['demo-active-nlp']
     )
+  })
+})
+
+describe('v0.5.0 UiFilterState normalization, filtered summary & filter-synced status bar', () => {
+  test('normalizes malformed inputs, legacy ended phase, accountScope aliases & long search strings', () => {
+    assert.deepEqual(normalizeUiFilterState(null), DEFAULT_UI_FILTERS)
+    assert.deepEqual(normalizeUiFilterState('invalid'), DEFAULT_UI_FILTERS)
+
+    const normalized = normalizeUiFilterState({
+      accountScope: 'single',
+      selectedAccount: 'acc-2',
+      groupId: 'grp-4pd\n',
+      officialMedal: 'yes',
+      hasLeaderboard: 'invalid',
+      phase: 'ended',
+      boardMode: 'private',
+      onlyRunning: 1,
+      search: 'x'.repeat(200)
+    })
+    assert.equal(normalized.accountId, 'acc-2')
+    assert.equal(normalized.groupId, 'grp-4pd')
+    assert.equal(normalized.officialMedal, 'yes')
+    assert.equal(normalized.hasLeaderboard, 'all')
+    assert.equal(normalized.phase, 'closed')
+    assert.equal(normalized.boardMode, 'private')
+    assert.equal(normalized.onlyRunning, true)
+    assert.equal(normalized.search.length, 120)
+
+    const allScope = normalizeUiFilterState({ accountScope: 'all' })
+    assert.equal(allScope.accountId, 'all')
+  })
+
+  test('computes matched/total counts, dynamic scope prefix, and rich tooltip across filter combinations', () => {
+    const nowMs = Date.parse('2026-12-09T08:30:45Z')
+    const snapWithOpt = {
+      ...SYNTHETIC_SNAPSHOT,
+      collectedAt: nowMs,
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: {
+          ok: true,
+          sampledAt: nowMs,
+          activeLeaseCount: 3,
+          leases: [
+            {
+              server: 'gpu3',
+              gpuIndex: 0,
+              gpuModel: 'NVIDIA A100-SXM4-80GB',
+              utilPercent: 92,
+              taskName: 'demo-active-nlp-run',
+              matchedSlug: 'demo-active-nlp'
+            },
+            {
+              server: 'gpu16',
+              gpuIndex: 1,
+              gpuModel: 'NVIDIA A100-SXM4-80GB',
+              utilPercent: 88,
+              taskName: 'demo-gold-tabular-run',
+              matchedSlug: 'demo-gold-tabular'
+            }
+          ],
+          unmatchedLeases: [
+            {
+              server: 'gpu81',
+              gpuIndex: 2,
+              gpuModel: 'NVIDIA A100-SXM4-80GB',
+              utilPercent: 60,
+              taskName: 'adhoc-job'
+            }
+          ]
+        },
+        orcaItems: {
+          ok: true,
+          botName: 'demo-bot',
+          items: [
+            {
+              number: 101,
+              status: 'waiting',
+              title: 'Waiting on demo-single-shot',
+              activeWorkers: 0,
+              matchedSlug: 'demo-single-shot'
+            }
+          ]
+        },
+        ledger: { ok: true, bySlug: {} }
+      }
+    }
+
+    // Combo 1: primary account + 4PD + hasLeaderboard + active + onlyRunning -> demo-active-nlp (1/4)
+    const c1 = evaluateFilteredBoardSummary(
+      snapWithOpt,
+      {
+        accountId: 'acc-1',
+        groupId: 'grp-4pd',
+        officialMedal: 'no',
+        hasLeaderboard: 'yes',
+        phase: 'active',
+        onlyRunning: true,
+        search: ''
+      },
+      { nowMs }
+    )
+    assert.equal(c1.matchedCount, 1)
+    assert.equal(c1.totalCount, 4)
+    assert.equal(c1.filteredCompetitions[0].comp.slug, 'demo-active-nlp')
+    assert.equal(c1.optimizationSummary.globalActiveGpuCount, 3)
+    assert.equal(c1.optimizationSummary.filteredActiveGpuCount, 1)
+    assert.equal(c1.optimizationSummary.globalRunningCompCount, 2)
+    assert.equal(c1.optimizationSummary.globalWaitingCompCount, 1)
+
+    const sb1 = buildStatusBarSummary(
+      snapWithOpt,
+      'summary',
+      'primary',
+      '',
+      {
+        accountId: 'acc-1',
+        groupId: 'grp-4pd',
+        officialMedal: 'no',
+        hasLeaderboard: 'yes',
+        phase: 'active',
+        onlyRunning: true,
+        search: ''
+      },
+      nowMs
+    )
+    assert.equal(sb1.text, 'demo-primary · 1/4场 · 🥇0 🥈0 🥉0 · T10:1')
+    assert.match(sb1.tooltip, /视角：主账号 demo-primary｜筛选：仅看在跑 · 4pd 榜单 v0 · 无官方牌 · 仅有LB · 进行中/)
+    assert.match(sb1.tooltip, /比赛：命中 1 \/ 总计 4 场（进行中 1 · 已结束 0）/)
+    assert.match(sb1.tooltip, /奖牌：🥇0 🥈0 🥉0｜Top1% 0 · Top5% 1 · Top10% 1/)
+    assert.match(sb1.tooltip, /我方算力：3×A100 · 2 场在训 · 1 场等待（筛选内 1×A100）/)
+    assert.match(sb1.tooltip, /数据源：SSH gpu3_ali · 更新于 \d{2}:\d{2}:\d{2}/)
+
+    // Combo 1b: officialMedal='yes' matches demo-gold-tabular (1/4) with 1 gold
+    const sbOfficial = buildStatusBarSummary(
+      snapWithOpt,
+      'summary',
+      'primary',
+      '',
+      { accountId: 'acc-1', groupId: 'grp-4pd', officialMedal: 'yes' },
+      nowMs
+    )
+    assert.equal(sbOfficial.text, 'demo-primary · 1/4场 · 🥇1 🥈0 🥉0 · T10:1')
+    assert.match(sbOfficial.tooltip, /筛选：4pd 榜单 v0 · 官方有牌/)
+
+    // Combo 2: all accounts with no filters -> still displays 4/4场
+    const sbAll = buildStatusBarSummary(
+      snapWithOpt,
+      'summary',
+      'primary',
+      '',
+      { accountId: 'all' },
+      nowMs
+    )
+    assert.equal(sbAll.text, '全账号 · 4/4场 · 🥇1 🥈0 🥉0 · T10:2')
+    assert.match(sbAll.tooltip, /视角：全部账号｜筛选：全部/)
+
+    // Combo 3: search filter narrows down to 1 competition
+    const sbSearch = buildStatusBarSummary(
+      snapWithOpt,
+      'summary',
+      'primary',
+      '',
+      { accountId: 'all', search: 'Paper' },
+      nowMs
+    )
+    assert.equal(sbSearch.text, '全账号 · 1/4场 · 🥇0 🥈0 🥉0 · T10:0')
+    assert.match(sbSearch.tooltip, /筛选：搜:Paper/)
+
+    // Combo 4: single peer account + closed
+    const sbPeer = buildStatusBarSummary(
+      snapWithOpt,
+      'summary',
+      'primary',
+      '',
+      { accountId: 'acc-2', phase: 'closed' },
+      nowMs
+    )
+    assert.equal(sbPeer.text, 'demo-peer-2 · 1/4场 · 🥇0 🥈1 🥉0 · T10:1')
+    assert.match(sbPeer.tooltip, /视角：单账号 demo-peer-2｜筛选：已结束/)
   })
 })

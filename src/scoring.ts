@@ -16,6 +16,8 @@ import type {
   EvaluatedCompetition,
   EvaluatedIterationPoint,
   ExperimentLedgerEntry,
+  FilteredBoardSummary,
+  FilteredOptimizationSummary,
   FilterState,
   GpuLeaseRecord,
   IterationPointRaw,
@@ -30,12 +32,15 @@ import type {
   MedalTierGap,
   OptimizationTrackingSnapshot,
   OrcaItemSummary,
+  PhaseFilter,
   ScoreDirection,
   SortKey,
   SotaComparison,
   SotaStatus,
   StatusBarMode,
-  StatusBarSummary
+  StatusBarSummary,
+  TriFilter,
+  UiFilterState
 } from './types'
 
 export const DEFAULT_FILTERS: FilterState = {
@@ -48,6 +53,17 @@ export const DEFAULT_FILTERS: FilterState = {
   search: '',
   sortBy: 'official-deadline',
   onlyRunning: false
+}
+
+export const DEFAULT_UI_FILTERS: UiFilterState = {
+  accountId: null,
+  groupId: 'all',
+  officialMedal: 'all',
+  hasLeaderboard: 'all',
+  phase: 'all',
+  boardMode: 'auto',
+  onlyRunning: false,
+  search: ''
 }
 
 const MEDAL_PRIORITY: Record<MedalTier, number> = {
@@ -1459,23 +1475,254 @@ export function computeAccountSummaries(
   return rows
 }
 
-function compactScopePrefix(resolution: DefaultAccountResolution): string {
-  if (resolution.scope === 'primary' && resolution.primaryAccount) {
-    const name = resolution.primaryAccount.name.trim()
-    const clipped = name.length > 14 ? `${name.slice(0, 13)}…` : name
-    return `${clipped} · `
+const MAX_SEARCH_LENGTH = 120
+const MAX_ID_LENGTH = 128
+
+function sanitizeFilterId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.replace(/[\r\n\0]/g, '').trim().slice(0, MAX_ID_LENGTH)
+  return cleaned || null
+}
+
+function parseTriFilter(raw: unknown): TriFilter {
+  if (raw === 'yes' || raw === 'no') return raw
+  return 'all'
+}
+
+function parsePhaseFilter(raw: unknown): PhaseFilter {
+  if (raw === 'active') return 'active'
+  if (raw === 'closed' || raw === 'ended') return 'closed'
+  return 'all'
+}
+
+function parseBoardMode(raw: unknown): BoardMode {
+  if (raw === 'public' || raw === 'private') return raw
+  return 'auto'
+}
+
+export function normalizeUiFilterState(raw: unknown): UiFilterState {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_UI_FILTERS }
   }
-  if (resolution.scope === 'non-test' && resolution.accountFilterId === 'non-test') {
-    return '非测试 · '
+  const obj = raw as Record<string, unknown>
+
+  let accountId: string | null = null
+  if (typeof obj.accountId === 'string') {
+    const clean = sanitizeFilterId(obj.accountId)
+    accountId = clean || null
+  } else if (obj.accountId === null) {
+    accountId = null
+  } else if (typeof obj.accountScope === 'string') {
+    const scope = obj.accountScope.trim().toLowerCase()
+    if (scope === 'all') accountId = 'all'
+    else if (scope === 'non-test') accountId = 'non-test'
+    else if (scope === 'single') accountId = sanitizeFilterId(obj.selectedAccount)
+    else accountId = null
   }
-  return ''
+
+  const rawGroup = sanitizeFilterId(obj.groupId)
+  const groupId = rawGroup || 'all'
+  const rawSearch =
+    typeof obj.search === 'string'
+      ? obj.search.replace(/[\r\n\0]/g, ' ').slice(0, MAX_SEARCH_LENGTH)
+      : ''
+
+  return {
+    accountId,
+    groupId,
+    officialMedal: parseTriFilter(obj.officialMedal),
+    hasLeaderboard: parseTriFilter(obj.hasLeaderboard),
+    phase: parsePhaseFilter(obj.phase),
+    boardMode: parseBoardMode(obj.boardMode),
+    onlyRunning: Boolean(obj.onlyRunning),
+    search: rawSearch
+  }
+}
+
+function formatClockTimeWithSeconds(ms: number | null | undefined): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '--:--:--'
+  const d = new Date(ms)
+  if (!Number.isFinite(d.getTime())) return '--:--:--'
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  const ss = String(d.getSeconds()).padStart(2, '0')
+  return `${hh}:${mm}:${ss}`
+}
+
+function resolveAccountScopeLabels(
+  snapshot: Pick<
+    KaggleBoardSnapshot,
+    'accounts' | 'competitions' | 'defaultAccountScope' | 'defaultAccount'
+  >,
+  activeAccountId: string,
+  defaultRes: DefaultAccountResolution
+): { scopeShortLabel: string; scopeFullLabel: string } {
+  if (activeAccountId === 'all') {
+    return { scopeShortLabel: '全账号', scopeFullLabel: '全部账号' }
+  }
+  if (activeAccountId === 'non-test') {
+    return { scopeShortLabel: '非测试', scopeFullLabel: '全部非测试账号' }
+  }
+  const acc = snapshot.accounts.find((a) => a.id === activeAccountId)
+  const name = (acc?.name || activeAccountId).trim()
+  const clipped = name.length > 14 ? `${name.slice(0, 13)}…` : name
+  const isPrimary = Boolean(defaultRes.primaryAccount && defaultRes.primaryAccount.id === activeAccountId)
+  return {
+    scopeShortLabel: clipped || '全账号',
+    scopeFullLabel: isPrimary ? `主账号 ${name}` : `单账号 ${name}`
+  }
+}
+
+export function evaluateFilteredBoardSummary(
+  snapshot: KaggleBoardSnapshot,
+  uiFilters?: Partial<UiFilterState> | null,
+  options?: {
+    scopeOverride?: DefaultAccountScope
+    accountOverride?: string
+    nowMs?: number
+  }
+): FilteredBoardSummary {
+  const normalized = normalizeUiFilterState(uiFilters)
+  const defaultRes = resolveDefaultAccountFilter(
+    snapshot,
+    options?.scopeOverride,
+    options?.accountOverride
+  )
+  let activeAccountId = normalized.accountId || defaultRes.accountFilterId
+  if (
+    activeAccountId !== 'all' &&
+    activeAccountId !== 'non-test' &&
+    !snapshot.accounts.some((a) => a.id === activeAccountId)
+  ) {
+    activeAccountId = defaultRes.accountFilterId
+  }
+
+  const effectiveFilters: FilterState = {
+    ...DEFAULT_FILTERS,
+    groupId: normalized.groupId,
+    officialMedal: normalized.officialMedal,
+    hasLeaderboard: normalized.hasLeaderboard,
+    phase: normalized.phase,
+    boardMode: normalized.boardMode,
+    accountId: activeAccountId,
+    search: normalized.search,
+    onlyRunning: normalized.onlyRunning
+  }
+
+  const nowMs = options?.nowMs ?? Date.now()
+  const filteredCompetitions = filterAndEvaluateCompetitions(
+    snapshot.competitions,
+    effectiveFilters,
+    nowMs,
+    snapshot.optimization
+  )
+  const totalCount = snapshot.competitions.length
+  const matchedCount = filteredCompetitions.length
+  const kpi = computeKpiSummary(filteredCompetitions, totalCount)
+
+  const { scopeShortLabel, scopeFullLabel } = resolveAccountScopeLabels(
+    snapshot,
+    activeAccountId,
+    defaultRes
+  )
+
+  const activeFilterLabels: string[] = []
+  if (effectiveFilters.onlyRunning) activeFilterLabels.push('仅看在跑')
+  if (effectiveFilters.groupId !== 'all') {
+    const grp = snapshot.groups.find((g) => g.id === effectiveFilters.groupId)
+    activeFilterLabels.push(grp ? grp.name : effectiveFilters.groupId)
+  }
+  if (effectiveFilters.officialMedal === 'yes') activeFilterLabels.push('官方有牌')
+  else if (effectiveFilters.officialMedal === 'no') activeFilterLabels.push('无官方牌')
+  if (effectiveFilters.hasLeaderboard === 'yes') activeFilterLabels.push('仅有LB')
+  else if (effectiveFilters.hasLeaderboard === 'no') activeFilterLabels.push('无LB')
+  if (effectiveFilters.phase === 'active') activeFilterLabels.push('进行中')
+  else if (effectiveFilters.phase === 'closed') activeFilterLabels.push('已结束')
+  if (effectiveFilters.boardMode === 'public') activeFilterLabels.push('Public LB')
+  else if (effectiveFilters.boardMode === 'private') activeFilterLabels.push('Private LB')
+  const trimmedSearch = effectiveFilters.search.trim()
+  if (trimmedSearch) {
+    const shortQ = trimmedSearch.length > 16 ? `${trimmedSearch.slice(0, 15)}…` : trimmedSearch
+    activeFilterLabels.push(`搜:${shortQ}`)
+  }
+
+  // Optimization / GPU summary (global vs filtered)
+  const opt = snapshot.optimization
+  const optEnabled = Boolean(opt?.enabled)
+  let globalActiveGpuCount = 0
+  let globalGpuModelSummary: string | null = null
+  let globalRunningCompCount = 0
+  let globalWaitingCompCount = 0
+  let filteredActiveGpuCount = 0
+  let filteredGpuModelSummary: string | null = null
+  let filteredRunningCompCount = 0
+  let filteredWaitingCompCount = 0
+
+  if (optEnabled && opt) {
+    const globalOptIndex = buildOptimizationIndex(opt, snapshot.competitions)
+    for (const view of globalOptIndex.values()) {
+      if (view.hasActiveGpu) globalRunningCompCount += 1
+      else if (view.hasActiveItem) globalWaitingCompCount += 1
+    }
+
+    if (opt.gpuPool?.ok) {
+      const allLeases = [
+        ...(Array.isArray(opt.gpuPool.leases) ? opt.gpuPool.leases : []),
+        ...(Array.isArray(opt.gpuPool.unmatchedLeases) ? opt.gpuPool.unmatchedLeases : [])
+      ]
+      const globalGpuAgg = summarizeCompetitionGpus(allLeases)
+      globalActiveGpuCount = Math.max(opt.gpuPool.activeLeaseCount || 0, allLeases.length)
+      globalGpuModelSummary = globalGpuAgg?.modelSummary ?? null
+    }
+
+    const filteredLeases: GpuLeaseRecord[] = []
+    for (const item of filteredCompetitions) {
+      const view = item.optimization
+      if (!view) continue
+      if (view.hasActiveGpu && view.gpu) {
+        filteredRunningCompCount += 1
+        filteredActiveGpuCount += view.gpu.count
+        filteredLeases.push(...view.gpu.leases)
+      } else if (view.hasActiveItem) {
+        filteredWaitingCompCount += 1
+      }
+    }
+    const filteredGpuAgg = summarizeCompetitionGpus(filteredLeases)
+    filteredGpuModelSummary = filteredGpuAgg?.modelSummary ?? null
+  }
+
+  const optimizationSummary: FilteredOptimizationSummary = {
+    enabled: optEnabled,
+    globalActiveGpuCount,
+    globalGpuModelSummary,
+    globalRunningCompCount,
+    globalWaitingCompCount,
+    filteredActiveGpuCount,
+    filteredGpuModelSummary,
+    filteredRunningCompCount,
+    filteredWaitingCompCount
+  }
+
+  return {
+    effectiveFilters,
+    filteredCompetitions,
+    matchedCount,
+    totalCount,
+    kpi,
+    scopeShortLabel,
+    scopeFullLabel,
+    activeFilterLabels,
+    optimizationSummary
+  }
 }
 
 export function buildStatusBarSummary(
   snapshot: KaggleBoardSnapshot | null,
   mode: StatusBarMode,
   scopeOverride?: DefaultAccountScope,
-  accountOverride?: string
+  accountOverride?: string,
+  activeFilters?: Partial<UiFilterState> | null,
+  nowMs?: number
 ): StatusBarSummary {
   if (mode === 'off') {
     return { visible: false, text: '', tone: 'neutral', tooltip: '' }
@@ -1511,26 +1758,17 @@ export function buildStatusBarSummary(
     }
   }
 
-  const resolution = resolveDefaultAccountFilter(snapshot, scopeOverride, accountOverride)
-  const scopedFilters: FilterState = {
-    ...DEFAULT_FILTERS,
-    accountId: resolution.accountFilterId
-  }
-  const evaluated = filterAndEvaluateCompetitions(snapshot.competitions, scopedFilters)
-  const kpi = computeKpiSummary(evaluated, snapshot.competitions.length)
+  const summary = evaluateFilteredBoardSummary(snapshot, activeFilters, {
+    scopeOverride,
+    accountOverride,
+    nowMs
+  })
+  const { kpi, matchedCount, totalCount, scopeShortLabel, scopeFullLabel, activeFilterLabels, optimizationSummary } =
+    summary
   const om = kpi.officialMedals
-  const um = kpi.unofficialMedals
 
-  const prefix = `${snapshot.stale ? '⚠ ' : ''}${compactScopePrefix(resolution)}`
-  const medalPart =
-    om.total > 0
-      ? `🥇${om.gold} 🥈${om.silver} 🥉${om.bronze}`
-      : um.total > 0
-        ? `🥇${om.gold} 非官${um.total}`
-        : `🥇0`
-
-  const topPart = kpi.top10 > 0 ? ` · T10:${kpi.top10}` : ` · ${kpi.participatedCount}场`
-  const text = `${prefix}${medalPart}${topPart}`
+  const stalePrefix = snapshot.stale ? '⚠ ' : ''
+  const text = `${stalePrefix}${scopeShortLabel} · ${matchedCount}/${totalCount}场 · 🥇${om.gold} 🥈${om.silver} 🥉${om.bronze} · T10:${kpi.top10}`
 
   const tone: StatusBarSummary['tone'] = snapshot.stale
     ? 'warning'
@@ -1540,33 +1778,50 @@ export function buildStatusBarSummary(
         ? 'accent'
         : 'neutral'
 
-  const scopeTitle =
-    resolution.scope === 'primary' && resolution.primaryAccount
-      ? `主账号 ${resolution.primaryAccount.name}`
-      : resolution.scopeLabel
-
-  const tooltipLines = [
-    `Kaggle 成绩看板 · ${scopeTitle} (${snapshot.connectedVia || '缓存'})`,
-    `官方奖牌：金 ${om.gold} / 银 ${om.silver} / 铜 ${om.bronze}`,
-    `非官方等值奖牌：金 ${um.gold} / 银 ${um.silver} / 铜 ${um.bronze}`,
-    `Top 分布：Top 1% ${kpi.top1} · Top 5% ${kpi.top5} · Top 10% ${kpi.top10}`,
-    `命中比赛：${kpi.matchedCompetitions} 场（进行中 ${kpi.activeCount} / 已结束 ${kpi.closedCount}）`
+  const filterLabelText = activeFilterLabels.length > 0 ? activeFilterLabels.join(' · ') : '全部'
+  const tooltipLines: string[] = [
+    `视角：${scopeFullLabel}｜筛选：${filterLabelText}`,
+    `比赛：命中 ${matchedCount} / 总计 ${totalCount} 场（进行中 ${kpi.activeCount} · 已结束 ${kpi.closedCount}）`,
+    `奖牌：🥇${om.gold} 🥈${om.silver} 🥉${om.bronze}｜Top1% ${kpi.top1} · Top5% ${kpi.top5} · Top10% ${kpi.top10}`
   ]
-  if (snapshot.optimization?.enabled && snapshot.optimization.gpuPool?.ok) {
-    const gpuCount = snapshot.optimization.gpuPool.activeLeaseCount
-    if (gpuCount > 0) {
-      tooltipLines.push(`我方活跃算力：${gpuCount} 张 GPU 在训`)
+
+  if (
+    optimizationSummary.enabled &&
+    (optimizationSummary.globalActiveGpuCount > 0 ||
+      optimizationSummary.globalRunningCompCount > 0 ||
+      optimizationSummary.globalWaitingCompCount > 0)
+  ) {
+    const gpuLabel =
+      optimizationSummary.globalGpuModelSummary || `${optimizationSummary.globalActiveGpuCount} GPU`
+    const optParts = [gpuLabel]
+    if (optimizationSummary.globalRunningCompCount > 0) {
+      optParts.push(`${optimizationSummary.globalRunningCompCount} 场在训`)
     }
+    if (optimizationSummary.globalWaitingCompCount > 0) {
+      optParts.push(`${optimizationSummary.globalWaitingCompCount} 场等待`)
+    }
+    let optLine = `我方算力：${optParts.join(' · ')}`
+    if (optimizationSummary.filteredActiveGpuCount !== optimizationSummary.globalActiveGpuCount) {
+      const filtLabel =
+        optimizationSummary.filteredGpuModelSummary || `${optimizationSummary.filteredActiveGpuCount}卡`
+      optLine += `（筛选内 ${filtLabel}）`
+    }
+    tooltipLines.push(optLine)
   }
+
+  const via = snapshot.connectedVia ? `SSH ${snapshot.connectedVia}` : '缓存'
+  const clock = formatClockTimeWithSeconds(snapshot.collectedAt)
   if (snapshot.stale && snapshot.error) {
-    tooltipLines.push(`最近同步异常（展示缓存）：${snapshot.error}`)
+    tooltipLines.push(`数据源：${via}（缓存降级：${snapshot.error.slice(0, 60)}）· 更新于 ${clock}`)
+  } else {
+    tooltipLines.push(`数据源：${via} · 更新于 ${clock}`)
   }
 
   return {
     visible: true,
     text,
     tone,
-    tooltip: tooltipLines.join('\n').slice(0, 240)
+    tooltip: tooltipLines.join('\n').slice(0, 320)
   }
 }
 

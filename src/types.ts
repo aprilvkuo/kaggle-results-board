@@ -287,6 +287,41 @@ export interface FilterState {
   onlyRunning?: boolean
 }
 
+export interface UiFilterState {
+  accountId: string | null
+  groupId: string
+  officialMedal: TriFilter
+  hasLeaderboard: TriFilter
+  phase: PhaseFilter
+  boardMode: BoardMode
+  onlyRunning: boolean
+  search: string
+}
+
+export interface FilteredOptimizationSummary {
+  enabled: boolean
+  globalActiveGpuCount: number
+  globalGpuModelSummary: string | null
+  globalRunningCompCount: number
+  globalWaitingCompCount: number
+  filteredActiveGpuCount: number
+  filteredGpuModelSummary: string | null
+  filteredRunningCompCount: number
+  filteredWaitingCompCount: number
+}
+
+export interface FilteredBoardSummary {
+  effectiveFilters: FilterState
+  filteredCompetitions: EvaluatedCompetition[]
+  matchedCount: number
+  totalCount: number
+  kpi: KpiSummary
+  scopeShortLabel: string
+  scopeFullLabel: string
+  activeFilterLabels: string[]
+  optimizationSummary: FilteredOptimizationSummary
+}
+
 export interface DeadlineInfo {
   iso: string | null
   timestampMs: number | null

@@ -1,4 +1,7 @@
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { access } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
 import {
@@ -11,18 +14,32 @@ import {
   sanitizeOrcaBotName,
   type CommandExecFn
 } from './probe'
-import { buildStatusBarSummary, clampInteger, matchCompetitionSlugFromText } from './scoring'
+import {
+  buildStatusBarSummary,
+  clampInteger,
+  DEFAULT_UI_FILTERS,
+  matchCompetitionSlugFromText,
+  normalizeUiFilterState
+} from './scoring'
 import type {
   DefaultAccountScope,
   KaggleBoardSnapshot,
   PluginSettings,
-  StatusBarMode
+  StatusBarMode,
+  StatusBarSummary,
+  UiFilterState
 } from './types'
 
 export const PANEL_ID = 'board'
 export const STATUS_BAR_ITEM_ID = 'summary'
 export const OPEN_COMMAND_ID = 'kaggle-results-board.open'
 export const REFRESH_COMMAND_ID = 'kaggle-results-board.refresh'
+export const DEFAULT_FILTER_CACHE_PATH = join(
+  homedir(),
+  '.cache',
+  'orca-kaggle-results-board',
+  'ui-filters.json'
+)
 
 const PLUGIN_KEY_CANDIDATES = ['aprilvkuo.kaggle-results-board', 'local.kaggle-results-board']
 const CACHE_TTL_MS = 5000
@@ -48,6 +65,40 @@ export interface WorkerDeps {
   runner?: CommandExecFn
   now?: () => number
   disableBackgroundPolling?: boolean
+  filterCachePath?: string
+}
+
+export function loadPersistedUiFilters(
+  cachePath: string = DEFAULT_FILTER_CACHE_PATH
+): UiFilterState {
+  try {
+    const raw = readFileSync(cachePath, 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    return normalizeUiFilterState(parsed)
+  } catch {
+    return { ...DEFAULT_UI_FILTERS }
+  }
+}
+
+export function savePersistedUiFilters(
+  filters: UiFilterState,
+  cachePath: string = DEFAULT_FILTER_CACHE_PATH
+): boolean {
+  const normalized = normalizeUiFilterState(filters)
+  const tmpPath = `${cachePath}.tmp.${process.pid}.${Date.now()}`
+  try {
+    mkdirSync(dirname(cachePath), { recursive: true })
+    writeFileSync(tmpPath, JSON.stringify(normalized, null, 2), 'utf8')
+    renameSync(tmpPath, cachePath)
+    return true
+  } catch {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup failure
+    }
+    return false
+  }
 }
 
 let activeCleanup: (() => void) | null = null
@@ -193,10 +244,13 @@ function toStrictJson<T>(value: T): T {
 export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): () => void {
   const runner = deps.runner ?? defaultExecRunner
   const now = deps.now ?? Date.now
+  const filterCachePath = deps.filterCachePath ?? DEFAULT_FILTER_CACHE_PATH
 
   let disposed = false
   let lastSnapshot: KaggleBoardSnapshot | null = null
   let lastGoodSnapshot: KaggleBoardSnapshot | null = null
+  let lastSettings: PluginSettings | null = null
+  let activeFilters: UiFilterState = loadPersistedUiFilters(filterCachePath)
   let lastSettingsKey = ''
   let lastStatusBarSig = ''
   let inFlight: Promise<KaggleBoardSnapshot> | null = null
@@ -215,16 +269,18 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   async function updateStatusBar(
     snapshot: KaggleBoardSnapshot | null,
     settings: PluginSettings
-  ): Promise<void> {
-    if (disposed) return
+  ): Promise<StatusBarSummary> {
     const summary = buildStatusBarSummary(
       snapshot,
       settings.statusBarMode,
       settings.defaultAccountScope,
-      settings.defaultAccount
+      settings.defaultAccount,
+      activeFilters,
+      now()
     )
+    if (disposed) return summary
     const sig = JSON.stringify(summary)
-    if (sig === lastStatusBarSig) return
+    if (sig === lastStatusBarSig) return summary
     lastStatusBarSig = sig
 
     try {
@@ -241,6 +297,7 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
       const msg = err instanceof Error ? err.message : String(err)
       log(`statusBar.update skipped: ${msg}`)
     }
+    return summary
   }
 
   function broadcastSnapshot(snapshot: KaggleBoardSnapshot): void {
@@ -254,6 +311,7 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
 
   async function collect(force = false): Promise<KaggleBoardSnapshot> {
     const settings = await readPluginSettings(orca)
+    lastSettings = settings
     const nextSettingsKey = settingsKey(settings)
 
     if (!force && lastSnapshot && lastSnapshot.ok && lastSettingsKey === nextSettingsKey) {
@@ -386,7 +444,22 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   })
 
   orca.panels.handle('kaggle.settings', async () => {
-    return readPluginSettings(orca)
+    const settings = await readPluginSettings(orca)
+    lastSettings = settings
+    return settings
+  })
+
+  orca.panels.handle('kaggle.setFilters', async (input) => {
+    activeFilters = normalizeUiFilterState(input)
+    savePersistedUiFilters(activeFilters, filterCachePath)
+    const settings = lastSettings ?? (await readPluginSettings(orca))
+    lastSettings = settings
+    const statusBar = await updateStatusBar(lastSnapshot, settings)
+    return {
+      ok: true as const,
+      filters: activeFilters,
+      statusBar
+    }
   })
 
   orca.commands.register(OPEN_COMMAND_ID, async () => {
@@ -422,8 +495,10 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   const settingsSub = orca.settings.onDidChange(() => {
     if (disposed) return
     lastSettingsKey = ''
+    lastSettings = null
     void readPluginSettings(orca)
       .then((s) => {
+        lastSettings = s
         reschedulePolling(s.refreshIntervalSec)
         return collect(true)
       })

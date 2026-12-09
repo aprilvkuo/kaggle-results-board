@@ -2,6 +2,17 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.5.0`)
+
+- **Collapsible Compute × Leaderboard Overview Table (Option A) with Card Linkage**:
+  - Adds a compact 3-column overview table (`赛题 / 截止`, `榜单 & SOTA`, `算力 / 进度`) directly between the filter toolbar and detailed competition cards, engineered with `table-layout: fixed` (`42% / 32% / 26%`) for zero horizontal overflow in a `420px` Orca sidebar across light and dark themes.
+  - Default expanded and persisted in panel `localStorage` (`overviewTableOpen`), hidden automatically when 0 competitions match.
+  - Clicking (or pressing `Enter`/`Space` on) any table row smoothly scrolls to the corresponding competition card, triggers a soft pulse highlight, and automatically expands & retains its **算力与优化** drawer (when optimization data exists).
+- **Filter-Synced Orca Status Bar with Matched/Total Counts**:
+  - Panel filter changes (account perspective, 4PD group, official medal, leaderboard, phase, board mode, only-running, and debounced search) sync in real time to the worker via `kaggle.setFilters`, persisting atomically to `~/.cache/orca-kaggle-results-board/ui-filters.json` and recomputing the status bar in milliseconds with zero SSH overhead.
+  - Bottom status bar always shows `<scope> · <matched>/<total>场 · 🥇<g> 🥈<s> 🥉<b> · T10:<t10>` (dynamic account label, zero hardcoded names), with a multi-line tooltip detailing active filters, matched/total breakdown, medals & Top%, active GPU summary, and source sync timestamp.
+  - Zero permission expansion: keeps `capabilities: [{ "kind": "settings:own" }]` and adds zero new manifest settings or contributions.
+
 ## Highlights (`v0.4.0`)
 
 - **Live `gpu-pool` Fleet Status, Bound Orca Items & Experiment Ledger Drawer**:

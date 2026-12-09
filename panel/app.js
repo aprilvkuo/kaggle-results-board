@@ -2,6 +2,8 @@
   'use strict'
 
   const REQUEST_TIMEOUT_MS = 20000
+  const FILTER_SYNC_DEBOUNCE_MS = 200
+  const CARD_FLASH_DURATION_MS = 1600
   const PREFS_STORAGE_KEY = 'krb_ui_prefs_v4'
   const LEGACY_V3_PREFS_KEY = 'krb_ui_prefs_v3'
   const SCORE_EPS = 1e-12
@@ -33,6 +35,7 @@
     boardMode: 'auto',
     accountId: null, // null => follow snapshot defaultAccountScope/defaultAccount
     onlyRunning: false,
+    overviewTableOpen: true,
     advancedOpen: false,
     accountsOpen: false
   }
@@ -85,6 +88,8 @@
             : 'auto',
         accountId: typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : null,
         onlyRunning: migratedFromV3 ? false : Boolean(parsed.onlyRunning),
+        overviewTableOpen:
+          parsed.overviewTableOpen === undefined ? true : Boolean(parsed.overviewTableOpen),
         advancedOpen: Boolean(parsed.advancedOpen),
         accountsOpen: Boolean(parsed.accountsOpen)
       }
@@ -2554,6 +2559,256 @@
     `
   }
 
+  function competitionHasOptDrawer(optimization) {
+    return Boolean(
+      optimization &&
+        (optimization.hasActiveGpu ||
+          (optimization.items && optimization.items.length > 0) ||
+          (optimization.ledger && optimization.ledger.length > 0))
+    )
+  }
+
+  function buildFilterSyncPayload(uiState) {
+    return {
+      accountId: typeof uiState.accountId === 'string' && uiState.accountId ? uiState.accountId : null,
+      groupId: typeof uiState.groupId === 'string' && uiState.groupId ? uiState.groupId : 'all',
+      officialMedal:
+        uiState.officialMedal === 'yes' || uiState.officialMedal === 'no'
+          ? uiState.officialMedal
+          : 'all',
+      hasLeaderboard:
+        uiState.hasLeaderboard === 'yes' || uiState.hasLeaderboard === 'no'
+          ? uiState.hasLeaderboard
+          : 'all',
+      phase:
+        uiState.phase === 'active' || uiState.phase === 'closed' ? uiState.phase : 'all',
+      boardMode:
+        uiState.boardMode === 'public' || uiState.boardMode === 'private'
+          ? uiState.boardMode
+          : 'auto',
+      onlyRunning: Boolean(uiState.onlyRunning),
+      search: typeof uiState.search === 'string' ? uiState.search.slice(0, 120) : ''
+    }
+  }
+
+  function applyOverviewRowSelection(uiState, snap, slug) {
+    if (!uiState || !slug) return { expandedOptDrawer: false }
+    if (!uiState.openOptDrawers || typeof uiState.openOptDrawers !== 'object') {
+      uiState.openOptDrawers = Object.create(null)
+    }
+    const optIndex = buildOptimizationIndex(snap && snap.optimization)
+    const opt = optIndex.get(slug) || null
+    const expandedOptDrawer = competitionHasOptDrawer(opt)
+    if (expandedOptDrawer) {
+      uiState.openOptDrawers[slug] = true
+    }
+    uiState.selectedOverviewSlug = slug
+    uiState.flashSlug = slug
+    return { expandedOptDrawer }
+  }
+
+  function formatCompactDeadline(deadlineInfo) {
+    if (!deadlineInfo || deadlineInfo.urgency === 'unknown') {
+      return { text: '待定', cls: '' }
+    }
+    if (deadlineInfo.urgency === 'closed') {
+      return { text: '已结束', cls: 'is-closed' }
+    }
+    const rem = deadlineInfo.remainingMs
+    if (typeof rem === 'number' && Number.isFinite(rem)) {
+      if (rem <= 0) return { text: '已结束', cls: 'is-closed' }
+      if (rem < 24 * 3600000) return { text: '今天', cls: 'is-urgent' }
+      const days = Math.ceil(rem / 86400000)
+      return {
+        text: `剩 ${days}d`,
+        cls: deadlineInfo.urgency === 'urgent' ? 'is-urgent' : deadlineInfo.urgency === 'soon' ? 'is-soon' : ''
+      }
+    }
+    return { text: deadlineInfo.label || '待定', cls: '' }
+  }
+
+  function renderOverviewTable(evaluated, totalComps, uiState) {
+    if (!Array.isArray(evaluated) || evaluated.length === 0) return ''
+
+    const isOpen = uiState.overviewTableOpen !== false
+    const matchedLeases = []
+    for (const item of evaluated) {
+      if (item.optimization && item.optimization.gpu && Array.isArray(item.optimization.gpu.leases)) {
+        matchedLeases.push(...item.optimization.gpu.leases)
+      }
+    }
+    const matchedGpuAgg = summarizeCompetitionGpus(matchedLeases)
+
+    const rowsHtml = isOpen
+      ? evaluated
+          .map((item) => {
+            const { comp, deadlineInfo, bestAccount, overallBestAccount, sotaComparison, optimization } = item
+            const slug = comp.slug
+            const dl = formatCompactDeadline(deadlineInfo)
+            const selected = uiState.selectedOverviewSlug === slug
+
+            // Col 2: Rank & SOTA
+            let rankHtml = '<span class="krb-ov-muted">未提交</span>'
+            let rankTitle = '暂无成绩'
+            if (bestAccount && bestAccount.rank !== null && bestAccount.percent !== null) {
+              const officialIcon = bestAccount.medal ? `${MEDAL_EMOJI[bestAccount.medal]} ` : ''
+              const unofficialIcon =
+                !bestAccount.medal && bestAccount.unofficialMedal
+                  ? `<span class="krb-ov-unmedal" title="等值${MEDAL_LABEL[bestAccount.unofficialMedal]}">${MEDAL_EMOJI[bestAccount.unofficialMedal]}</span> `
+                  : ''
+              const rankText = `#${formatInt(bestAccount.rank)} · ${formatPercent(bestAccount.percent)}`
+              rankHtml = `${officialIcon}${unofficialIcon}<span class="krb-ov-rank-main">${escapeHtml(rankText)}</span>`
+              rankTitle = `${bestAccount.accountName}: #${formatInt(bestAccount.rank)}/${formatInt(bestAccount.total)} (Top ${formatPercent(bestAccount.percent)})`
+            } else if (bestAccount && bestAccount.bestScore !== null) {
+              const scoreStr = formatScore(bestAccount.bestScore)
+              rankHtml = `<span class="krb-ov-rank-main">${escapeHtml(scoreStr)}</span>`
+              rankTitle = `${bestAccount.accountName}: 分数 ${scoreStr}`
+            } else if (comp.hasLeaderboard === false) {
+              rankHtml = '<span class="krb-ov-muted">无 LB</span>'
+              rankTitle = '无 Leaderboard 论文赛'
+            }
+
+            let sotaHtml = '<div class="krb-ov-sota is-muted num">—</div>'
+            if (sotaComparison && sotaComparison.status === 'beat') {
+              const sotaTxt = `▲ ${sotaComparison.deltaText} SOTA`
+              sotaHtml = `<div class="krb-ov-sota is-beat num" title="领先 OpenSOTA (${escapeHtml(formatScore(sotaComparison.sotaScore))})">${escapeHtml(sotaTxt)}</div>`
+            } else if (sotaComparison && sotaComparison.status === 'behind') {
+              const sotaTxt = `▼ ${sotaComparison.deltaText} SOTA`
+              sotaHtml = `<div class="krb-ov-sota is-behind num" title="落后 OpenSOTA (${escapeHtml(formatScore(sotaComparison.sotaScore))})">${escapeHtml(sotaTxt)}</div>`
+            } else if (sotaComparison && sotaComparison.status === 'tied') {
+              sotaHtml = `<div class="krb-ov-sota is-tied num" title="平 OpenSOTA (${escapeHtml(formatScore(sotaComparison.sotaScore))})">= 平 SOTA</div>`
+            } else if (sotaComparison && sotaComparison.status === 'unranked' && sotaComparison.sotaScore !== null) {
+              sotaHtml = `<div class="krb-ov-sota is-muted num" title="OpenSOTA 分数">SOTA ${escapeHtml(formatScore(sotaComparison.sotaScore))}</div>`
+            } else if (bestAccount && bestAccount.bestScore !== null) {
+              sotaHtml = `<div class="krb-ov-sota is-muted num" title="当前视角得分">分 ${escapeHtml(formatScore(bestAccount.bestScore))}</div>`
+            } else if (overallBestAccount && overallBestAccount.bestScore !== null) {
+              sotaHtml = `<div class="krb-ov-sota is-muted num" title="全账号最好 ${escapeHtml(overallBestAccount.accountName)}">佳 ${escapeHtml(formatScore(overallBestAccount.bestScore))}</div>`
+            }
+
+            // Col 3: Compute / Progress
+            let optCellHtml = '<span class="krb-ov-idle">—</span>'
+            let optCellTitle = '暂无活跃算力或优化 Item'
+            if (optimization && optimization.hasActiveGpu && optimization.gpu) {
+              const gpu = optimization.gpu
+              const serverSet = new Set(
+                (gpu.leases || []).map((l) => normalizeServerName(l.server))
+              )
+              const servers = Array.from(serverSet)
+              let subText = ''
+              if (servers.length <= 1) {
+                const srv = servers[0] || 'gpu'
+                subText =
+                  gpu.avgUtilPercent !== null ? `${srv} · ${gpu.avgUtilPercent}%` : srv
+              } else {
+                subText =
+                  gpu.avgUtilPercent !== null
+                    ? `均 ${gpu.avgUtilPercent}% · ${servers.length}机`
+                    : `${servers.length}机`
+              }
+              const itemNote = optimization.primaryItem
+                ? ` | #${optimization.primaryItem.number} ${optimization.primaryItem.waitText || optimization.primaryItem.title}`
+                : ''
+              optCellTitle = `${gpu.modelSummary} (${gpu.machineSpec})${itemNote}`
+              optCellHtml = `
+                <span class="krb-ov-gpu is-run num"><span class="krb-opt-dot is-live"></span>${escapeHtml(gpu.modelSummary)}</span>
+                <div class="krb-ov-gpu-sub num">${escapeHtml(subText)}</div>
+              `
+            } else if (optimization && optimization.hasActiveItem && optimization.primaryItem) {
+              const it = optimization.primaryItem
+              const st = String(it.status || '').toLowerCase()
+              let pillCls = 'is-wait'
+              let pillText = '⏸ 0卡 · 等'
+              if (st === 'in-progress') {
+                pillCls = 'is-active'
+                pillText = '● 0卡 · 进'
+              } else if (st === 'needs-you') {
+                pillCls = 'is-needs'
+                pillText = '⚠ 0卡 · 审'
+              }
+              const brief = (it.waitText || it.title || '').trim()
+              const subLine = brief ? `#${it.number} ${brief}` : `#${it.number}`
+              optCellTitle = `#${it.number} ${it.title}${it.waitText ? ` · ${it.waitText}` : ''}`
+              optCellHtml = `
+                <span class="krb-ov-gpu ${pillCls}">${pillText}</span>
+                <div class="krb-ov-gpu-sub">${escapeHtml(subLine)}</div>
+              `
+            }
+
+            return `
+              <tr
+                class="krb-ov-row${selected ? ' is-selected' : ''}"
+                data-morph-key="ov-row:${escapeHtml(slug)}"
+                data-action="focus-comp"
+                data-slug="${escapeHtml(slug)}"
+                role="button"
+                tabindex="0"
+                aria-label="定位并展开 ${escapeHtml(comp.title)}"
+              >
+                <td class="krb-ov-col-comp">
+                  <div class="krb-ov-title" title="${escapeHtml(`${comp.title} (${slug})`)}">${escapeHtml(comp.title)}</div>
+                  <div class="krb-ov-meta num">
+                    ${comp.awardsMedals === true ? '<span class="krb-ov-tag is-off" title="官方有牌">官</span>' : ''}
+                    <span class="krb-ov-dl ${dl.cls}">${escapeHtml(dl.text)}</span>
+                    ${comp.hasLeaderboard === false ? '<span class="krb-ov-tag is-nolb" title="无 Leaderboard">无LB</span>' : ''}
+                  </div>
+                </td>
+                <td class="krb-ov-col-rank" title="${escapeHtml(rankTitle)}">
+                  <div class="krb-ov-rank num">${rankHtml}</div>
+                  ${sotaHtml}
+                </td>
+                <td class="krb-ov-col-opt" title="${escapeHtml(optCellTitle)}">
+                  ${optCellHtml}
+                </td>
+              </tr>
+            `
+          })
+          .join('')
+      : ''
+
+    return `
+      <section class="krb-overview-card" data-morph-key="overview-table">
+        <div class="krb-ov-hdr">
+          <div class="krb-ov-hdr-left">
+            <span class="krb-ov-hdr-title">算力 × 榜单总表</span>
+            <span class="krb-ov-hdr-badge num">${evaluated.length}/${totalComps} 场</span>
+            ${
+              matchedGpuAgg
+                ? `<span class="krb-ov-hdr-gpu num">${escapeHtml(matchedGpuAgg.modelSummary)}</span>`
+                : ''
+            }
+          </div>
+          <button
+            type="button"
+            class="krb-ov-toggle"
+            data-action="toggle-overview-table"
+            aria-expanded="${isOpen ? 'true' : 'false'}"
+          >${isOpen ? '▾ 收起' : '▸ 展开'}</button>
+        </div>
+        ${
+          isOpen
+            ? `
+              <table class="krb-ov-table">
+                <colgroup>
+                  <col class="krb-ov-w1" />
+                  <col class="krb-ov-w2" />
+                  <col class="krb-ov-w3" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>赛题 / 截止</th>
+                    <th>榜单 &amp; SOTA</th>
+                    <th class="is-right">算力 / 进度</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            `
+            : ''
+        }
+      </section>
+    `
+  }
+
   function renderCompetitionCard(item, idx, uiState, activeAccountId, primaryAccountId) {
     const { comp, activeBoard, deadlineInfo, bestAccount, participatingAccounts, medalGap, optimization } = item
     const slug = comp.slug
@@ -2605,12 +2860,7 @@
     const optOpen = Boolean(uiState.openOptDrawers && uiState.openOptDrawers[slug])
     const iterCount = bestAccount && bestAccount.iteration ? bestAccount.iteration.pointCount : 0
 
-    const hasOptDrawer = Boolean(
-      optimization &&
-        (optimization.hasActiveGpu ||
-          (optimization.items && optimization.items.length > 0) ||
-          (optimization.ledger && optimization.ledger.length > 0))
-    )
+    const hasOptDrawer = competitionHasOptDrawer(optimization)
     let optBtnLabel = '算力与优化'
     if (hasOptDrawer) {
       const tagParts = []
@@ -2622,8 +2872,10 @@
       if (tagParts.length > 0) optBtnLabel = `算力与优化 (${tagParts.join('·')})`
     }
 
+    const isFlashing = uiState.flashSlug === slug
+
     return `
-      <article class="krb-card ${cardAccentClass(item)}" data-morph-key="comp:${escapeHtml(slug)}">
+      <article class="krb-card ${cardAccentClass(item)}${isFlashing ? ' krb-card-flash' : ''}" data-morph-key="comp:${escapeHtml(slug)}" data-comp-slug="${escapeHtml(slug)}">
         <div class="krb-card-head">
           <div class="krb-card-title-row">
             ${
@@ -2747,10 +2999,11 @@
       ${renderOptSummaryBar(snap, optIndex, uiState)}
       ${bannerHtml}
       ${renderToolbar(snap, uiState, activeAccountId, defaultRes, accountRows, runningCount)}
+      ${renderOverviewTable(evaluated, (snap.competitions || []).length, uiState)}
       <main class="krb-list" data-morph-key="comp-list">${cardsHtml}</main>
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.4.0</span>
+        <span class="mono">Kaggle Board v0.5.0</span>
       </footer>
     `
   }
@@ -2892,6 +3145,12 @@
       openAccDrawers: Object.create(null),
       openOptDrawers: Object.create(null),
       unmatchedOpen: false,
+      selectedOverviewSlug: null,
+      flashSlug: null,
+      flashTimer: null,
+      filterSyncTimer: null,
+      hasSyncedInitialFilters: false,
+      lastSyncedFilterJson: '',
       watchdogTimer: null
     }
 
@@ -2905,9 +3164,66 @@
         boardMode: state.boardMode,
         accountId: state.accountId,
         onlyRunning: Boolean(state.onlyRunning),
+        overviewTableOpen: state.overviewTableOpen !== false,
         advancedOpen: state.advancedOpen,
         accountsOpen: state.accountsOpen
       })
+    }
+
+    function pushFiltersNow(force) {
+      if (!window.orca || !window.orca.plugin || typeof window.orca.plugin.request !== 'function') {
+        return
+      }
+      const payload = buildFilterSyncPayload(state)
+      const json = JSON.stringify(payload)
+      if (!force && json === state.lastSyncedFilterJson) return
+      state.lastSyncedFilterJson = json
+      void window.orca.plugin
+        .request('kaggle.setFilters', payload, { timeoutMs: 5000 })
+        .catch(() => {})
+    }
+
+    function syncFiltersToWorker(immediate, force) {
+      if (state.filterSyncTimer) {
+        clearTimeout(state.filterSyncTimer)
+        state.filterSyncTimer = null
+      }
+      if (immediate) {
+        pushFiltersNow(Boolean(force))
+        return
+      }
+      state.filterSyncTimer = setTimeout(() => {
+        state.filterSyncTimer = null
+        pushFiltersNow(false)
+      }, FILTER_SYNC_DEBOUNCE_MS)
+    }
+
+    function focusCompetitionCard(slug) {
+      if (!slug) return
+      applyOverviewRowSelection(state, state.snapshot, slug)
+      if (state.flashTimer) {
+        clearTimeout(state.flashTimer)
+        state.flashTimer = null
+      }
+      render()
+      let targetCard = null
+      const cards = root.querySelectorAll('article[data-comp-slug]')
+      for (let i = 0; i < cards.length; i += 1) {
+        if (cards[i].getAttribute('data-comp-slug') === slug) {
+          targetCard = cards[i]
+          break
+        }
+      }
+      if (targetCard && typeof targetCard.scrollIntoView === 'function') {
+        targetCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+      state.flashTimer = setTimeout(() => {
+        state.flashTimer = null
+        if (state.flashSlug === slug) {
+          state.flashSlug = null
+          render()
+        }
+      }, CARD_FLASH_DURATION_MS)
     }
 
     function syncLoadingUi() {
@@ -2988,6 +3304,10 @@
           state.snapshot = snap
           state.error = snap.ok ? null : snap.error
           scheduleWatchdog(snap.refreshIntervalSec)
+          if (!state.hasSyncedInitialFilters) {
+            state.hasSyncedInitialFilters = true
+            syncFiltersToWorker(true, true)
+          }
         }
       } catch (err) {
         state.error = err && err.message ? err.message : String(err)
@@ -2998,7 +3318,8 @@
     }
 
     root.addEventListener('click', (ev) => {
-      const target = ev.target && ev.target.closest ? ev.target.closest('button, [data-open-url]') : null
+      const target =
+        ev.target && ev.target.closest ? ev.target.closest('button, [data-open-url], [data-action]') : null
       if (!target) return
 
       const openUrl = target.getAttribute('data-open-url')
@@ -3015,12 +3336,26 @@
         return
       }
 
+      if (action === 'toggle-overview-table') {
+        state.overviewTableOpen = state.overviewTableOpen === false
+        persistPrefs()
+        render()
+        return
+      }
+
+      if (action === 'focus-comp') {
+        const slug = target.getAttribute('data-slug')
+        if (slug) focusCompetitionCard(slug)
+        return
+      }
+
       if (action === 'set-account') {
         const aid = target.getAttribute('data-account-id')
         if (aid) {
           state.accountId = aid
           persistPrefs()
           render()
+          syncFiltersToWorker(true)
         }
         return
       }
@@ -3029,6 +3364,7 @@
         state.onlyRunning = !state.onlyRunning
         persistPrefs()
         render()
+        syncFiltersToWorker(true)
         return
       }
 
@@ -3046,6 +3382,7 @@
           state.accountId = curId === primaryId ? 'all' : primaryId
           persistPrefs()
           render()
+          syncFiltersToWorker(true)
         }
         return
       }
@@ -3056,6 +3393,7 @@
           state.groupId = state.groupId === gid ? 'all' : gid
           persistPrefs()
           render()
+          syncFiltersToWorker(true)
         }
         return
       }
@@ -3064,6 +3402,7 @@
         state.officialMedal = state.officialMedal === 'yes' ? 'all' : 'yes'
         persistPrefs()
         render()
+        syncFiltersToWorker(true)
         return
       }
 
@@ -3071,6 +3410,7 @@
         state.hasLeaderboard = state.hasLeaderboard === 'yes' ? 'all' : 'yes'
         persistPrefs()
         render()
+        syncFiltersToWorker(true)
         return
       }
 
@@ -3078,12 +3418,14 @@
         state.phase = state.phase === 'active' ? 'all' : 'active'
         persistPrefs()
         render()
+        syncFiltersToWorker(true)
         return
       }
 
       if (action === 'clear-search') {
         state.search = ''
         render()
+        syncFiltersToWorker(true)
         return
       }
 
@@ -3106,6 +3448,7 @@
         state.search = ''
         persistPrefs()
         render()
+        syncFiltersToWorker(true)
         return
       }
 
@@ -3147,12 +3490,25 @@
       }
     })
 
+    root.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return
+      const target =
+        ev.target && ev.target.closest ? ev.target.closest('tr[data-action="focus-comp"]') : null
+      if (!target) return
+      const slug = target.getAttribute('data-slug')
+      if (slug) {
+        ev.preventDefault()
+        focusCompetitionCard(slug)
+      }
+    })
+
     root.addEventListener('change', (ev) => {
       const el = ev.target
       if (!el || !el.getAttribute) return
       const filterKey = el.getAttribute('data-filter')
       if (!filterKey) return
       const val = el.value
+      let shouldSyncFilters = false
       if (filterKey === 'sortBy' && VALID_SORTS.has(val)) {
         state.sortBy = val
       } else if (
@@ -3164,9 +3520,11 @@
         filterKey === 'accountId'
       ) {
         state[filterKey] = val
+        shouldSyncFilters = true
       }
       persistPrefs()
       render()
+      if (shouldSyncFilters) syncFiltersToWorker(true)
     })
 
     root.addEventListener('input', (ev) => {
@@ -3175,6 +3533,7 @@
       if (el.getAttribute('data-role') === 'search') {
         state.search = el.value || ''
         render()
+        syncFiltersToWorker(false)
       }
     })
 
@@ -3193,6 +3552,10 @@
         state.error = snap.ok ? null : snap.error
         if (document.visibilityState !== 'hidden') {
           scheduleWatchdog(snap.refreshIntervalSec)
+        }
+        if (!state.hasSyncedInitialFilters) {
+          state.hasSyncedInitialFilters = true
+          syncFiltersToWorker(true, true)
         }
         render()
       })
@@ -3228,6 +3591,11 @@
       compactGpuModel,
       summarizeCompetitionGpus,
       buildOptimizationIndex,
+      competitionHasOptDrawer,
+      buildFilterSyncPayload,
+      applyOverviewRowSelection,
+      formatCompactDeadline,
+      renderOverviewTable,
       renderBoardHtml
     }
   } else if (typeof document !== 'undefined') {

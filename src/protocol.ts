@@ -1,4 +1,9 @@
-import type { KaggleBoardSnapshot, PluginSettings } from './types'
+import type {
+  KaggleBoardSnapshot,
+  PluginSettings,
+  StatusBarSummary,
+  UiFilterState
+} from './types'
 
 export {}
 
@@ -12,6 +17,18 @@ declare module 'orca' {
     /** Read current plugin settings. */
     'kaggle.settings': {
       output: PluginSettings
+    }
+    /** Sync active panel UI filters to the worker for live status bar calculation & local persistence. */
+    'kaggle.setFilters': {
+      input?: Partial<UiFilterState> & {
+        accountScope?: string
+        selectedAccount?: string | null
+      }
+      output: {
+        ok: true
+        filters: UiFilterState
+        statusBar: StatusBarSummary
+      }
     }
   }
   interface PluginPanelEvents {

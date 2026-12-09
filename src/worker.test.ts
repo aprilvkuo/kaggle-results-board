@@ -1,3 +1,6 @@
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
@@ -15,8 +18,15 @@ import {
   sanitizeOrcaBotName,
   type CommandExecFn
 } from './probe'
+import { DEFAULT_UI_FILTERS } from './scoring'
 import type { KaggleBoardSnapshot } from './types'
-import { activateWithDeps, DEFAULT_SETTINGS, REFRESH_COMMAND_ID } from './worker'
+import {
+  activateWithDeps,
+  DEFAULT_SETTINGS,
+  loadPersistedUiFilters,
+  REFRESH_COMMAND_ID,
+  savePersistedUiFilters
+} from './worker'
 
 describe('SSH target parsing, safety validation, and read-only SQLite script', () => {
   test('parses fallback host list & jump routes and rejects shell injection tokens', () => {
@@ -293,6 +303,8 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
       }
     })
 
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-worker-test-'))
+    const filterCachePath = join(tmpDir, 'ui-filters.json')
     let cleanup: (() => void) | null = null
     const worker = await mountWorker(
       {
@@ -300,7 +312,8 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
           cleanup = activateWithDeps(orca, {
             runner,
             now: () => clock,
-            disableBackgroundPolling: true
+            disableBackgroundPolling: true,
+            filterCachePath
           })
         },
         deactivate: () => cleanup?.()
@@ -356,6 +369,7 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
     assert.deepEqual(worker.refusals, [])
 
     await worker.deactivate()
+    rmSync(tmpDir, { recursive: true, force: true })
   })
 
   test('degrades silently when gpu-pool, ledger, or orca bot item list fails without blocking main board', async () => {
@@ -392,5 +406,218 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
     assert.equal(snap.competitions.length, 4)
     assert.equal(snap.optimization?.gpuPool?.ok, false)
     assert.equal(snap.optimization?.ledger?.ok, false)
+  })
+})
+
+describe('v0.5.0 ui-filters.json atomic persistence & zero-SSH kaggle.setFilters RPC', () => {
+  test('reads, atomically persists, and gracefully falls back on missing or corrupted ui-filters.json', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-filters-cache-'))
+    try {
+      const nestedPath = join(tmpDir, 'nested', 'dir', 'ui-filters.json')
+
+      // Missing file falls back cleanly
+      assert.deepEqual(loadPersistedUiFilters(nestedPath), DEFAULT_UI_FILTERS)
+
+      // Atomic write creates parent dir and leaves no .tmp.* files behind
+      const saved = savePersistedUiFilters(
+        {
+          accountId: 'all',
+          groupId: 'grp-4pd',
+          officialMedal: 'yes',
+          hasLeaderboard: 'all',
+          phase: 'active',
+          boardMode: 'public',
+          onlyRunning: true,
+          search: 'nlp'
+        },
+        nestedPath
+      )
+      assert.equal(saved, true)
+      assert.deepEqual(readdirSync(join(tmpDir, 'nested', 'dir')), ['ui-filters.json'])
+
+      const loaded = loadPersistedUiFilters(nestedPath)
+      assert.equal(loaded.accountId, 'all')
+      assert.equal(loaded.groupId, 'grp-4pd')
+      assert.equal(loaded.officialMedal, 'yes')
+      assert.equal(loaded.phase, 'active')
+      assert.equal(loaded.boardMode, 'public')
+      assert.equal(loaded.onlyRunning, true)
+      assert.equal(loaded.search, 'nlp')
+
+      // Corrupted JSON degrades safely to DEFAULT_UI_FILTERS
+      writeFileSync(nestedPath, '{not valid json!!!', 'utf8')
+      assert.deepEqual(loadPersistedUiFilters(nestedPath), DEFAULT_UI_FILTERS)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('recomputes status bar instantly on kaggle.setFilters with zero SSH calls and restores filters across restart', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-rpc-sync-'))
+    const filterCachePath = join(tmpDir, 'ui-filters.json')
+    try {
+      let sshCalls = 0
+      let orcaCalls = 0
+      const statusBarUpdates: Array<Record<string, unknown>> = []
+      const clock = Date.parse('2026-12-09T10:15:30Z')
+
+      const runner: CommandExecFn = async (file) => {
+        if (file !== 'ssh') {
+          orcaCalls += 1
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                items: [
+                  {
+                    number: 127,
+                    status: 'waiting',
+                    title: 'Demo Active NLP Sprint',
+                    description: 'comp: demo-active-nlp',
+                    wait: { text: 'Waiting for fold 5', at: clock },
+                    links: []
+                  }
+                ]
+              }
+            }),
+            stderr: ''
+          }
+        }
+        sshCalls += 1
+        return {
+          stdout: JSON.stringify({
+            workspaceUser: 'demo-admin',
+            dbLastRefreshAt: SYNTHETIC_SNAPSHOT.dbLastRefreshAt,
+            privateAvailable: true,
+            accounts: SYNTHETIC_SNAPSHOT.accounts,
+            groups: SYNTHETIC_SNAPSHOT.groups,
+            competitions: SYNTHETIC_SNAPSHOT.competitions,
+            gpuPool: {
+              ok: true,
+              sampledAt: clock,
+              leases: [
+                {
+                  server: 'local',
+                  gpuIndex: 0,
+                  gpuModel: 'NVIDIA A100-SXM4-80GB',
+                  utilPercent: 93,
+                  taskName: 'demo-active-nlp-g0'
+                }
+              ]
+            },
+            ledger: { ok: true, entries: [] }
+          }),
+          stderr: ''
+        }
+      }
+
+      const host = mockHost({
+        settings: {
+          sshHosts: 'gpu3_ali',
+          dbPath: '/tmp/mock/dashboard.db',
+          dashboardUrl: 'https://kaggle.egguo.com',
+          refreshIntervalSec: 0,
+          sshTimeoutSec: 8,
+          statusBarMode: 'summary',
+          defaultAccountScope: 'primary',
+          defaultAccount: ''
+        }
+      })
+
+      const wrapOrcaForStatusBar = (orca: Parameters<typeof activateWithDeps>[0]) => {
+        const origCall = orca.host?.call?.bind(orca.host)
+        return {
+          ...orca,
+          host: {
+            ...orca.host,
+            call: async (method: string, params?: unknown) => {
+              if (method === 'statusBar.update') {
+                statusBarUpdates.push(params as Record<string, unknown>)
+              }
+              return origCall ? origCall(method, params) : undefined
+            }
+          }
+        } as Parameters<typeof activateWithDeps>[0]
+      }
+
+      let cleanup: (() => void) | null = null
+      const worker = await mountWorker(
+        {
+          default: (orca) => {
+            cleanup = activateWithDeps(wrapOrcaForStatusBar(orca), {
+              runner,
+              now: () => clock,
+              disableBackgroundPolling: true,
+              filterCachePath
+            })
+          },
+          deactivate: () => cleanup?.()
+        },
+        { host }
+      )
+
+      // Initial snapshot fetch: 1 SSH call, default primary account (3/4 comps)
+      await worker.request('kaggle.snapshot', { force: false })
+      assert.equal(sshCalls, 1)
+      assert.equal(orcaCalls, 1)
+      assert.equal(statusBarUpdates.length, 1)
+      assert.equal(statusBarUpdates[0].text, 'demo-primary · 3/4场 · 🥇1 🥈0 🥉0 · T10:2')
+
+      // Sync filter: onlyRunning=true + groupId=grp-4pd + phase=active -> 1/4场 with ZERO SSH
+      const res1 = await worker.request('kaggle.setFilters', {
+        accountId: 'acc-1',
+        groupId: 'grp-4pd',
+        phase: 'active',
+        onlyRunning: true
+      })
+      assert.equal(sshCalls, 1)
+      assert.equal(orcaCalls, 1)
+      assert.equal(res1.ok, true)
+      assert.equal(res1.statusBar.text, 'demo-primary · 1/4场 · 🥇0 🥈0 🥉0 · T10:1')
+      assert.equal(statusBarUpdates.length, 2)
+      assert.equal(statusBarUpdates[1].text, 'demo-primary · 1/4场 · 🥇0 🥈0 🥉0 · T10:1')
+      assert.match(String(statusBarUpdates[1].tooltip), /筛选：仅看在跑 · 4pd 榜单 v0 · 进行中/)
+
+      // Sync filter: switch to all accounts with no filter -> 4/4场 with ZERO SSH
+      const res2 = await worker.request('kaggle.setFilters', {
+        accountId: 'all',
+        groupId: 'all',
+        officialMedal: 'all',
+        hasLeaderboard: 'all',
+        phase: 'all',
+        onlyRunning: false,
+        search: ''
+      })
+      assert.equal(sshCalls, 1)
+      assert.equal(res2.statusBar.text, '全账号 · 4/4场 · 🥇1 🥈0 🥉0 · T10:2')
+      assert.equal(statusBarUpdates.length, 3)
+
+      await worker.deactivate()
+
+      // Restart worker: automatically loads persisted filters ('all') from ui-filters.json
+      const persisted = loadPersistedUiFilters(filterCachePath)
+      assert.equal(persisted.accountId, 'all')
+
+      let cleanup2: (() => void) | null = null
+      const worker2 = await mountWorker(
+        {
+          default: (orca) => {
+            cleanup2 = activateWithDeps(wrapOrcaForStatusBar(orca), {
+              runner,
+              now: () => clock,
+              disableBackgroundPolling: true,
+              filterCachePath
+            })
+          },
+          deactivate: () => cleanup2?.()
+        },
+        { host }
+      )
+      await worker2.request('kaggle.snapshot', { force: false })
+      assert.equal(statusBarUpdates[statusBarUpdates.length - 1].text, '全账号 · 4/4场 · 🥇1 🥈0 🥉0 · T10:2')
+      await worker2.deactivate()
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

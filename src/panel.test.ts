@@ -4,8 +4,12 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, describe, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
-import { DEFAULT_FILTERS, filterAndEvaluateCompetitions } from './scoring'
-import type { KaggleBoardSnapshot, SortKey } from './types'
+import {
+  DEFAULT_FILTERS,
+  evaluateFilteredBoardSummary,
+  filterAndEvaluateCompetitions
+} from './scoring'
+import type { KaggleBoardSnapshot, SortKey, UiFilterState } from './types'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -25,6 +29,12 @@ const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
     item: unknown,
     idx: number
   ) => { svg: string; refCount: number; pointCount: number } | null
+  buildFilterSyncPayload: (uiState: Record<string, unknown>) => UiFilterState
+  applyOverviewRowSelection: (
+    uiState: Record<string, unknown>,
+    snap: KaggleBoardSnapshot,
+    slug: string
+  ) => { expandedOptDrawer: boolean }
   renderBoardHtml: (
     snap: KaggleBoardSnapshot,
     uiState: Record<string, unknown>,
@@ -65,6 +75,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.equal(panelApp.PREFS_STORAGE_KEY, 'krb_ui_prefs_v4')
     assert.equal(panelApp.DEFAULT_PREFS.sortBy, 'official-deadline')
     assert.equal(panelApp.DEFAULT_PREFS.onlyRunning, false)
+    assert.equal(panelApp.DEFAULT_PREFS.overviewTableOpen, true)
     assert.equal(panelApp.DEFAULT_PREFS.advancedOpen, false)
 
     const mem = new Map<string, string>([
@@ -90,14 +101,21 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.equal(migrated.advancedOpen, true)
     assert.equal(migrated.onlyRunning, false)
 
-    // Saving under v4 persists onlyRunning cleanly
+    // Saving under v4 persists onlyRunning & overviewTableOpen cleanly
     panelApp.savePrefs(
-      { ...migrated, sortBy: 'iterations', onlyRunning: true, advancedOpen: true },
+      {
+        ...migrated,
+        sortBy: 'iterations',
+        onlyRunning: true,
+        overviewTableOpen: false,
+        advancedOpen: true
+      },
       fakeStorage
     )
     const reloaded = panelApp.loadPrefs(fakeStorage)
     assert.equal(reloaded.sortBy, 'iterations')
     assert.equal(reloaded.onlyRunning, true)
+    assert.equal(reloaded.overviewTableOpen, false)
     assert.equal(reloaded.advancedOpen, true)
   })
 
@@ -316,7 +334,176 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.equal(filteredHtml.includes('comp:demo-paper-nolb'), false)
   })
 
-  test('passes strict offline CSP, minimal capability, and zero inline-handler audit', () => {
+  test('renders v0.5.0 collapsible 3-column overview table, card jump/flash linkage & worker filter parity', () => {
+    const nowMs = Date.parse('2026-12-09T00:00:00Z')
+    const optSnap: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      optimization: {
+        enabled: true,
+        sampledAt: nowMs,
+        gpuPool: {
+          ok: true,
+          sampledAt: nowMs,
+          activeLeaseCount: 2,
+          leases: [
+            {
+              server: 'gpu3',
+              gpuIndex: 0,
+              gpuModel: 'NVIDIA A100-SXM4-80GB',
+              utilPercent: 94,
+              taskName: 'demo-active-nlp-g0',
+              matchedSlug: 'demo-active-nlp'
+            },
+            {
+              server: 'gpu16',
+              gpuIndex: 1,
+              gpuModel: 'NVIDIA A100-SXM4-80GB',
+              utilPercent: 86,
+              taskName: 'demo-active-nlp-g1',
+              matchedSlug: 'demo-active-nlp'
+            }
+          ],
+          unmatchedLeases: []
+        },
+        orcaItems: {
+          ok: true,
+          botName: 'demo-bot',
+          items: [
+            {
+              number: 127,
+              status: 'in-progress',
+              title: 'Active NLP train',
+              waitText: 'Fold 5 running',
+              activeWorkers: 1,
+              matchedSlug: 'demo-active-nlp'
+            },
+            {
+              number: 5,
+              status: 'waiting',
+              title: 'Gold tabular waiting',
+              waitText: 'Wait for window',
+              activeWorkers: 0,
+              matchedSlug: 'demo-gold-tabular'
+            },
+            {
+              number: 9,
+              status: 'needs-you',
+              title: 'Single shot review',
+              waitText: 'Need decision',
+              activeWorkers: 0,
+              matchedSlug: 'demo-single-shot'
+            }
+          ]
+        },
+        ledger: { ok: true, bySlug: {} }
+      }
+    }
+
+    // Default expanded overview table renders 3-column table, counts, GPU badges & item pills
+    const openHtml = panelApp.renderBoardHtml(
+      optSnap,
+      { ...panelApp.DEFAULT_PREFS, accountId: 'all' },
+      nowMs
+    )
+    assert.match(openHtml, /data-morph-key="overview-table"/)
+    assert.match(openHtml, /算力 × 榜单总表/)
+    assert.match(openHtml, /4\/4 场/)
+    assert.match(openHtml, /▾ 收起/)
+    assert.match(openHtml, /<table class="krb-ov-table">/)
+    assert.match(openHtml, /赛题 \/ 截止/)
+    assert.match(openHtml, /榜单 &amp; SOTA/)
+    assert.match(openHtml, /算力 \/ 进度/)
+    assert.match(openHtml, /2×A100/)
+    assert.match(openHtml, /均 90% · 2机/)
+    assert.match(openHtml, /⏸ 0卡 · 等/)
+    assert.match(openHtml, /⚠ 0卡 · 审/)
+    assert.match(openHtml, /data-comp-slug="demo-active-nlp"/)
+    assert.match(openHtml, /role="button"/)
+    assert.match(openHtml, /tabindex="0"/)
+    assert.match(openHtml, /Kaggle Board v0\.5\.0/)
+
+    // Collapsed overview table hides <table> and shows expand toggle
+    const collapsedHtml = panelApp.renderBoardHtml(
+      optSnap,
+      { ...panelApp.DEFAULT_PREFS, accountId: 'all', overviewTableOpen: false },
+      nowMs
+    )
+    assert.match(collapsedHtml, /▸ 展开/)
+    assert.equal(collapsedHtml.includes('<table class="krb-ov-table">'), false)
+
+    // Empty filtered list hides overview table completely
+    const emptyHtml = panelApp.renderBoardHtml(
+      optSnap,
+      { ...panelApp.DEFAULT_PREFS, accountId: 'all', search: 'nonexistent-comp-xyz' },
+      nowMs
+    )
+    assert.equal(emptyHtml.includes('data-morph-key="overview-table"'), false)
+    assert.match(emptyHtml, /当前筛选条件下暂无匹配的比赛/)
+
+    // Clicking a row selects it, flashes card & persists openOptDrawers for competitions with opt data
+    const uiState: Record<string, unknown> = {
+      ...panelApp.DEFAULT_PREFS,
+      accountId: 'all',
+      openOptDrawers: {}
+    }
+    const selWithOpt = panelApp.applyOverviewRowSelection(uiState, optSnap, 'demo-active-nlp')
+    assert.equal(selWithOpt.expandedOptDrawer, true)
+    assert.equal((uiState.openOptDrawers as Record<string, boolean>)['demo-active-nlp'], true)
+    assert.equal(uiState.selectedOverviewSlug, 'demo-active-nlp')
+    assert.equal(uiState.flashSlug, 'demo-active-nlp')
+
+    const linkedHtml = panelApp.renderBoardHtml(optSnap, uiState, nowMs)
+    assert.match(linkedHtml, /krb-ov-row is-selected/)
+    assert.match(linkedHtml, /krb-card-flash/)
+    assert.match(linkedHtml, /drawer-opt:demo-active-nlp/)
+
+    // Clicking a row without opt data still selects/flashes cleanly without throwing
+    const selNoOpt = panelApp.applyOverviewRowSelection(uiState, optSnap, 'demo-paper-track')
+    assert.equal(selNoOpt.expandedOptDrawer, false)
+    assert.equal(uiState.flashSlug, 'demo-paper-track')
+
+    // Worker <-> Panel filter parity across multiple combinations
+    const combos: Array<Partial<UiFilterState>> = [
+      { accountId: 'acc-1', groupId: 'grp-4pd', officialMedal: 'yes', phase: 'active', onlyRunning: false },
+      { accountId: 'all', onlyRunning: true, phase: 'all' },
+      { accountId: 'non-test', hasLeaderboard: 'yes', search: 'tabular' },
+      { accountId: 'acc-2', phase: 'closed', boardMode: 'private' }
+    ]
+    for (const combo of combos) {
+      const payload = panelApp.buildFilterSyncPayload(combo as Record<string, unknown>)
+      const workerSummary = evaluateFilteredBoardSummary(optSnap, payload, { nowMs })
+      const panelFiltered = panelApp.filterAndEvaluateCompetitions(
+        optSnap.competitions,
+        workerSummary.effectiveFilters,
+        nowMs,
+        optSnap.optimization
+      )
+      assert.deepEqual(
+        panelFiltered.map((x) => x.comp.slug),
+        workerSummary.filteredCompetitions.map((x) => x.comp.slug)
+      )
+    }
+
+    // XSS safety in overview table titles & item summaries
+    const xssSnap: KaggleBoardSnapshot = {
+      ...optSnap,
+      competitions: [
+        {
+          ...optSnap.competitions[0],
+          title: '<img src=x onerror=alert(1)> Overview Safe'
+        }
+      ]
+    }
+    const xssHtml = panelApp.renderBoardHtml(
+      xssSnap,
+      { ...panelApp.DEFAULT_PREFS, accountId: 'all' },
+      nowMs
+    )
+    assert.equal(xssHtml.includes('<img src=x'), false)
+    assert.match(xssHtml, /&lt;img src=x/)
+  })
+
+  test('passes strict offline CSP, minimal capability, fixed-table layout, and zero inline-handler audit', () => {
     const indexHtml = readFileSync(resolve(ROOT, 'panel/index.html'), 'utf-8')
     const stylesCss = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf-8')
     const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf-8')
@@ -326,10 +513,11 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       contributes: { panels: Array<{ ui: string; entry: string }> }
     }
 
-    assert.equal(manifest.version, '0.4.0')
+    assert.equal(manifest.version, '0.5.0')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
+    assert.match(stylesCss, /\.krb-ov-table[\s\S]*?table-layout:\s*fixed/)
 
     // No inline <script> body, no inline event attributes, no external CDN URLs
     assert.equal(/<script(?![^>]*\bsrc=)/i.test(indexHtml), false)
