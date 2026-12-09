@@ -2,11 +2,16 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
-## Highlights (`v0.3.1`)
+## Highlights (`v0.4.0`)
 
+- **Live `gpu-pool` Fleet Status, Bound Orca Items & Experiment Ledger Drawer**:
+  - Reuses the single read-only SSH probe to query the remote loopback `gpu-pool` service (`~/.config/gpu-pool/config.json` token strictly in memory, never logged or serialized) and tail-reads `.experiment-ledger.jsonl` (last ~128 KiB / 200 lines), while running local `orca bot item list --bot <name> --json` in parallel via `Promise.all`.
+  - Dual-track slug mapping binds active GPU leases (`task_name` → competition slug + compressed machine/GPU index ranges like `12×A100 (gpu3:4,6 · gpu16:2-7 · gpu81:1-4 · 均 92%)`), bound Orca optimization items (`comp:` header tag → title fallback), and latest 2–3 experiment ledger entries per competition, with an expandable fallback bar for any unmatched active leases.
+  - Adds a top **仅看在跑** quick-filter pill (persisted in `krb_ui_prefs_v4` with smooth migration from `v3`, orthogonal to all other filters) and a third collapsible card drawer **算力与优化** showing per-GPU metrics (`机卡 / 任务 / Util / 显存 / TTL`), bound Orca item status, and recent experiment ledger entries.
+  - Strict `< 250 KiB` snapshot payload budget guard keeps `panels.post` well below Orca's `256 KiB` limit.
 - **Default Sorting: Official Medals First + Approaching Deadline (`official-deadline`)**:
   - Active competitions always precede closed competitions; within each phase, official-medal competitions (`awardsMedals === true`) always precede non-official ones; active groups sort by deadline ascending (soonest deadline first) and closed groups sort by deadline descending (most recently ended first), with missing deadlines placed last and tie-broken by best percentile then title.
-  - Preserves all previous sort options (`percent`, `rank`, `medal`, `iterations`, `deadline`, `score`, `recent`) and stores UI preferences under versioned key `krb_ui_prefs_v3`.
+  - Preserves all previous sort options (`percent`, `rank`, `medal`, `iterations`, `deadline`, `score`, `recent`) and stores UI preferences under versioned key `krb_ui_prefs_v4`.
 - **High-Density Offline `ui: "html"` Interface (Zero External CDNs)**:
   - Compact topbar (`● SSH · <host>`, sync time, refresh icon, web link), focused perspective bar, 3-column tabular KPI cards, and single-row quick-filter toolbar expose 2–3 competition cards directly above the fold in Orca's sidebar.
   - 4D orthogonal filter selectors and the Real Accounts Overview collapse by default into `筛选/账号(N)` and expand smoothly on click.
@@ -35,12 +40,17 @@ Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) tha
 | `sshHosts` | `gpu3_ali,gpu3` | Priority-ordered SSH host aliases (comma/pipe separated, supports `jump>target`). |
 | `dbPath` | `/mnt/disk2/guohongjie_home/Projects/kaggle_dashboard/data/dashboard.db` | Remote SQLite path opened strictly read-only. |
 | `dashboardUrl` | `https://kaggle.egguo.com` | External dashboard URL for the toolbar link. |
-| `refreshIntervalSec` | `300` | Silent background refresh interval in seconds (`0` disables polling). |
+| `refreshIntervalSec` | `120` | Silent background refresh interval in seconds (`0` disables polling). |
 | `sshTimeoutSec` | `12` | Per-host SSH connect & query timeout in seconds. |
 | `statusBarMode` | `summary` | `summary`, `errors-only`, or `off`. |
 | `dbUsername` | `""` | Optional `dashboard.db` username (defaults to primary active admin). |
 | `defaultAccountScope` | `primary` | Default focus: `primary` (first non-test account), `non-test`, or `all`. |
 | `defaultAccount` | `""` | Optional account name or ID override when `defaultAccountScope=primary`. |
+| `enableOptimizationTracking` | `true` | Enable read-only `gpu-pool`, Orca item, and experiment ledger tracking. |
+| `gpuPoolOwner` | `guohongjie` | Active `gpu-pool` lease owner filter (empty = include all active leases). |
+| `gpuPoolApiUrl` | `http://127.0.0.1:8601` | Remote loopback HTTP base URL for `gpu-pool` (token read strictly in memory). |
+| `orcaBotName` | `rsi-kaggle` | Local Orca bot name queried via read-only `orca bot item list`. |
+| `experimentLedgerPath` | `/mnt/disk2/guohongjie_home/Projects/kaggle-auto/runs/.experiment-ledger.jsonl` | Remote experiment ledger JSONL path (tail read-only). |
 
 ## Installation & Upgrade
 

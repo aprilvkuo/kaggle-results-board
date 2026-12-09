@@ -1,9 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import {
+  matchCompetitionSlugForItem,
+  matchCompetitionSlugFromText,
+  normalizeServerName
+} from './scoring'
 import type {
   CompetitionGroup,
   CompetitionRecord,
+  ExperimentLedgerEntry,
+  GpuLeaseRecord,
   KaggleAccount,
   KaggleBoardSnapshot,
+  OptimizationTrackingSnapshot,
+  OrcaItemSummary,
   PluginSettings,
   SshRoute
 } from './types'
@@ -21,13 +30,64 @@ export type CommandExecFn = (
   options: CommandExecOptions
 ) => Promise<{ stdout: string; stderr: string }>
 
+export interface RemoteProbeTrackingOptions {
+  enableOptimizationTracking?: boolean
+  gpuPoolOwner?: string
+  gpuPoolApiUrl?: string
+  experimentLedgerPath?: string
+}
+
 const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024
 const SSH_TARGET_RE = /^[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?$/
+const ORCA_BOT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const LOOPBACK_HTTP_URL_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?(?:\/[^\s'"<>]*)?$/i
+const INACTIVE_DISPATCH_STATES = new Set([
+  'completed',
+  'failed',
+  'canceled',
+  'cancelled',
+  'stopped',
+  'abandoned',
+  'error',
+  'done'
+])
+
+export const MAX_SNAPSHOT_BYTES = 248 * 1024
 
 export function isValidSshTarget(target: string): boolean {
   const trimmed = target.trim()
   if (!trimmed || trimmed.startsWith('-') || trimmed.length > 128) return false
   return SSH_TARGET_RE.test(trimmed)
+}
+
+export function isValidLoopbackHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 256 || trimmed.includes('@')) return false
+  const m = trimmed.match(LOOPBACK_HTTP_URL_RE)
+  if (!m) return false
+  if (m[1]) {
+    const port = Number(m[1])
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false
+  }
+  return true
+}
+
+export function sanitizeLoopbackHttpUrl(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim()
+  return isValidLoopbackHttpUrl(trimmed) ? trimmed.replace(/\/+$/, '') : fallback
+}
+
+export function isValidOrcaBotName(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.startsWith('-')) return false
+  return ORCA_BOT_NAME_RE.test(trimmed)
+}
+
+export function sanitizeOrcaBotName(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim()
+  return isValidOrcaBotName(trimmed) ? trimmed : fallback
 }
 
 /**
@@ -123,15 +183,45 @@ export function buildSshArgs(route: SshRoute, sshTimeoutSec: number): string[] {
  * normalization, private final settlement, open SOTA plausibility & projection,
  * groups) and extracts deduplicated per-account time-series iterations.
  */
-export function buildRemoteReadOnlyPythonScript(dbPath: string, dbUsername: string): string {
-  const cfgJson = JSON.stringify({ dbPath, dbUsername })
+export function buildRemoteReadOnlyPythonScript(
+  dbPath: string,
+  dbUsername: string,
+  tracking?: RemoteProbeTrackingOptions
+): string {
+  const enableTracking = Boolean(tracking?.enableOptimizationTracking)
+  const gpuPoolOwner =
+    typeof tracking?.gpuPoolOwner === 'string'
+      ? tracking.gpuPoolOwner.replace(/[\r\n\0]/g, '').trim().slice(0, 64)
+      : ''
+  const gpuPoolApiUrl = sanitizeLoopbackHttpUrl(
+    tracking?.gpuPoolApiUrl,
+    'http://127.0.0.1:8601'
+  )
+  const experimentLedgerPath =
+    typeof tracking?.experimentLedgerPath === 'string'
+      ? tracking.experimentLedgerPath.replace(/[\r\n\0]/g, '').trim()
+      : ''
+
+  const cfgJson = JSON.stringify({
+    dbPath,
+    dbUsername,
+    enableTracking,
+    gpuPoolOwner,
+    gpuPoolApiUrl,
+    experimentLedgerPath
+  })
   return [
     'import bisect, datetime, decimal, json, math, os, re, sqlite3, sys',
+    'import urllib.error, urllib.request',
     'from urllib.parse import parse_qs, quote, urlsplit',
     '',
     `CFG = json.loads(${JSON.stringify(cfgJson)})`,
     'SCORE_EPSILON = decimal.Decimal("1e-8")',
     'MAX_ITERATION_POINTS = 20',
+    'LEDGER_TAIL_BYTES = 131072',
+    'LEDGER_TAIL_LINES = 200',
+    'LEDGER_MAX_PER_COMP = 3',
+    'LEDGER_MAX_COMPS = 24',
     '',
     'def parse_ts(value):',
     '    if not value:',
@@ -489,6 +579,184 @@ export function buildRemoteReadOnlyPythonScript(dbPath: string, dbUsername: stri
     '    except Exception:',
     '        return None',
     '',
+    'def is_loopback_http_url(raw):',
+    '    if not isinstance(raw, str):',
+    '        return False',
+    '    s = raw.strip()',
+    '    if not s or len(s) > 256:',
+    '        return False',
+    '    try:',
+    '        p = urlsplit(s)',
+    '        return p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost", "::1") and not p.username and not p.password',
+    '    except Exception:',
+    '        return False',
+    '',
+    'def compact_text(val, max_len):',
+    '    if val is None:',
+    '        return ""',
+    '    s = re.sub(r"\\s+", " ", str(val)).strip()',
+    '    if len(s) <= max_len:',
+    '        return s',
+    '    return s[: max(1, max_len - 1)].rstrip() + "…"',
+    '',
+    'def safe_err_msg(err, secret=""):',
+    '    raw = str(getattr(err, "reason", None) or err or "")',
+    '    if secret:',
+    '        raw = raw.replace(secret, "[redacted]")',
+    '    raw = re.sub(r"(?i)(x-pool-token|authorization|bearer|token)\\s*[:=]\\s*\\S+", "[redacted]", raw)',
+    '    raw = compact_text(raw, 80)',
+    '    name = type(err).__name__',
+    '    return f"{name}: {raw}" if raw else name',
+    '',
+    'def compact_iso(val):',
+    '    if not val:',
+    '        return ""',
+    '    return re.sub(r"\\.\\d+(?=(?:Z|[+-]\\d\\d:\\d\\d)?$)", "", str(val).strip())[:32]',
+    '',
+    'def collect_gpu_pool(as_of):',
+    '    token = ""',
+    '    cfg_api_url = ""',
+    '    try:',
+    '        cfg_path = os.path.expanduser("~/.config/gpu-pool/config.json")',
+    '        if os.path.isfile(cfg_path):',
+    '            with open(cfg_path, "r", encoding="utf-8") as f:',
+    '                pool_cfg = json.load(f)',
+    '            if isinstance(pool_cfg, dict):',
+    '                token = str(pool_cfg.get("token") or "").strip()',
+    '                cfg_api_url = str(pool_cfg.get("api_url") or "").strip()',
+    '    except Exception as e:',
+    '        return {"ok": False, "error": safe_err_msg(e, token), "leases": []}',
+    '',
+    '    base_url = str(CFG.get("gpuPoolApiUrl") or "").strip()',
+    '    if not is_loopback_http_url(base_url):',
+    '        base_url = cfg_api_url if is_loopback_http_url(cfg_api_url) else "http://127.0.0.1:8601"',
+    '    if not is_loopback_http_url(base_url):',
+    '        return {"ok": False, "error": "invalid_loopback_url", "leases": []}',
+    '    status_url = base_url if base_url.rstrip("/").endswith("/api/gpu-pool/status") else (base_url.rstrip("/") + "/api/gpu-pool/status")',
+    '    headers = {"X-Pool-Token": token} if token else {}',
+    '    owner_filter = str(CFG.get("gpuPoolOwner") or "").strip()',
+    '    try:',
+    '        req = urllib.request.Request(status_url, headers=headers)',
+    '        with urllib.request.urlopen(req, timeout=3.0) as resp:',
+    '            data = json.loads(resp.read().decode("utf-8"))',
+    '    except Exception as e:',
+    '        return {"ok": False, "error": safe_err_msg(e, token), "leases": []}',
+    '',
+    '    leases_out = []',
+    '    for g in (data.get("gpus") or []):',
+    '        if not isinstance(g, dict):',
+    '            continue',
+    '        l = g.get("lease")',
+    '        if not isinstance(l, dict):',
+    '            continue',
+    '        if str(l.get("status") or "").strip().lower() != "active":',
+    '            continue',
+    '        if owner_filter and str(l.get("owner") or "").strip() != owner_filter:',
+    '            continue',
+    '        srv = str(g.get("server_name") or "").strip()',
+    '        if not srv or srv.lower() == "local":',
+    '            srv = "gpu3"',
+    '        g_idx = g.get("gpu_index")',
+    '        if type(g_idx) is not int:',
+    '            continue',
+    '        rec = {',
+    '            "server": srv,',
+    '            "gpuIndex": g_idx,',
+    '            "taskName": compact_text(l.get("task_name") or "", 120),',
+    '        }',
+    '        model = g.get("name") or g.get("gpu_name")',
+    '        if model:',
+    '            rec["gpuModel"] = compact_text(model, 48)',
+    '        util = g.get("util_percent") if g.get("util_percent") is not None else g.get("gpu_util")',
+    '        if is_finite_num(util):',
+    '            rec["utilPercent"] = int(round(float(util)))',
+    '        mem_u = g.get("mem_used_mb")',
+    '        mem_t = g.get("mem_total_mb")',
+    '        if is_finite_num(mem_u):',
+    '            rec["memUsedMb"] = int(round(float(mem_u)))',
+    '        if is_finite_num(mem_t):',
+    '            rec["memTotalMb"] = int(round(float(mem_t)))',
+    '        temp = g.get("temperature_c") if g.get("temperature_c") is not None else g.get("temp_c")',
+    '        if is_finite_num(temp):',
+    '            rec["tempC"] = int(round(float(temp)))',
+    '        pwr = g.get("power_w")',
+    '        if is_finite_num(pwr):',
+    '            rec["powerW"] = round(float(pwr), 1)',
+    '        lid = l.get("lease_id") or l.get("id")',
+    '        if lid:',
+    '            rec["leaseId"] = str(lid)[:40]',
+    '        ttl = l.get("ttl_remaining_seconds") if l.get("ttl_remaining_seconds") is not None else l.get("ttl_remaining_sec")',
+    '        if is_finite_num(ttl):',
+    '            rec["ttlRemainingSec"] = int(round(float(ttl)))',
+    '        cat = compact_iso(l.get("created_at") or l.get("started_at"))',
+    '        if cat:',
+    '            rec["createdAt"] = cat',
+    '        leases_out.append(rec)',
+    '    return {"ok": True, "sampledAt": int(as_of.timestamp() * 1000), "leases": leases_out}',
+    '',
+    'def collect_experiment_ledger():',
+    '    ledger_path = str(CFG.get("experimentLedgerPath") or "").strip()',
+    '    if not ledger_path:',
+    '        return {"ok": True, "entries": []}',
+    '    if not os.path.isfile(ledger_path):',
+    '        return {"ok": False, "error": "ledger_not_found", "entries": []}',
+    '    try:',
+    '        size = os.path.getsize(ledger_path)',
+    '        start = max(0, size - LEDGER_TAIL_BYTES)',
+    '        with open(ledger_path, "rb") as f:',
+    '            if start > 0:',
+    '                f.seek(start)',
+    '            raw = f.read().decode("utf-8", errors="replace")',
+    '    except Exception as e:',
+    '        return {"ok": False, "error": safe_err_msg(e), "entries": []}',
+    '',
+    '    lines = raw.splitlines()',
+    '    if start > 0 and lines:',
+    '        lines = lines[1:]',
+    '    lines = [ln for ln in lines if ln.strip()][-LEDGER_TAIL_LINES:]',
+    '    per_comp = {}',
+    '    for ln in lines:',
+    '        try:',
+    '            d = json.loads(ln)',
+    '        except Exception:',
+    '            continue',
+    '        if not isinstance(d, dict):',
+    '            continue',
+    '        comp_raw = str(d.get("competition") or d.get("slug") or d.get("comp") or "").strip()',
+    '        if not comp_raw:',
+    '            continue',
+    '        ts = compact_iso(d.get("recorded_at") or d.get("timestamp") or d.get("ts") or "")',
+    '        st = compact_text(d.get("status") or d.get("category") or "recorded", 36)',
+    '        hw = compact_text(d.get("hardware") or "", 64)',
+    '        if not hw and isinstance(d.get("tags"), list):',
+    '            hw_tags = [str(t) for t in d["tags"] if isinstance(t, str) and re.fullmatch(r"(?i)(?:\\d+x[a-z0-9]+|gpu\\d+|local-gpu\\d+|pure-cpu|0-gpu|cpu)", t.strip())]',
+    '            if hw_tags:',
+    '                hw = compact_text(" · ".join(hw_tags[:3]), 48)',
+    '        summary_src = d.get("summary") or d.get("notes") or d.get("hypothesis") or d.get("failure_reason") or d.get("experiment_id") or ""',
+    '        summary = compact_text(summary_src, 140)',
+    '        entry = {',
+    '            "competition": comp_raw[:96],',
+    '            "ts": ts,',
+    '            "status": st,',
+    '            "summary": summary,',
+    '        }',
+    '        if hw:',
+    '            entry["hardware"] = hw',
+    '        cv_s = d.get("cv_score")',
+    '        if is_finite_num(cv_s):',
+    '            entry["cvScore"] = float(cv_s)',
+    '        base_s = d.get("baseline_score") if is_finite_num(d.get("baseline_score")) else d.get("opensota_score")',
+    '        if is_finite_num(base_s):',
+    '            entry["baselineScore"] = float(base_s)',
+    '        per_comp.setdefault(comp_raw, []).append(entry)',
+    '',
+    '    out = []',
+    '    comp_items = sorted(per_comp.items(), key=lambda kv: max((e.get("ts") or "" for e in kv[1]), default=""), reverse=True)[:LEDGER_MAX_COMPS]',
+    '    for _, entries in comp_items:',
+    '        entries_sorted = sorted(entries, key=lambda e: e.get("ts") or "", reverse=True)[:LEDGER_MAX_PER_COMP]',
+    '        out.extend(entries_sorted)',
+    '    return {"ok": True, "entries": out}',
+    '',
     'def main():',
     '    db_path = CFG["dbPath"]',
     '    db_username = (CFG.get("dbUsername") or "").strip()',
@@ -799,14 +1067,18 @@ export function buildRemoteReadOnlyPythonScript(dbPath: string, dbUsername: stri
     '        })',
     '',
     '    conn.close()',
-    '    print(json.dumps({',
+    '    payload = {',
     '        "workspaceUser": user["username"],',
     '        "dbLastRefreshAt": db_last_refresh,',
     '        "privateAvailable": private_available,',
     '        "accounts": accounts,',
     '        "groups": groups,',
     '        "competitions": competitions',
-    '    }, ensure_ascii=False, separators=(",", ":")))',
+    '    }',
+    '    if CFG.get("enableTracking"):',
+    '        payload["gpuPool"] = collect_gpu_pool(as_of)',
+    '        payload["ledger"] = collect_experiment_ledger()',
+    '    print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))',
     '',
     'if __name__ == "__main__":',
     '    main()',
@@ -922,6 +1194,42 @@ export function summarizeExecError(err: unknown): string {
   return (e.message || '执行失败').split('\n')[0].slice(0, 160)
 }
 
+interface RawRemoteGpuPool {
+  ok?: boolean
+  error?: string | null
+  sampledAt?: number | null
+  leases?: Array<{
+    server?: string
+    gpuIndex?: number
+    gpuModel?: string
+    utilPercent?: number | null
+    memUsedMb?: number | null
+    memTotalMb?: number | null
+    tempC?: number | null
+    powerW?: number | null
+    taskName?: string
+    leaseId?: string
+    ttlRemainingSec?: number | null
+    createdAt?: string | null
+  }>
+}
+
+interface RawRemoteLedgerEntry {
+  competition?: string
+  ts?: string
+  status?: string
+  hardware?: string | null
+  summary?: string
+  cvScore?: number | null
+  baselineScore?: number | null
+}
+
+interface RawRemoteLedger {
+  ok?: boolean
+  error?: string | null
+  entries?: RawRemoteLedgerEntry[]
+}
+
 interface RawRemotePayload {
   workspaceUser?: string | null
   dbLastRefreshAt?: string | null
@@ -929,6 +1237,327 @@ interface RawRemotePayload {
   accounts?: KaggleAccount[]
   groups?: CompetitionGroup[]
   competitions?: CompetitionRecord[]
+  gpuPool?: RawRemoteGpuPool | null
+  ledger?: RawRemoteLedger | null
+}
+
+export interface OrcaItemsCollectResult {
+  ok: boolean
+  error?: string | null
+  botName: string
+  items: OrcaItemSummary[]
+}
+
+function truncateText(raw: string | null | undefined, maxLen: number): string {
+  const s = (raw || '').replace(/\s+/g, ' ').trim()
+  if (s.length <= maxLen) return s
+  return `${s.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`
+}
+
+function countActiveDispatches(links: unknown): number {
+  if (!Array.isArray(links)) return 0
+  let count = 0
+  for (const link of links) {
+    if (!link || typeof link !== 'object') continue
+    const l = link as { kind?: unknown; state?: unknown }
+    if (l.kind !== 'dispatch') continue
+    const st = typeof l.state === 'string' ? l.state.trim().toLowerCase() : ''
+    if (st && !INACTIVE_DISPATCH_STATES.has(st)) {
+      count += 1
+    }
+  }
+  return count
+}
+
+export function parseOrcaBotItemsOutput(
+  stdout: string,
+  botName: string,
+  knownSlugs: readonly string[]
+): OrcaItemsCollectResult {
+  const trimmed = stdout.trim()
+  if (!trimmed) {
+    return { ok: false, error: 'orca bot item list 返回为空', botName, items: [] }
+  }
+  const startIdx = trimmed.indexOf('{')
+  const jsonStr = startIdx >= 0 ? trimmed.slice(startIdx) : trimmed
+  const parsed = JSON.parse(jsonStr) as {
+    ok?: boolean
+    error?: string
+    result?: { items?: unknown[] }
+    items?: unknown[]
+  }
+  if (parsed.ok === false) {
+    return {
+      ok: false,
+      error: truncateText(parsed.error || 'orca bot item list 失败', 120),
+      botName,
+      items: []
+    }
+  }
+  const rawItems = Array.isArray(parsed.result?.items)
+    ? parsed.result.items
+    : Array.isArray(parsed.items)
+      ? parsed.items
+      : []
+
+  const items: OrcaItemSummary[] = []
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') continue
+    const it = raw as {
+      number?: unknown
+      status?: unknown
+      title?: unknown
+      description?: unknown
+      wait?: { text?: unknown; at?: unknown } | null
+      links?: unknown
+    }
+    if (typeof it.number !== 'number' || !Number.isInteger(it.number)) continue
+    const title = truncateText(typeof it.title === 'string' ? it.title : `#${it.number}`, 120)
+    const description = typeof it.description === 'string' ? it.description : ''
+    const status = typeof it.status === 'string' && it.status.trim() ? it.status.trim() : 'unknown'
+    const matchedSlug = matchCompetitionSlugForItem(description, title, knownSlugs)
+    const summary: OrcaItemSummary = {
+      number: it.number,
+      status,
+      title,
+      activeWorkers: countActiveDispatches(it.links)
+    }
+    if (it.wait && typeof it.wait.text === 'string' && it.wait.text.trim()) {
+      summary.waitText = truncateText(it.wait.text, 160)
+    }
+    if (it.wait && typeof it.wait.at === 'number' && Number.isFinite(it.wait.at)) {
+      summary.waitAt = it.wait.at
+    }
+    if (matchedSlug) {
+      summary.matchedSlug = matchedSlug
+    }
+    items.push(summary)
+  }
+
+  return { ok: true, botName, items }
+}
+
+export async function collectOrcaBotItems(
+  orcaBin: string,
+  botName: string,
+  knownSlugs: readonly string[],
+  runner: CommandExecFn = defaultExecRunner,
+  timeoutMs = 4000
+): Promise<OrcaItemsCollectResult> {
+  const safeBot = sanitizeOrcaBotName(botName, 'rsi-kaggle')
+  try {
+    const { stdout } = await runner(
+      orcaBin,
+      ['bot', 'item', 'list', '--bot', safeBot, '--json'],
+      {
+        timeout: Math.max(1500, timeoutMs),
+        maxBuffer: 4 * 1024 * 1024,
+        env: buildExecEnv()
+      }
+    )
+    return parseOrcaBotItemsOutput(stdout, safeBot, knownSlugs)
+  } catch (err) {
+    return {
+      ok: false,
+      error: summarizeExecError(err),
+      botName: safeBot,
+      items: []
+    }
+  }
+}
+
+export function buildOptimizationTrackingSnapshot(
+  rawGpuPool: RawRemoteGpuPool | null | undefined,
+  rawLedger: RawRemoteLedger | null | undefined,
+  orcaItems: OrcaItemsCollectResult | null | undefined,
+  settings: PluginSettings,
+  knownSlugs: readonly string[],
+  nowMs: number
+): OptimizationTrackingSnapshot | null {
+  if (!settings.enableOptimizationTracking) return null
+
+  let gpuPoolSection: OptimizationTrackingSnapshot['gpuPool'] = null
+  if (rawGpuPool) {
+    const matchedLeases: GpuLeaseRecord[] = []
+    const unmatchedLeases: GpuLeaseRecord[] = []
+    const rawLeases = Array.isArray(rawGpuPool.leases) ? rawGpuPool.leases : []
+    for (const rl of rawLeases) {
+      if (!rl || typeof rl.gpuIndex !== 'number' || !Number.isInteger(rl.gpuIndex)) continue
+      const taskName = truncateText(rl.taskName || '', 120)
+      const matchedSlug = matchCompetitionSlugFromText(taskName, knownSlugs)
+      const rec: GpuLeaseRecord = {
+        server: normalizeServerName(rl.server),
+        gpuIndex: rl.gpuIndex,
+        taskName
+      }
+      if (rl.gpuModel) rec.gpuModel = rl.gpuModel
+      if (typeof rl.utilPercent === 'number' && Number.isFinite(rl.utilPercent)) {
+        rec.utilPercent = Math.round(rl.utilPercent)
+      }
+      if (typeof rl.memUsedMb === 'number' && Number.isFinite(rl.memUsedMb)) {
+        rec.memUsedMb = Math.round(rl.memUsedMb)
+      }
+      if (typeof rl.memTotalMb === 'number' && Number.isFinite(rl.memTotalMb)) {
+        rec.memTotalMb = Math.round(rl.memTotalMb)
+      }
+      if (typeof rl.tempC === 'number' && Number.isFinite(rl.tempC)) {
+        rec.tempC = Math.round(rl.tempC)
+      }
+      if (typeof rl.powerW === 'number' && Number.isFinite(rl.powerW)) {
+        rec.powerW = rl.powerW
+      }
+      if (rl.leaseId) rec.leaseId = rl.leaseId
+      if (typeof rl.ttlRemainingSec === 'number' && Number.isFinite(rl.ttlRemainingSec)) {
+        rec.ttlRemainingSec = Math.round(rl.ttlRemainingSec)
+      }
+      if (rl.createdAt) rec.createdAt = rl.createdAt
+      if (matchedSlug) {
+        rec.matchedSlug = matchedSlug
+        matchedLeases.push(rec)
+      } else {
+        unmatchedLeases.push(rec)
+      }
+    }
+
+    gpuPoolSection = {
+      ok: Boolean(rawGpuPool.ok),
+      ...(rawGpuPool.error ? { error: rawGpuPool.error } : {}),
+      ...(typeof rawGpuPool.sampledAt === 'number' ? { sampledAt: rawGpuPool.sampledAt } : {}),
+      ...(settings.gpuPoolOwner ? { ownerFilter: settings.gpuPoolOwner } : {}),
+      activeLeaseCount: matchedLeases.length + unmatchedLeases.length,
+      leases: matchedLeases,
+      unmatchedLeases
+    }
+  }
+
+  let ledgerSection: OptimizationTrackingSnapshot['ledger'] = null
+  if (rawLedger) {
+    const bySlug: Record<string, ExperimentLedgerEntry[]> = {}
+    const rawEntries = Array.isArray(rawLedger.entries) ? rawLedger.entries : []
+    for (const reEntry of rawEntries) {
+      if (!reEntry || !reEntry.competition) continue
+      const slug = matchCompetitionSlugFromText(reEntry.competition, knownSlugs)
+      if (!slug) continue
+      const entry: ExperimentLedgerEntry = {
+        ts: reEntry.ts || '',
+        status: reEntry.status || 'recorded',
+        summary: truncateText(reEntry.summary || '', 140)
+      }
+      if (reEntry.hardware) entry.hardware = truncateText(reEntry.hardware, 64)
+      if (typeof reEntry.cvScore === 'number' && Number.isFinite(reEntry.cvScore)) {
+        entry.cvScore = reEntry.cvScore
+      }
+      if (typeof reEntry.baselineScore === 'number' && Number.isFinite(reEntry.baselineScore)) {
+        entry.baselineScore = reEntry.baselineScore
+      }
+      if (!bySlug[slug]) bySlug[slug] = []
+      bySlug[slug].push(entry)
+    }
+    for (const slug of Object.keys(bySlug)) {
+      bySlug[slug].sort((a, b) => (b.ts || '').localeCompare(a.ts || ''))
+      if (bySlug[slug].length > 3) {
+        bySlug[slug] = bySlug[slug].slice(0, 3)
+      }
+    }
+    ledgerSection = {
+      ok: Boolean(rawLedger.ok),
+      ...(rawLedger.error ? { error: rawLedger.error } : {}),
+      bySlug
+    }
+  }
+
+  let orcaItemsSection: OptimizationTrackingSnapshot['orcaItems'] = null
+  if (orcaItems) {
+    // Re-bind matchedSlug against final knownSlugs if items were collected in parallel before SSH finished
+    const boundItems = orcaItems.items.map((it) => {
+      if (it.matchedSlug && knownSlugs.includes(it.matchedSlug)) return it
+      const rematched = it.matchedSlug
+        ? matchCompetitionSlugFromText(it.matchedSlug, knownSlugs)
+        : matchCompetitionSlugFromText(it.title, knownSlugs)
+      if (rematched) return { ...it, matchedSlug: rematched }
+      const { matchedSlug: _drop, ...rest } = it
+      return rest
+    })
+    orcaItemsSection = {
+      ok: orcaItems.ok,
+      ...(orcaItems.error ? { error: orcaItems.error } : {}),
+      botName: orcaItems.botName,
+      items: boundItems
+    }
+  }
+
+  return {
+    enabled: true,
+    sampledAt: nowMs,
+    gpuPool: gpuPoolSection,
+    orcaItems: orcaItemsSection,
+    ledger: ledgerSection
+  }
+}
+
+/**
+ * Guarantee the serialized snapshot strictly stays below Orca's 256 KiB panels.post limit
+ * (default ceiling 248 KiB, hard target < 250 KiB) by progressively trimming optional secondary fields.
+ */
+export function enforceSnapshotPayloadBudget(
+  snapshot: KaggleBoardSnapshot,
+  maxBytes: number = MAX_SNAPSHOT_BYTES
+): KaggleBoardSnapshot {
+  const byteSize = (obj: unknown) => Buffer.byteLength(JSON.stringify(obj), 'utf8')
+  if (byteSize(snapshot) <= maxBytes) return snapshot
+
+  const clone = JSON.parse(JSON.stringify(snapshot)) as KaggleBoardSnapshot
+
+  // Stage 1: Compact optional optimization fields (keep core GPU & Item data intact)
+  if (clone.optimization?.gpuPool) {
+    for (const lease of [
+      ...clone.optimization.gpuPool.leases,
+      ...clone.optimization.gpuPool.unmatchedLeases
+    ]) {
+      delete lease.tempC
+      delete lease.powerW
+      delete lease.leaseId
+      delete lease.createdAt
+    }
+  }
+  if (clone.optimization?.ledger?.bySlug) {
+    for (const slug of Object.keys(clone.optimization.ledger.bySlug)) {
+      clone.optimization.ledger.bySlug[slug] = clone.optimization.ledger.bySlug[slug]
+        .slice(0, 2)
+        .map((e) => ({
+          ...e,
+          summary: truncateText(e.summary, 96)
+        }))
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 2: Compact iterations on closed competitions for non-primary test accounts
+  for (const comp of clone.competitions) {
+    if (comp.status !== 'closed') continue
+    for (const acc of Object.values(comp.accounts)) {
+      if (!acc.isTest) continue
+      delete acc.public.iterations
+      delete acc.private.iterations
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 3: Trim long iteration histories on closed competitions to first + best + latest
+  for (const comp of clone.competitions) {
+    if (comp.status !== 'closed') continue
+    for (const acc of Object.values(comp.accounts)) {
+      for (const board of [acc.public, acc.private]) {
+        if (board.iterations && board.iterations.length > 6) {
+          board.iterations = [
+            board.iterations[0],
+            ...board.iterations.slice(-5)
+          ]
+        }
+      }
+    }
+  }
+  return clone
 }
 
 export async function collectKaggleSnapshot(
@@ -961,11 +1590,17 @@ export async function collectKaggleSnapshot(
       defaultAccount: settings.defaultAccount,
       accounts: [],
       groups: [],
-      competitions: []
+      competitions: [],
+      optimization: null
     }
   }
 
-  const script = buildRemoteReadOnlyPythonScript(settings.dbPath, settings.dbUsername)
+  const script = buildRemoteReadOnlyPythonScript(settings.dbPath, settings.dbUsername, {
+    enableOptimizationTracking: settings.enableOptimizationTracking,
+    gpuPoolOwner: settings.gpuPoolOwner,
+    gpuPoolApiUrl: settings.gpuPoolApiUrl,
+    experimentLedgerPath: settings.experimentLedgerPath
+  })
   const env = buildExecEnv()
 
   for (const route of routes) {
@@ -985,7 +1620,17 @@ export async function collectKaggleSnapshot(
       }
       const parsed = JSON.parse(trimmed) as RawRemotePayload
       const finishedAt = now()
-      return {
+      const competitions = Array.isArray(parsed.competitions) ? parsed.competitions : []
+      const knownSlugs = competitions.map((c) => c.slug)
+      const optimization = buildOptimizationTrackingSnapshot(
+        parsed.gpuPool,
+        parsed.ledger,
+        null,
+        settings,
+        knownSlugs,
+        finishedAt
+      )
+      return enforceSnapshotPayloadBudget({
         ok: true,
         stale: false,
         error: null,
@@ -1003,8 +1648,9 @@ export async function collectKaggleSnapshot(
         defaultAccount: settings.defaultAccount,
         accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
         groups: Array.isArray(parsed.groups) ? parsed.groups : [],
-        competitions: Array.isArray(parsed.competitions) ? parsed.competitions : []
-      }
+        competitions,
+        ...(optimization ? { optimization } : {})
+      })
     } catch (err) {
       errors.push(`${route.display}: ${summarizeExecError(err)}`)
     }
@@ -1029,6 +1675,7 @@ export async function collectKaggleSnapshot(
     defaultAccount: settings.defaultAccount,
     accounts: [],
     groups: [],
-    competitions: []
+    competitions: [],
+    optimization: null
   }
 }

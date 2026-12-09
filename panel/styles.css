@@ -1310,6 +1310,294 @@ html, body {
 .text-behind { color: var(--krb-behind-fg); }
 .text-muted { color: var(--krb-muted-fg); }
 
+/* Optimization Tracking Summary Bar & Unmatched Leases */
+.krb-opt-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface-2);
+  font-size: 10.5px;
+  color: var(--krb-fg);
+}
+
+.krb-opt-bar.is-live {
+  background: var(--krb-beat-bg);
+  border-color: var(--krb-beat-bd);
+}
+
+.krb-opt-bar.is-degraded {
+  background: var(--krb-soon-bg);
+  border-color: var(--krb-soon-bd);
+  color: var(--krb-soon-fg);
+}
+
+.krb-opt-bar-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.krb-opt-bar-text {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.krb-opt-clock {
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.krb-opt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--krb-muted-fg);
+  flex-shrink: 0;
+}
+
+.krb-opt-dot.is-live {
+  background: var(--krb-beat);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+}
+
+.krb-unmatched-box {
+  border-radius: 7px;
+  border: 1px solid var(--krb-soon-bd);
+  background: var(--krb-soon-bg);
+  padding: 4px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.krb-unmatched-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 1px 0;
+  color: var(--krb-soon-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.krb-unmatched-caret {
+  font-size: 10px;
+  opacity: 0.85;
+  white-space: nowrap;
+}
+
+.krb-chip.is-running {
+  background: var(--krb-beat-bg);
+  border-color: var(--krb-beat-bd);
+  color: var(--krb-beat-fg);
+}
+
+/* Card Collapsed Optimization Strip (1-2 compact lines, 420px-safe) */
+.krb-card-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+  padding: 4.5px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface-2);
+  font-size: 10.5px;
+  min-width: 0;
+}
+
+.krb-card-opt.is-gpu-live {
+  background: var(--krb-beat-bg);
+  border-color: var(--krb-beat-bd);
+}
+
+.krb-card-opt.is-item-needs {
+  background: var(--krb-urgent-bg);
+  border-color: var(--krb-urgent-bd);
+}
+
+.krb-card-opt-gpu {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  color: var(--krb-beat-fg);
+  min-width: 0;
+}
+
+.krb-card-opt-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--krb-muted-fg);
+  min-width: 0;
+}
+
+.krb-card-opt-id {
+  font-weight: 600;
+  color: var(--krb-fg);
+  flex-shrink: 0;
+}
+
+.krb-card-opt-ellipsis {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.krb-item-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface);
+  color: var(--krb-muted-fg);
+}
+
+.krb-item-pill.is-item-active {
+  background: var(--krb-official-bg);
+  border-color: var(--krb-official-bd);
+  color: var(--krb-official-fg);
+}
+
+.krb-item-pill.is-item-needs {
+  background: var(--krb-urgent-bg);
+  border-color: var(--krb-urgent-bd);
+  color: var(--krb-urgent-fg);
+}
+
+.krb-item-pill.is-item-wait {
+  background: var(--krb-surface);
+  border-color: var(--krb-border-strong);
+  color: var(--krb-fg);
+}
+
+.krb-mini-btn.is-gpu-btn:not(.is-open) {
+  border-color: var(--krb-beat-bd);
+  color: var(--krb-beat-fg);
+}
+
+/* Optimization Drawer (GPU table, Orca Items, Experiment Ledger) */
+.krb-opt-drawer {
+  gap: 8px;
+}
+
+.krb-opt-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.krb-gpu-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.krb-gpu-table th:nth-child(1),
+.krb-gpu-table td:nth-child(1) { width: 17%; }
+.krb-gpu-table th:nth-child(2),
+.krb-gpu-table td:nth-child(2) { width: 39%; }
+.krb-gpu-table th:nth-child(3),
+.krb-gpu-table td:nth-child(3) { width: 11%; text-align: right; }
+.krb-gpu-table th:nth-child(4),
+.krb-gpu-table td:nth-child(4) { width: 20%; text-align: right; }
+.krb-gpu-table th:nth-child(5),
+.krb-gpu-table td:nth-child(5) { width: 13%; text-align: right; }
+
+.krb-task-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krb-item-list,
+.krb-ledger-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.krb-item-card,
+.krb-ledger-row {
+  border-radius: 6px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface);
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.krb-item-card-head,
+.krb-ledger-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 10px;
+}
+
+.krb-item-card-id {
+  font-weight: 700;
+  color: var(--krb-fg);
+}
+
+.krb-item-time {
+  margin-left: auto;
+  color: var(--krb-muted-fg);
+  font-size: 9.5px;
+}
+
+.krb-item-card-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--krb-fg);
+  word-break: break-word;
+}
+
+.krb-item-card-wait {
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+  word-break: break-word;
+  line-height: 1.38;
+}
+
+.krb-ledger-score {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--krb-fg);
+}
+
+.krb-ledger-summary {
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+  word-break: break-word;
+  line-height: 1.38;
+}
+
 /* Footer */
 .krb-footer {
   display: flex;

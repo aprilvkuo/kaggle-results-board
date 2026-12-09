@@ -2,7 +2,8 @@
   'use strict'
 
   const REQUEST_TIMEOUT_MS = 20000
-  const PREFS_STORAGE_KEY = 'krb_ui_prefs_v3'
+  const PREFS_STORAGE_KEY = 'krb_ui_prefs_v4'
+  const LEGACY_V3_PREFS_KEY = 'krb_ui_prefs_v3'
   const SCORE_EPS = 1e-12
 
   const MEDAL_PRIORITY = { gold: 0, silver: 1, bronze: 2 }
@@ -31,6 +32,7 @@
     phase: 'all',
     boardMode: 'auto',
     accountId: null, // null => follow snapshot defaultAccountScope/defaultAccount
+    onlyRunning: false,
     advancedOpen: false,
     accountsOpen: false
   }
@@ -55,7 +57,12 @@
     const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
     if (!store) return { ...DEFAULT_PREFS }
     try {
-      const raw = store.getItem(PREFS_STORAGE_KEY)
+      let raw = store.getItem(PREFS_STORAGE_KEY)
+      let migratedFromV3 = false
+      if (!raw) {
+        raw = store.getItem(LEGACY_V3_PREFS_KEY)
+        migratedFromV3 = Boolean(raw)
+      }
       if (!raw) return { ...DEFAULT_PREFS }
       const parsed = JSON.parse(raw)
       if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_PREFS }
@@ -77,6 +84,7 @@
             ? parsed.boardMode
             : 'auto',
         accountId: typeof parsed.accountId === 'string' && parsed.accountId ? parsed.accountId : null,
+        onlyRunning: migratedFromV3 ? false : Boolean(parsed.onlyRunning),
         advancedOpen: Boolean(parsed.advancedOpen),
         accountsOpen: Boolean(parsed.accountsOpen)
       }
@@ -1130,11 +1138,218 @@
     return sorted
   }
 
-  function filterAndEvaluateCompetitions(competitions, filters, nowMs) {
+  // ===== Optimization Tracking Helpers (1:1 parity with src/scoring.ts) =====
+
+  const ACTIVE_ORCA_ITEM_STATUSES = new Set(['in-progress', 'waiting', 'needs-you'])
+  const ORCA_ITEM_STATUS_PRIORITY = { 'needs-you': 0, 'in-progress': 1, waiting: 2, planned: 3 }
+
+  function isActiveOrcaItemStatus(status) {
+    if (!status) return false
+    return ACTIVE_ORCA_ITEM_STATUSES.has(String(status).trim().toLowerCase())
+  }
+
+  function normalizeServerName(raw) {
+    const s = String(raw || '').trim()
+    if (!s || s.toLowerCase() === 'local') return 'gpu3'
+    return s
+  }
+
+  function compactGpuModel(raw) {
+    const s = String(raw || '').trim()
+    if (!s) return 'GPU'
+    const dcMatch = s.match(/\b([AHLB]\d{2,3}S?|\bA\d{4}\b)/i)
+    if (dcMatch) return dcMatch[1].toUpperCase()
+    const rtxMatch = s.match(/\bRTX\s*(?:PRO\s*)?(\d{4}(?:\s*Ti|\s*SUPER)?)\b/i)
+    if (rtxMatch) return rtxMatch[1].replace(/\s+/g, '')
+    const legacyMatch = s.match(/\b(V100|T4|P100|P40|K80)\b/i)
+    if (legacyMatch) return legacyMatch[1].toUpperCase()
+    const cleaned = s
+      .replace(/^NVIDIA\s+/i, '')
+      .replace(/^GeForce\s+/i, '')
+      .replace(/^Tesla\s+/i, '')
+      .trim()
+    return (cleaned.split(/[\s-]+/)[0] || 'GPU').slice(0, 12)
+  }
+
+  function compressGpuIndices(indices) {
+    const unique = Array.from(
+      new Set((indices || []).filter((n) => Number.isInteger(n) && n >= 0))
+    ).sort((a, b) => a - b)
+    if (unique.length === 0) return ''
+    const parts = []
+    let start = unique[0]
+    let end = unique[0]
+    function flush() {
+      if (end - start >= 2) parts.push(`${start}-${end}`)
+      else if (end > start) parts.push(`${start},${end}`)
+      else parts.push(`${start}`)
+    }
+    for (let i = 1; i < unique.length; i += 1) {
+      const cur = unique[i]
+      if (cur === end + 1) end = cur
+      else {
+        flush()
+        start = cur
+        end = cur
+      }
+    }
+    flush()
+    return parts.join(',')
+  }
+
+  function summarizeCompetitionGpus(leases) {
+    if (!leases || leases.length === 0) return null
+    const sortedLeases = [...leases].sort((a, b) => {
+      const sa = normalizeServerName(a.server)
+      const sb = normalizeServerName(b.server)
+      const cmp = sa.localeCompare(sb, undefined, { numeric: true })
+      if (cmp !== 0) return cmp
+      return (a.gpuIndex || 0) - (b.gpuIndex || 0)
+    })
+    const byServer = new Map()
+    const modelCounts = new Map()
+    let utilSum = 0
+    let utilCount = 0
+    for (const lease of sortedLeases) {
+      const srv = normalizeServerName(lease.server)
+      if (!byServer.has(srv)) byServer.set(srv, [])
+      byServer.get(srv).push(lease.gpuIndex)
+      const model = compactGpuModel(lease.gpuModel)
+      modelCounts.set(model, (modelCounts.get(model) || 0) + 1)
+      if (typeof lease.utilPercent === 'number' && Number.isFinite(lease.utilPercent)) {
+        utilSum += lease.utilPercent
+        utilCount += 1
+      }
+    }
+    const machineSpec = Array.from(byServer.entries())
+      .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+      .map(([srv, idxs]) => `${srv}:${compressGpuIndices(idxs)}`)
+      .join(' · ')
+    const modelParts = Array.from(modelCounts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([model, count]) => `${count}×${model}`)
+    return {
+      count: sortedLeases.length,
+      modelSummary: modelParts.join('+'),
+      machineSpec,
+      avgUtilPercent: utilCount > 0 ? Math.round(utilSum / utilCount) : null,
+      leases: sortedLeases
+    }
+  }
+
+  function pickPrimaryOrcaItem(items) {
+    if (!items || items.length === 0) return null
+    const sorted = [...items].sort((a, b) => {
+      const pa = ORCA_ITEM_STATUS_PRIORITY[String(a.status || '').toLowerCase()]
+      const pb = ORCA_ITEM_STATUS_PRIORITY[String(b.status || '').toLowerCase()]
+      const ra = pa !== undefined ? pa : 9
+      const rb = pb !== undefined ? pb : 9
+      if (ra !== rb) return ra - rb
+      if ((a.activeWorkers || 0) !== (b.activeWorkers || 0)) {
+        return (b.activeWorkers || 0) - (a.activeWorkers || 0)
+      }
+      return (b.number || 0) - (a.number || 0)
+    })
+    return sorted[0] || null
+  }
+
+  function buildOptimizationIndex(optimization) {
+    const map = new Map()
+    if (!optimization || !optimization.enabled) return map
+
+    const leasesBySlug = new Map()
+    const itemsBySlug = new Map()
+    const ledgerBySlug = new Map()
+
+    if (optimization.gpuPool && Array.isArray(optimization.gpuPool.leases)) {
+      for (const lease of optimization.gpuPool.leases) {
+        if (!lease || !lease.matchedSlug) continue
+        if (!leasesBySlug.has(lease.matchedSlug)) leasesBySlug.set(lease.matchedSlug, [])
+        leasesBySlug.get(lease.matchedSlug).push(lease)
+      }
+    }
+    if (optimization.orcaItems && Array.isArray(optimization.orcaItems.items)) {
+      for (const item of optimization.orcaItems.items) {
+        if (!item || !item.matchedSlug) continue
+        if (!itemsBySlug.has(item.matchedSlug)) itemsBySlug.set(item.matchedSlug, [])
+        itemsBySlug.get(item.matchedSlug).push(item)
+      }
+    }
+    if (optimization.ledger && optimization.ledger.bySlug) {
+      for (const [slug, entries] of Object.entries(optimization.ledger.bySlug)) {
+        if (Array.isArray(entries) && entries.length > 0) {
+          ledgerBySlug.set(slug, entries)
+        }
+      }
+    }
+
+    const allSlugs = new Set([...leasesBySlug.keys(), ...itemsBySlug.keys(), ...ledgerBySlug.keys()])
+    for (const slug of allSlugs) {
+      const leases = leasesBySlug.get(slug) || []
+      const items = itemsBySlug.get(slug) || []
+      const ledger = ledgerBySlug.get(slug) || []
+      const gpu = summarizeCompetitionGpus(leases)
+      const primaryItem = pickPrimaryOrcaItem(items)
+      const hasActiveGpu = leases.length > 0
+      const hasActiveItem = items.some((it) => isActiveOrcaItemStatus(it.status))
+      map.set(slug, {
+        gpu,
+        items,
+        primaryItem,
+        ledger,
+        hasActiveGpu,
+        hasActiveItem,
+        isRunning: hasActiveGpu || hasActiveItem
+      })
+    }
+    return map
+  }
+
+  function formatVramPair(usedMb, totalMb) {
+    if (typeof usedMb !== 'number' || !Number.isFinite(usedMb)) return '—'
+    const uGb = usedMb / 1024
+    const uStr = uGb >= 10 ? uGb.toFixed(0) : uGb.toFixed(1)
+    if (typeof totalMb === 'number' && Number.isFinite(totalMb) && totalMb > 0) {
+      const tGb = Math.round(totalMb / 1024)
+      return `${uStr}/${tGb}G`
+    }
+    return `${uStr}G`
+  }
+
+  function formatTtlShort(ttlSec) {
+    if (typeof ttlSec !== 'number' || !Number.isFinite(ttlSec)) return '—'
+    if (ttlSec <= 0) return '0m'
+    if (ttlSec < 3600) return `${Math.max(1, Math.round(ttlSec / 60))}m`
+    const hrs = ttlSec / 3600
+    return hrs >= 10 ? `${Math.round(hrs)}h` : `${hrs.toFixed(1)}h`
+  }
+
+  function formatItemStatusBadge(status) {
+    const st = String(status || '').trim().toLowerCase()
+    if (st === 'in-progress') return { icon: '▶', label: 'In progress', cls: 'is-item-active' }
+    if (st === 'needs-you') return { icon: '🟠', label: 'Needs you', cls: 'is-item-needs' }
+    if (st === 'waiting') return { icon: '⏸', label: 'Waiting', cls: 'is-item-wait' }
+    if (st === 'planned') return { icon: '📋', label: 'Planned', cls: 'is-item-plan' }
+    return { icon: '•', label: status || 'Item', cls: '' }
+  }
+
+  function formatLedgerStatusClass(status) {
+    const st = String(status || '').toLowerCase()
+    if (st.includes('fixed') || st.includes('completed') && !st.includes('no_beat')) return 'is-beat'
+    if (st.includes('stop') || st.includes('fail') || st.includes('error')) return 'is-behind'
+    if (st.includes('run')) return 'is-official'
+    return ''
+  }
+
+  function filterAndEvaluateCompetitions(competitions, filters, nowMs, optimization) {
+    const optIndex = optimization && optimization.enabled ? buildOptimizationIndex(optimization) : null
     const result = []
     for (const comp of competitions || []) {
       if (!matchesOrthogonalFilters(comp, filters)) continue
+      const optView = optIndex ? optIndex.get(comp.slug) || null : null
+      if (filters.onlyRunning && !(optView && optView.isRunning)) continue
       const evaluated = evaluateCompetition(comp, filters.boardMode, filters.accountId, nowMs)
+      if (optView) evaluated.optimization = optView
       if (filters.accountId && filters.accountId !== 'all') {
         const entries = selectScopedEntries(comp, filters.accountId)
         const participated = entries.some((entry) =>
@@ -1558,7 +1773,110 @@
     `
   }
 
-  function renderToolbar(snap, uiState, activeAccountId, defaultRes, accountRows) {
+  function renderOptSummaryBar(snap, optIndex, uiState) {
+    const opt = snap && snap.optimization
+    if (!opt || !opt.enabled) return ''
+
+    const gpuPool = opt.gpuPool
+    const unmatched = (gpuPool && Array.isArray(gpuPool.unmatchedLeases) && gpuPool.unmatchedLeases) || []
+    const matched = (gpuPool && Array.isArray(gpuPool.leases) && gpuPool.leases) || []
+    const allLeases = [...matched, ...unmatched]
+
+    let trainingComps = 0
+    let waitingOnlyComps = 0
+    for (const view of optIndex.values()) {
+      if (view.hasActiveGpu) trainingComps += 1
+      else if (view.hasActiveItem) waitingOnlyComps += 1
+    }
+
+    let summaryLineHtml = ''
+    if (gpuPool && gpuPool.ok) {
+      const sampleClock = formatClockTime(gpuPool.sampledAt || opt.sampledAt || snap.collectedAt)
+      const agg = summarizeCompetitionGpus(allLeases)
+      const gpuText = agg ? agg.modelSummary : '0 GPU'
+      const parts = [`我方算力 ${gpuText}`]
+      if (trainingComps > 0) parts.push(`${trainingComps} 场在训`)
+      if (waitingOnlyComps > 0) parts.push(`${waitingOnlyComps} 场等待`)
+      if (trainingComps === 0 && waitingOnlyComps === 0) parts.push('暂无在跑实验')
+      summaryLineHtml = `
+        <div class="krb-opt-bar${agg ? ' is-live' : ''}" data-morph-key="opt-summary">
+          <div class="krb-opt-bar-main">
+            <span class="krb-opt-dot${agg ? ' is-live' : ''}"></span>
+            <span class="krb-opt-bar-text num">${escapeHtml(parts.join(' · '))}</span>
+          </div>
+          <span class="krb-opt-clock mono">采样 ${escapeHtml(sampleClock)}</span>
+        </div>
+      `
+    } else if (gpuPool && !gpuPool.ok) {
+      const extraWait = waitingOnlyComps > 0 ? ` · ${waitingOnlyComps} 场优化等待` : ''
+      summaryLineHtml = `
+        <div class="krb-opt-bar is-degraded" data-morph-key="opt-summary" title="${escapeHtml(gpuPool.error || 'gpu-pool 采集失败')}">
+          <div class="krb-opt-bar-main">
+            <span class="krb-opt-bar-text">⚠ 算力池暂不可用${escapeHtml(extraWait)}</span>
+          </div>
+          <span class="krb-opt-clock">${escapeHtml((gpuPool.error || '降级').slice(0, 26))}</span>
+        </div>
+      `
+    } else if (waitingOnlyComps > 0) {
+      summaryLineHtml = `
+        <div class="krb-opt-bar" data-morph-key="opt-summary">
+          <div class="krb-opt-bar-main">
+            <span class="krb-opt-dot"></span>
+            <span class="krb-opt-bar-text num">${waitingOnlyComps} 场活跃优化 Item</span>
+          </div>
+        </div>
+      `
+    }
+
+    let unmatchedHtml = ''
+    if (unmatched.length > 0) {
+      const isOpen = Boolean(uiState.unmatchedOpen)
+      const rowsHtml = isOpen
+        ? unmatched
+            .map((l) => {
+              const utilStr =
+                typeof l.utilPercent === 'number' && Number.isFinite(l.utilPercent)
+                  ? `${l.utilPercent}%`
+                  : '—'
+              return `
+                <tr>
+                  <td class="mono">${escapeHtml(`${normalizeServerName(l.server)}:${l.gpuIndex}`)}</td>
+                  <td class="krb-task-cell" title="${escapeHtml(l.taskName || '')}">${escapeHtml(l.taskName || '—')}</td>
+                  <td class="mono">${escapeHtml(utilStr)}</td>
+                  <td class="mono">${escapeHtml(formatVramPair(l.memUsedMb, l.memTotalMb))}</td>
+                  <td class="mono">${escapeHtml(formatTtlShort(l.ttlRemainingSec))}</td>
+                </tr>
+              `
+            })
+            .join('')
+        : ''
+
+      unmatchedHtml = `
+        <div class="krb-unmatched-box" data-morph-key="opt-unmatched">
+          <button class="krb-unmatched-toggle" data-action="toggle-unmatched">
+            <span>⚠ 未归属活跃租约 (${unmatched.length} 张卡)</span>
+            <span class="krb-unmatched-caret">${isOpen ? '收起 ▴' : '展开 ▾'}</span>
+          </button>
+          ${
+            isOpen
+              ? `
+                <table class="krb-table krb-gpu-table">
+                  <thead>
+                    <tr><th>机卡</th><th>任务名</th><th>Util</th><th>显存</th><th>TTL</th></tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              `
+              : ''
+          }
+        </div>
+      `
+    }
+
+    return `${summaryLineHtml}${unmatchedHtml}`
+  }
+
+  function renderToolbar(snap, uiState, activeAccountId, defaultRes, accountRows, runningCount) {
     const groups = (snap && snap.groups) || []
     const accounts = (snap && snap.accounts) || []
     const grp4pd = detect4pdGroup(groups)
@@ -1569,6 +1887,8 @@
     const isOfficialActive = uiState.officialMedal === 'yes'
     const isHasLbActive = uiState.hasLeaderboard === 'yes'
     const isActivePhase = uiState.phase === 'active'
+    const isRunningOnly = Boolean(uiState.onlyRunning)
+    const optEnabled = Boolean(snap && snap.optimization && snap.optimization.enabled)
 
     const hasAdvancedFilter =
       uiState.groupId !== 'all' ||
@@ -1681,6 +2001,7 @@
     return `
       <section class="krb-toolbar" data-morph-key="toolbar">
         <div class="krb-chip-row">
+          <button class="krb-chip${isRunningOnly ? ' is-active is-running' : ''}" data-action="quick-running" title="仅显示有我方活跃 GPU 租约或活跃 Orca 优化 Item 的赛题">仅看在跑${optEnabled && runningCount > 0 ? ` (${runningCount})` : ''}</button>
           ${
             primary
               ? `<button class="krb-chip${isPrimaryActive ? ' is-active' : ''}" data-action="quick-primary">仅主账号</button>`
@@ -2074,8 +2395,167 @@
     `
   }
 
+  function renderCardOptStrip(opt) {
+    if (!opt || (!opt.hasActiveGpu && !opt.primaryItem)) return ''
+
+    const item = opt.primaryItem
+    const itemSummary = item ? (item.waitText || item.title || '') : ''
+
+    if (opt.hasActiveGpu && opt.gpu) {
+      const utilPart =
+        opt.gpu.avgUtilPercent !== null ? ` · 均 ${opt.gpu.avgUtilPercent}%` : ''
+      const gpuLine = `${opt.gpu.modelSummary} (${opt.gpu.machineSpec}${utilPart})`
+      const itemLineHtml = item
+        ? `
+          <div class="krb-card-opt-note" title="${escapeHtml(`#${item.number} ${itemSummary}`)}">
+            <span class="krb-card-opt-id mono">#${item.number}</span>
+            <span class="krb-card-opt-ellipsis">${escapeHtml(itemSummary)}</span>
+          </div>
+        `
+        : ''
+      return `
+        <div class="krb-card-opt is-gpu-live">
+          <div class="krb-card-opt-gpu mono" title="${escapeHtml(gpuLine)}">
+            <span class="krb-opt-dot is-live"></span>
+            <span class="krb-card-opt-ellipsis">${escapeHtml(gpuLine)}</span>
+          </div>
+          ${itemLineHtml}
+        </div>
+      `
+    }
+
+    const st = formatItemStatusBadge(item.status)
+    return `
+      <div class="krb-card-opt ${st.cls}">
+        <div class="krb-card-opt-note" title="${escapeHtml(`#${item.number} ${itemSummary}`)}">
+          <span class="krb-item-pill ${st.cls}">${st.icon} 0 GPU · ${escapeHtml(st.label)}</span>
+          <span class="krb-card-opt-id mono">#${item.number}</span>
+          <span class="krb-card-opt-ellipsis">${escapeHtml(itemSummary)}</span>
+        </div>
+      </div>
+    `
+  }
+
+  function renderOptDrawer(item) {
+    const slug = item.comp.slug
+    const opt = item.optimization
+    if (!opt) return ''
+
+    const sections = []
+
+    if (opt.gpu && opt.gpu.leases && opt.gpu.leases.length > 0) {
+      const rows = opt.gpu.leases
+        .map((l) => {
+          const utilStr =
+            typeof l.utilPercent === 'number' && Number.isFinite(l.utilPercent)
+              ? `${l.utilPercent}%`
+              : '—'
+          return `
+            <tr>
+              <td class="mono">${escapeHtml(`${normalizeServerName(l.server)}:${l.gpuIndex}`)}</td>
+              <td class="krb-task-cell" title="${escapeHtml(l.taskName || '')}">${escapeHtml(l.taskName || '—')}</td>
+              <td class="mono">${escapeHtml(utilStr)}</td>
+              <td class="mono">${escapeHtml(formatVramPair(l.memUsedMb, l.memTotalMb))}</td>
+              <td class="mono">${escapeHtml(formatTtlShort(l.ttlRemainingSec))}</td>
+            </tr>
+          `
+        })
+        .join('')
+
+      sections.push(`
+        <div class="krb-opt-sec">
+          <div class="krb-drawer-head">
+            <span class="krb-drawer-title">活跃 GPU 租约 (${opt.gpu.modelSummary} · ${escapeHtml(opt.gpu.machineSpec)})</span>
+          </div>
+          <table class="krb-table krb-gpu-table">
+            <thead>
+              <tr><th>机卡</th><th>任务</th><th>Util</th><th>显存</th><th>TTL</th></tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `)
+    }
+
+    if (opt.items && opt.items.length > 0) {
+      const itemCards = opt.items
+        .map((it) => {
+          const st = formatItemStatusBadge(it.status)
+          const waitTimeStr =
+            typeof it.waitAt === 'number' && Number.isFinite(it.waitAt)
+              ? formatDateTimeShort(new Date(it.waitAt).toISOString())
+              : ''
+          return `
+            <div class="krb-item-card">
+              <div class="krb-item-card-head">
+                <span class="krb-item-card-id mono">#${it.number}</span>
+                <span class="krb-item-pill ${st.cls}">${st.icon} ${escapeHtml(st.label)}</span>
+                ${it.activeWorkers > 0 ? `<span class="krb-badge is-official">⚡ ${it.activeWorkers} Worker</span>` : ''}
+                ${waitTimeStr ? `<span class="krb-item-time mono">更新 ${escapeHtml(waitTimeStr)}</span>` : ''}
+              </div>
+              <div class="krb-item-card-title">${escapeHtml(it.title)}</div>
+              ${it.waitText ? `<div class="krb-item-card-wait">${escapeHtml(it.waitText)}</div>` : ''}
+            </div>
+          `
+        })
+        .join('')
+
+      sections.push(`
+        <div class="krb-opt-sec">
+          <div class="krb-drawer-head">
+            <span class="krb-drawer-title">绑定 Orca 优化 Item (${opt.items.length})</span>
+          </div>
+          <div class="krb-item-list">${itemCards}</div>
+        </div>
+      `)
+    }
+
+    if (opt.ledger && opt.ledger.length > 0) {
+      const ledgerCards = opt.ledger
+        .map((entry) => {
+          const stCls = formatLedgerStatusClass(entry.status)
+          const scoreParts = []
+          if (typeof entry.cvScore === 'number' && Number.isFinite(entry.cvScore)) {
+            scoreParts.push(`CV ${formatScore(entry.cvScore)}`)
+          }
+          if (typeof entry.baselineScore === 'number' && Number.isFinite(entry.baselineScore)) {
+            scoreParts.push(`基准 ${formatScore(entry.baselineScore)}`)
+          }
+          return `
+            <div class="krb-ledger-row">
+              <div class="krb-ledger-head">
+                <span class="mono text-muted">${escapeHtml(entry.ts ? formatDateTimeShort(entry.ts) : '—')}</span>
+                <span class="krb-badge ${stCls}">${escapeHtml(entry.status)}</span>
+                ${entry.hardware ? `<span class="krb-badge mono">${escapeHtml(entry.hardware)}</span>` : ''}
+                ${scoreParts.length > 0 ? `<span class="krb-ledger-score mono">${escapeHtml(scoreParts.join(' / '))}</span>` : ''}
+              </div>
+              ${entry.summary ? `<div class="krb-ledger-summary">${escapeHtml(entry.summary)}</div>` : ''}
+            </div>
+          `
+        })
+        .join('')
+
+      sections.push(`
+        <div class="krb-opt-sec">
+          <div class="krb-drawer-head">
+            <span class="krb-drawer-title">最近实验台账 (最新 ${opt.ledger.length} 条)</span>
+          </div>
+          <div class="krb-ledger-list">${ledgerCards}</div>
+        </div>
+      `)
+    }
+
+    if (sections.length === 0) return ''
+
+    return `
+      <div class="krb-drawer krb-opt-drawer" data-morph-key="drawer-opt:${escapeHtml(slug)}">
+        ${sections.join('')}
+      </div>
+    `
+  }
+
   function renderCompetitionCard(item, idx, uiState, activeAccountId, primaryAccountId) {
-    const { comp, activeBoard, deadlineInfo, bestAccount, participatingAccounts, medalGap } = item
+    const { comp, activeBoard, deadlineInfo, bestAccount, participatingAccounts, medalGap, optimization } = item
     const slug = comp.slug
     const compUrl = safeHttpUrl(comp.url)
 
@@ -2122,7 +2602,25 @@
     const iterOpen = Boolean(uiState.openIterDrawers && uiState.openIterDrawers[slug])
     const iterBestOnly = Boolean(uiState.iterBestOnly && uiState.iterBestOnly[slug])
     const accOpen = Boolean(uiState.openAccDrawers && uiState.openAccDrawers[slug])
+    const optOpen = Boolean(uiState.openOptDrawers && uiState.openOptDrawers[slug])
     const iterCount = bestAccount && bestAccount.iteration ? bestAccount.iteration.pointCount : 0
+
+    const hasOptDrawer = Boolean(
+      optimization &&
+        (optimization.hasActiveGpu ||
+          (optimization.items && optimization.items.length > 0) ||
+          (optimization.ledger && optimization.ledger.length > 0))
+    )
+    let optBtnLabel = '算力与优化'
+    if (hasOptDrawer) {
+      const tagParts = []
+      if (optimization.gpu && optimization.gpu.count > 0) tagParts.push(`${optimization.gpu.count}卡`)
+      if (optimization.primaryItem) tagParts.push(`#${optimization.primaryItem.number}`)
+      else if (optimization.ledger && optimization.ledger.length > 0 && tagParts.length === 0) {
+        tagParts.push(`台账${optimization.ledger.length}`)
+      }
+      if (tagParts.length > 0) optBtnLabel = `算力与优化 (${tagParts.join('·')})`
+    }
 
     return `
       <article class="krb-card ${cardAccentClass(item)}" data-morph-key="comp:${escapeHtml(slug)}">
@@ -2138,12 +2636,18 @@
           <div class="krb-badge-row">${badges.join('')}</div>
         </div>
 
+        ${renderCardOptStrip(optimization)}
         ${renderComparisonMatrix(item, activeAccountId)}
         ${renderMedalBar(medalGap)}
         ${renderIterationSection(item, idx)}
 
         <div class="krb-card-actions">
           <div class="krb-card-action-group">
+            ${
+              hasOptDrawer
+                ? `<button class="krb-mini-btn${optOpen ? ' is-open' : ''}${optimization.hasActiveGpu ? ' is-gpu-btn' : ''}" data-action="toggle-opt" data-slug="${escapeHtml(slug)}">${optOpen ? '收起算力' : escapeHtml(optBtnLabel)}</button>`
+                : ''
+            }
             ${
               iterCount > 0
                 ? `<button class="krb-mini-btn${iterOpen ? ' is-open' : ''}" data-action="toggle-iter" data-slug="${escapeHtml(slug)}">${iterOpen ? '收起轨迹' : `时间迭代轨迹 (${iterCount})`}</button>`
@@ -2162,6 +2666,7 @@
           }
         </div>
 
+        ${optOpen ? renderOptDrawer(item) : ''}
         ${iterOpen ? renderIterDrawer(item, iterBestOnly) : ''}
         ${accOpen ? renderAccountsDrawer(item, primaryAccountId) : ''}
       </article>
@@ -2180,6 +2685,12 @@
       activeAccountId = defaultRes.accountFilterId
     }
 
+    const optIndex = buildOptimizationIndex(snap && snap.optimization)
+    let runningCount = 0
+    for (const view of optIndex.values()) {
+      if (view.isRunning) runningCount += 1
+    }
+
     const filters = {
       groupId: uiState.groupId || 'all',
       officialMedal: uiState.officialMedal || 'all',
@@ -2188,10 +2699,16 @@
       boardMode: uiState.boardMode || 'auto',
       accountId: activeAccountId,
       search: uiState.search || '',
-      sortBy: VALID_SORTS.has(uiState.sortBy) ? uiState.sortBy : 'official-deadline'
+      sortBy: VALID_SORTS.has(uiState.sortBy) ? uiState.sortBy : 'official-deadline',
+      onlyRunning: Boolean(uiState.onlyRunning)
     }
 
-    const evaluated = filterAndEvaluateCompetitions(snap.competitions || [], filters, nowMs)
+    const evaluated = filterAndEvaluateCompetitions(
+      snap.competitions || [],
+      filters,
+      nowMs,
+      snap && snap.optimization
+    )
     const kpi = computeKpiSummary(evaluated, (snap.competitions || []).length)
     const accountRows = uiState.advancedOpen
       ? computeAccountSummaries(snap.competitions || [], accounts, filters)
@@ -2227,12 +2744,13 @@
       ${renderTopbar(snap, Boolean(uiState.loading))}
       ${renderFocusBar(snap, activeAccountId, defaultRes, evaluated.length)}
       ${renderKpis(kpi)}
+      ${renderOptSummaryBar(snap, optIndex, uiState)}
       ${bannerHtml}
-      ${renderToolbar(snap, uiState, activeAccountId, defaultRes, accountRows)}
+      ${renderToolbar(snap, uiState, activeAccountId, defaultRes, accountRows, runningCount)}
       <main class="krb-list" data-morph-key="comp-list">${cardsHtml}</main>
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.3.1</span>
+        <span class="mono">Kaggle Board v0.4.0</span>
       </footer>
     `
   }
@@ -2372,6 +2890,8 @@
       openIterDrawers: Object.create(null),
       iterBestOnly: Object.create(null),
       openAccDrawers: Object.create(null),
+      openOptDrawers: Object.create(null),
+      unmatchedOpen: false,
       watchdogTimer: null
     }
 
@@ -2384,6 +2904,7 @@
         phase: state.phase,
         boardMode: state.boardMode,
         accountId: state.accountId,
+        onlyRunning: Boolean(state.onlyRunning),
         advancedOpen: state.advancedOpen,
         accountsOpen: state.accountsOpen
       })
@@ -2504,6 +3025,19 @@
         return
       }
 
+      if (action === 'quick-running') {
+        state.onlyRunning = !state.onlyRunning
+        persistPrefs()
+        render()
+        return
+      }
+
+      if (action === 'toggle-unmatched') {
+        state.unmatchedOpen = !state.unmatchedOpen
+        render()
+        return
+      }
+
       if (action === 'quick-primary') {
         const defRes = resolveDefaultAccountFilter(state.snapshot)
         const primaryId = defRes.primaryAccount ? defRes.primaryAccount.id : null
@@ -2568,9 +3102,19 @@
         state.phase = 'all'
         state.boardMode = 'auto'
         state.accountId = null
+        state.onlyRunning = false
         state.search = ''
         persistPrefs()
         render()
+        return
+      }
+
+      if (action === 'toggle-opt') {
+        const slug = target.getAttribute('data-slug')
+        if (slug) {
+          state.openOptDrawers[slug] = !state.openOptDrawers[slug]
+          render()
+        }
         return
       }
 
@@ -2680,6 +3224,10 @@
       computeKpiSummary,
       computeAccountSummaries,
       buildIterationSvgChart,
+      compressGpuIndices,
+      compactGpuModel,
+      summarizeCompetitionGpus,
+      buildOptimizationIndex,
       renderBoardHtml
     }
   } else if (typeof document !== 'undefined') {

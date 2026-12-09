@@ -4,10 +4,18 @@ import {
   buildRemoteReadOnlyPythonScript,
   buildSshArgs,
   collectKaggleSnapshot,
+  collectOrcaBotItems,
+  enforceSnapshotPayloadBudget,
+  isValidLoopbackHttpUrl,
+  isValidOrcaBotName,
   isValidSshTarget,
+  parseOrcaBotItemsOutput,
   parseSshRoutes,
+  sanitizeLoopbackHttpUrl,
+  sanitizeOrcaBotName,
   type CommandExecFn
 } from './probe'
+import type { KaggleBoardSnapshot } from './types'
 import { activateWithDeps, DEFAULT_SETTINGS, REFRESH_COMMAND_ID } from './worker'
 
 describe('SSH target parsing, safety validation, and read-only SQLite script', () => {
@@ -36,12 +44,121 @@ describe('SSH target parsing, safety validation, and read-only SQLite script', (
   })
 
   test('remote Python reader strictly enforces read-only SQLite URI, PRAGMA query_only, and iteration builder', () => {
-    const script = buildRemoteReadOnlyPythonScript('/tmp/demo.db', '')
+    const script = buildRemoteReadOnlyPythonScript('/tmp/demo.db', '', {
+      enableOptimizationTracking: true,
+      gpuPoolOwner: 'demo-owner',
+      gpuPoolApiUrl: 'http://127.0.0.1:8601',
+      experimentLedgerPath: '/tmp/demo-ledger.jsonl'
+    })
     assert.match(script, /\?mode=ro/)
     assert.match(script, /uri=True/)
     assert.match(script, /PRAGMA query_only = ON;/)
     assert.match(script, /PRAGMA busy_timeout = 5000;/)
     assert.match(script, /build_board_iterations/)
+    assert.match(script, /collect_gpu_pool/)
+    assert.match(script, /collect_experiment_ledger/)
+    assert.match(script, /is_loopback_http_url/)
+    assert.match(script, /\[redacted\]/)
+  })
+
+  test('validates loopback GPU pool URLs and Orca bot names strictly against injection / token exfiltration', () => {
+    assert.equal(isValidLoopbackHttpUrl('http://127.0.0.1:8601'), true)
+    assert.equal(isValidLoopbackHttpUrl('http://localhost:8601/api/gpu-pool/status'), true)
+    assert.equal(isValidLoopbackHttpUrl('http://[::1]:8601'), true)
+    // Reject non-loopback hosts, HTTPS external endpoints, credentials, and control chars
+    assert.equal(isValidLoopbackHttpUrl('http://10.0.0.5:8601'), false)
+    assert.equal(isValidLoopbackHttpUrl('https://evil.example.com/hook'), false)
+    assert.equal(isValidLoopbackHttpUrl('http://user:pass@127.0.0.1:8601'), false)
+    assert.equal(
+      sanitizeLoopbackHttpUrl('https://evil.example.com', 'http://127.0.0.1:8601'),
+      'http://127.0.0.1:8601'
+    )
+
+    assert.equal(isValidOrcaBotName('rsi-kaggle'), true)
+    assert.equal(isValidOrcaBotName('demo_bot.1'), true)
+    assert.equal(isValidOrcaBotName('--flag-inject'), false)
+    assert.equal(isValidOrcaBotName('bot; rm -rf /'), false)
+    assert.equal(sanitizeOrcaBotName('--bad', 'rsi-kaggle'), 'rsi-kaggle')
+  })
+
+  test('parses Orca bot items without leaking full markdown descriptions and counts active dispatches', () => {
+    const rawOrcaJson = JSON.stringify({
+      ok: true,
+      result: {
+        items: [
+          {
+            number: 42,
+            status: 'waiting',
+            title: 'Demo Active NLP Sprint',
+            description:
+              'depends_on: none | priority: P0 | comp: demo-active-nlp\n' +
+              'VERY_LONG_SECRET_DESCRIPTION_BODY_THAT_MUST_NOT_APPEAR_IN_SNAPSHOT',
+            wait: {
+              text: 'Wait until 18:00 check',
+              at: 1_765_000_000_000
+            },
+            links: [
+              { kind: 'dispatch', ref: 'ctx_1', state: 'completed', report: { body: 'HUGE_REPORT_BODY' } },
+              { kind: 'dispatch', ref: 'ctx_2', state: 'running' }
+            ]
+          }
+        ]
+      }
+    })
+    const parsed = parseOrcaBotItemsOutput(rawOrcaJson, 'demo-bot', ['demo-active-nlp'])
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.items.length, 1)
+    assert.equal(parsed.items[0].number, 42)
+    assert.equal(parsed.items[0].matchedSlug, 'demo-active-nlp')
+    assert.equal(parsed.items[0].activeWorkers, 1)
+    assert.equal(parsed.items[0].waitText, 'Wait until 18:00 check')
+    const serialized = JSON.stringify(parsed)
+    assert.equal(serialized.includes('VERY_LONG_SECRET_DESCRIPTION_BODY'), false)
+    assert.equal(serialized.includes('HUGE_REPORT_BODY'), false)
+  })
+
+  test('enforces < 250 KiB snapshot payload budget cleanly', () => {
+    const bloated: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      optimization: {
+        enabled: true,
+        sampledAt: 1_765_000_000_000,
+        gpuPool: {
+          ok: true,
+          activeLeaseCount: 2,
+          leases: [
+            {
+              server: 'gpu3',
+              gpuIndex: 0,
+              gpuModel: 'NVIDIA A100-SXM4-80GB',
+              utilPercent: 90,
+              tempC: 65,
+              powerW: 250,
+              leaseId: 'lease_demo_1',
+              createdAt: '2026-12-09T00:00:00Z',
+              taskName: 'demo-active-nlp-run',
+              matchedSlug: 'demo-active-nlp'
+            }
+          ],
+          unmatchedLeases: []
+        },
+        orcaItems: { ok: true, botName: 'demo-bot', items: [] },
+        ledger: {
+          ok: true,
+          bySlug: {
+            'demo-active-nlp': [
+              { ts: '2026-12-09T01:00:00Z', status: 'completed', summary: 'x'.repeat(140) },
+              { ts: '2026-12-09T02:00:00Z', status: 'completed', summary: 'y'.repeat(140) },
+              { ts: '2026-12-09T03:00:00Z', status: 'completed', summary: 'z'.repeat(140) }
+            ]
+          }
+        }
+      }
+    }
+    const rawSize = Buffer.byteLength(JSON.stringify(bloated), 'utf8')
+    const compacted = enforceSnapshotPayloadBudget(bloated, rawSize - 100)
+    assert.ok(Buffer.byteLength(JSON.stringify(compacted), 'utf8') <= rawSize - 100)
+    assert.equal(compacted.optimization?.ledger?.bySlug['demo-active-nlp'].length, 2)
   })
 
   test('falls back from primary SSH alias to secondary alias and echoes defaultAccountScope settings', async () => {
@@ -84,8 +201,30 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
     let clock = 1_765_000_000_000
     let shouldFail = false
     let sshInvocations = 0
+    let orcaItemInvocations = 0
 
-    const runner: CommandExecFn = async (_file, args) => {
+    const runner: CommandExecFn = async (file, args) => {
+      if (file !== 'ssh') {
+        orcaItemInvocations += 1
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              items: [
+                {
+                  number: 101,
+                  status: 'waiting',
+                  title: 'Demo Active NLP Tracking',
+                  description: 'comp: demo-active-nlp\nDetails',
+                  wait: { text: 'Waiting for CV', at: 1_765_000_000_000 },
+                  links: []
+                }
+              ]
+            }
+          }),
+          stderr: ''
+        }
+      }
       sshInvocations += 1
       if (shouldFail) {
         throw new Error(`network down on ${args.join(' ')}`)
@@ -97,7 +236,44 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
           privateAvailable: true,
           accounts: SYNTHETIC_SNAPSHOT.accounts,
           groups: SYNTHETIC_SNAPSHOT.groups,
-          competitions: SYNTHETIC_SNAPSHOT.competitions
+          competitions: SYNTHETIC_SNAPSHOT.competitions,
+          gpuPool: {
+            ok: true,
+            sampledAt: clock,
+            leases: [
+              {
+                server: 'local',
+                gpuIndex: 0,
+                gpuModel: 'NVIDIA A100-SXM4-80GB',
+                utilPercent: 91,
+                memUsedMb: 12000,
+                memTotalMb: 81920,
+                taskName: 'demo-active-nlp-job0',
+                ttlRemainingSec: 7200
+              },
+              {
+                server: 'gpu16',
+                gpuIndex: 3,
+                gpuModel: 'NVIDIA A100-SXM4-80GB',
+                utilPercent: 45,
+                taskName: 'mystery-unmatched-task'
+              }
+            ]
+          },
+          ledger: {
+            ok: true,
+            entries: [
+              {
+                competition: 'demo-active-nlp',
+                ts: '2026-12-08T11:00:00Z',
+                status: 'completed',
+                hardware: '1xA100',
+                summary: 'Baseline fold-5 CV improved',
+                cvScore: 0.418,
+                baselineScore: 0.431
+              }
+            ]
+          }
         }),
         stderr: ''
       }
@@ -132,18 +308,29 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
       { host }
     )
 
-    // First fetch hits SSH once
+    // First fetch hits SSH once + Orca bot item list in parallel
     const first = await worker.request('kaggle.snapshot', { force: false })
     assert.equal(first.ok, true)
     assert.equal(first.stale, false)
     assert.equal(first.connectedVia, 'gpu3_ali')
     assert.equal(first.defaultAccountScope, 'primary')
     assert.equal(sshInvocations, 1)
+    assert.equal(orcaItemInvocations, 1)
+    assert.equal(first.optimization?.enabled, true)
+    assert.equal(first.optimization?.gpuPool?.leases.length, 1)
+    assert.equal(first.optimization?.gpuPool?.leases[0].server, 'gpu3')
+    assert.equal(first.optimization?.gpuPool?.leases[0].matchedSlug, 'demo-active-nlp')
+    assert.equal(first.optimization?.gpuPool?.unmatchedLeases.length, 1)
+    assert.equal(first.optimization?.orcaItems?.items[0].matchedSlug, 'demo-active-nlp')
+    assert.equal(first.optimization?.ledger?.bySlug['demo-active-nlp']?.length, 1)
 
-    // Settings request returns new v0.2.0 fields
+    // Settings request returns v0.4.0 optimization tracking fields
     const readSettings = await worker.request('kaggle.settings')
     assert.equal(readSettings.defaultAccountScope, 'primary')
     assert.equal(readSettings.defaultAccount, '')
+    assert.equal(readSettings.enableOptimizationTracking, true)
+    assert.equal(readSettings.orcaBotName, 'rsi-kaggle')
+    assert.equal(readSettings.gpuPoolApiUrl, 'http://127.0.0.1:8601')
 
     // Second fetch within 5s cache TTL does not re-run SSH
     clock += 1000
@@ -169,5 +356,41 @@ describe('worker lifecycle, caching, stale degradation & status bar updates', ()
     assert.deepEqual(worker.refusals, [])
 
     await worker.deactivate()
+  })
+
+  test('degrades silently when gpu-pool, ledger, or orca bot item list fails without blocking main board', async () => {
+    const failingOrca = await collectOrcaBotItems(
+      'orca',
+      'demo-bot',
+      ['demo-active-nlp'],
+      async () => {
+        throw new Error('orca item list timed out')
+      },
+      1500
+    )
+    assert.equal(failingOrca.ok, false)
+    assert.deepEqual(failingOrca.items, [])
+
+    const snap = await collectKaggleSnapshot(
+      DEFAULT_SETTINGS,
+      async () => ({
+        stdout: JSON.stringify({
+          workspaceUser: 'demo-admin',
+          dbLastRefreshAt: SYNTHETIC_SNAPSHOT.dbLastRefreshAt,
+          privateAvailable: true,
+          accounts: SYNTHETIC_SNAPSHOT.accounts,
+          groups: SYNTHETIC_SNAPSHOT.groups,
+          competitions: SYNTHETIC_SNAPSHOT.competitions,
+          gpuPool: { ok: false, error: 'URLError: connection refused', leases: [] },
+          ledger: { ok: false, error: 'ledger_not_found', entries: [] }
+        }),
+        stderr: ''
+      }),
+      () => 1_765_000_000_000
+    )
+    assert.equal(snap.ok, true)
+    assert.equal(snap.competitions.length, 4)
+    assert.equal(snap.optimization?.gpuPool?.ok, false)
+    assert.equal(snap.optimization?.ledger?.ok, false)
   })
 })

@@ -29,6 +29,99 @@ export interface PluginSettings {
   dbUsername: string
   defaultAccountScope: DefaultAccountScope
   defaultAccount: string
+  enableOptimizationTracking: boolean
+  gpuPoolOwner: string
+  gpuPoolApiUrl: string
+  orcaBotName: string
+  experimentLedgerPath: string
+}
+
+export type OrcaItemStatus =
+  | 'in-progress'
+  | 'waiting'
+  | 'needs-you'
+  | 'planned'
+  | 'done'
+  | 'canceled'
+  | string
+
+export interface GpuLeaseRecord {
+  server: string
+  gpuIndex: number
+  gpuModel?: string
+  utilPercent?: number | null
+  memUsedMb?: number | null
+  memTotalMb?: number | null
+  tempC?: number | null
+  powerW?: number | null
+  taskName: string
+  leaseId?: string
+  ttlRemainingSec?: number | null
+  createdAt?: string | null
+  matchedSlug?: string | null
+}
+
+export interface OrcaItemSummary {
+  number: number
+  status: OrcaItemStatus
+  title: string
+  waitText?: string | null
+  waitAt?: number | null
+  activeWorkers: number
+  matchedSlug?: string | null
+}
+
+export interface ExperimentLedgerEntry {
+  ts: string
+  status: string
+  hardware?: string | null
+  summary: string
+  cvScore?: number | null
+  baselineScore?: number | null
+  matchedSlug?: string | null
+}
+
+export interface CompetitionGpuSummary {
+  count: number
+  modelSummary: string
+  machineSpec: string
+  avgUtilPercent: number | null
+  leases: GpuLeaseRecord[]
+}
+
+export interface CompetitionOptimizationView {
+  gpu: CompetitionGpuSummary | null
+  items: OrcaItemSummary[]
+  primaryItem: OrcaItemSummary | null
+  ledger: ExperimentLedgerEntry[]
+  hasActiveGpu: boolean
+  hasActiveItem: boolean
+  isRunning: boolean
+}
+
+export interface OptimizationTrackingSnapshot {
+  enabled: boolean
+  sampledAt: number
+  gpuPool: {
+    ok: boolean
+    error?: string | null
+    sampledAt?: number | null
+    ownerFilter?: string
+    activeLeaseCount: number
+    leases: GpuLeaseRecord[]
+    unmatchedLeases: GpuLeaseRecord[]
+  } | null
+  orcaItems: {
+    ok: boolean
+    error?: string | null
+    botName: string
+    items: OrcaItemSummary[]
+  } | null
+  ledger: {
+    ok: boolean
+    error?: string | null
+    bySlug: Record<string, ExperimentLedgerEntry[]>
+  } | null
 }
 
 export interface SshRoute {
@@ -179,6 +272,7 @@ export interface KaggleBoardSnapshot {
   accounts: KaggleAccount[]
   groups: CompetitionGroup[]
   competitions: CompetitionRecord[]
+  optimization?: OptimizationTrackingSnapshot | null
 }
 
 export interface FilterState {
@@ -190,6 +284,7 @@ export interface FilterState {
   accountId: string
   search: string
   sortBy: SortKey
+  onlyRunning?: boolean
 }
 
 export interface DeadlineInfo {
@@ -328,6 +423,7 @@ export interface EvaluatedCompetition {
   top1: boolean
   top5: boolean
   top10: boolean
+  optimization?: CompetitionOptimizationView | null
 }
 
 export interface MedalCounts {

@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "kaggle-results-board",
   "name": "Kaggle Results Board",
-  "version": "0.3.1",
-  "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, with official-medal & approaching-deadline default sorting, 3-column OpenSOTA comparisons, native SVG iteration curves, medal cutoffs, and a compact status bar.",
+  "version": "0.4.0",
+  "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, integrated with live gpu-pool lease monitoring, bound Orca optimization item summaries, recent experiment ledger drawers, Only-Running filter, OpenSOTA comparisons, and native SVG iteration curves.",
   "author": {
     "name": "aprilvkuo",
     "url": "https://github.com/aprilvkuo"
@@ -84,7 +84,7 @@
         "title": "Silent refresh interval (seconds)",
         "description": "Background polling interval in seconds for status bar and open panels. Set to 0 to disable automatic refresh.",
         "type": "integer",
-        "default": 300,
+        "default": 120,
         "minimum": 0,
         "maximum": 3600
       },
@@ -146,6 +146,45 @@
         "type": "string",
         "default": "",
         "placeholder": "Auto (first non-test account)"
+      },
+      {
+        "key": "enableOptimizationTracking",
+        "title": "Enable GPU & optimization tracking",
+        "description": "Collect read-only active gpu-pool leases, bound Orca bot items, and recent experiment ledger entries alongside Kaggle results.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "gpuPoolOwner",
+        "title": "GPU pool owner filter",
+        "description": "Only show active gpu-pool leases owned by this user. Leave empty to include all active leases.",
+        "type": "string",
+        "default": "guohongjie",
+        "placeholder": "guohongjie"
+      },
+      {
+        "key": "gpuPoolApiUrl",
+        "title": "GPU pool API URL (loopback only)",
+        "description": "Remote loopback HTTP base URL for the gpu-pool status service. Token is read strictly from ~/.config/gpu-pool/config.json in memory and never exposed.",
+        "type": "string",
+        "default": "http://127.0.0.1:8601",
+        "placeholder": "http://127.0.0.1:8601"
+      },
+      {
+        "key": "orcaBotName",
+        "title": "Orca optimization bot name",
+        "description": "Local Orca bot name whose open items are matched to competitions via read-only orca bot item list.",
+        "type": "string",
+        "default": "rsi-kaggle",
+        "placeholder": "rsi-kaggle"
+      },
+      {
+        "key": "experimentLedgerPath",
+        "title": "Experiment ledger JSONL path",
+        "description": "Absolute path to the remote experiment ledger JSONL file (tail read-only, last ~200 lines).",
+        "type": "string",
+        "default": "/mnt/disk2/guohongjie_home/Projects/kaggle-auto/runs/.experiment-ledger.jsonl",
+        "placeholder": "/path/to/.experiment-ledger.jsonl"
       }
     ]
   }

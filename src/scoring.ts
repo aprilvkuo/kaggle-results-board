@@ -5,6 +5,8 @@ import type {
   BoardKind,
   BoardMode,
   CompetitionAccountView,
+  CompetitionGpuSummary,
+  CompetitionOptimizationView,
   CompetitionPhase,
   CompetitionRecord,
   DeadlineInfo,
@@ -13,7 +15,9 @@ import type {
   DefaultAccountScope,
   EvaluatedCompetition,
   EvaluatedIterationPoint,
+  ExperimentLedgerEntry,
   FilterState,
+  GpuLeaseRecord,
   IterationPointRaw,
   IterationSummary,
   KaggleAccount,
@@ -24,6 +28,8 @@ import type {
   MedalGapSummary,
   MedalTier,
   MedalTierGap,
+  OptimizationTrackingSnapshot,
+  OrcaItemSummary,
   ScoreDirection,
   SortKey,
   SotaComparison,
@@ -40,7 +46,8 @@ export const DEFAULT_FILTERS: FilterState = {
   boardMode: 'auto',
   accountId: 'all',
   search: '',
-  sortBy: 'official-deadline'
+  sortBy: 'official-deadline',
+  onlyRunning: false
 }
 
 const MEDAL_PRIORITY: Record<MedalTier, number> = {
@@ -1257,12 +1264,19 @@ export function sortEvaluatedCompetitions(
 export function filterAndEvaluateCompetitions(
   competitions: readonly CompetitionRecord[],
   filters: FilterState,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  optimization?: OptimizationTrackingSnapshot | null
 ): EvaluatedCompetition[] {
+  const optIndex = optimization?.enabled ? buildOptimizationIndex(optimization, competitions) : null
   const result: EvaluatedCompetition[] = []
   for (const comp of competitions) {
     if (!matchesOrthogonalFilters(comp, filters)) continue
+    const optView = optIndex ? (optIndex.get(comp.slug) ?? null) : null
+    if (filters.onlyRunning && !(optView && optView.isRunning)) continue
     const evaluated = evaluateCompetition(comp, filters.boardMode, filters.accountId, nowMs)
+    if (optView) {
+      evaluated.optimization = optView
+    }
     if (filters.accountId && filters.accountId !== 'all') {
       const entries = selectScopedEntries(comp, filters.accountId)
       const participated = entries.some((entry) =>
@@ -1538,6 +1552,12 @@ export function buildStatusBarSummary(
     `Top 分布：Top 1% ${kpi.top1} · Top 5% ${kpi.top5} · Top 10% ${kpi.top10}`,
     `命中比赛：${kpi.matchedCompetitions} 场（进行中 ${kpi.activeCount} / 已结束 ${kpi.closedCount}）`
   ]
+  if (snapshot.optimization?.enabled && snapshot.optimization.gpuPool?.ok) {
+    const gpuCount = snapshot.optimization.gpuPool.activeLeaseCount
+    if (gpuCount > 0) {
+      tooltipLines.push(`我方活跃算力：${gpuCount} 张 GPU 在训`)
+    }
+  }
   if (snapshot.stale && snapshot.error) {
     tooltipLines.push(`最近同步异常（展示缓存）：${snapshot.error}`)
   }
@@ -1578,4 +1598,362 @@ export function formatRankDelta(deltaRank: number | null | undefined): string {
 export function clampInteger(value: unknown, fallback: number, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return Math.max(min, Math.min(max, Math.round(value)))
+}
+
+// ===== Optimization Tracking: Dual-Track Slug Mapping & GPU Aggregation =====
+
+export interface CompetitionAliasRule {
+  slug: string
+  aliases: readonly string[]
+  /** When true, require all words/tokens in `requireAll` alongside any alias. */
+  requireAlso?: readonly string[]
+  /** When set, reject if text contains any of these tokens. */
+  excludeIf?: readonly string[]
+}
+
+export const COMPETITION_ALIAS_RULES: readonly CompetitionAliasRule[] = [
+  {
+    slug: 'enveda-CASMI26-molecule-id-mass-spectra',
+    aliases: ['enveda', 'casmi26', 'casmi-26']
+  },
+  {
+    slug: 'santa-2026',
+    aliases: ['santa-2026', 'santa', 'triwalk']
+  },
+  {
+    slug: 'google-verifiable-quantum-circuit-compilation',
+    aliases: ['quantum-circuit-compilation', 'quantum', 'dfthc', 'vqcc']
+  },
+  {
+    slug: 'name-that-llm',
+    aliases: ['name-that-llm', 'name_that_llm', 'ntl']
+  },
+  {
+    slug: 'generalist-gaming-agent',
+    aliases: ['generalist-gaming-agent', 'generalist-gaming', 'gga', 'gaming']
+  },
+  {
+    slug: 'squares-in-squares',
+    aliases: ['squares-in-squares', 'squares_in_squares', 'squares']
+  },
+  {
+    slug: 'neurips-2026-smart-buildings',
+    aliases: ['neurips-2026-smart-buildings', 'smart-buildings', 'smart_buildings', 'smartbuildings']
+  },
+  {
+    slug: 'low-cost-motor-imagery-decoding-for-rehab-cross-subject',
+    aliases: ['motor-imagery', 'motor_imagery', 'rehab'],
+    requireAlso: ['cross']
+  },
+  {
+    slug: 'low-cost-motor-imagery-decoding-for-rehab',
+    aliases: ['motor-imagery', 'motor_imagery', 'rehab'],
+    excludeIf: ['cross']
+  },
+  {
+    slug: 'climx-main-track',
+    aliases: ['climx-main-track', 'climx']
+  },
+  {
+    slug: 'one-dollar',
+    aliases: ['one-dollar', 'one_dollar', 'onedollar']
+  }
+]
+
+const ACTIVE_ORCA_ITEM_STATUSES = new Set(['in-progress', 'waiting', 'needs-you'])
+
+const ORCA_ITEM_STATUS_PRIORITY: Record<string, number> = {
+  'needs-you': 0,
+  'in-progress': 1,
+  waiting: 2,
+  planned: 3
+}
+
+export function isActiveOrcaItemStatus(status: string | null | undefined): boolean {
+  if (!status) return false
+  return ACTIVE_ORCA_ITEM_STATUSES.has(status.trim().toLowerCase())
+}
+
+export function normalizeServerName(raw: string | null | undefined): string {
+  const s = (raw || '').trim()
+  if (!s || s.toLowerCase() === 'local') return 'gpu3'
+  return s
+}
+
+export function compactGpuModel(raw: string | null | undefined): string {
+  const s = (raw || '').trim()
+  if (!s) return 'GPU'
+  const dcMatch = s.match(/\b([AHLB]\d{2,3}S?|\bA\d{4}\b)/i)
+  if (dcMatch) return dcMatch[1].toUpperCase()
+  const rtxMatch = s.match(/\bRTX\s*(?:PRO\s*)?(\d{4}(?:\s*Ti|\s*SUPER)?)\b/i)
+  if (rtxMatch) return rtxMatch[1].replace(/\s+/g, '')
+  const legacyMatch = s.match(/\b(V100|T4|P100|P40|K80)\b/i)
+  if (legacyMatch) return legacyMatch[1].toUpperCase()
+  const cleaned = s
+    .replace(/^NVIDIA\s+/i, '')
+    .replace(/^GeForce\s+/i, '')
+    .replace(/^Tesla\s+/i, '')
+    .trim()
+  return (cleaned.split(/[\s-]+/)[0] || 'GPU').slice(0, 12)
+}
+
+export function compressGpuIndices(indices: readonly number[]): string {
+  const unique = Array.from(
+    new Set(indices.filter((n) => Number.isInteger(n) && n >= 0))
+  ).sort((a, b) => a - b)
+  if (unique.length === 0) return ''
+
+  const parts: string[] = []
+  let start = unique[0]
+  let end = unique[0]
+
+  const flush = () => {
+    if (end - start >= 2) {
+      parts.push(`${start}-${end}`)
+    } else if (end > start) {
+      parts.push(`${start},${end}`)
+    } else {
+      parts.push(`${start}`)
+    }
+  }
+
+  for (let i = 1; i < unique.length; i += 1) {
+    const cur = unique[i]
+    if (cur === end + 1) {
+      end = cur
+    } else {
+      flush()
+      start = cur
+      end = cur
+    }
+  }
+  flush()
+  return parts.join(',')
+}
+
+export function summarizeCompetitionGpus(
+  leases: readonly GpuLeaseRecord[]
+): CompetitionGpuSummary | null {
+  if (!leases || leases.length === 0) return null
+
+  const sortedLeases = [...leases].sort((a, b) => {
+    const sa = normalizeServerName(a.server)
+    const sb = normalizeServerName(b.server)
+    const cmp = sa.localeCompare(sb, undefined, { numeric: true })
+    if (cmp !== 0) return cmp
+    return a.gpuIndex - b.gpuIndex
+  })
+
+  const byServer = new Map<string, number[]>()
+  const modelCounts = new Map<string, number>()
+  let utilSum = 0
+  let utilCount = 0
+
+  for (const lease of sortedLeases) {
+    const srv = normalizeServerName(lease.server)
+    const arr = byServer.get(srv)
+    if (arr) arr.push(lease.gpuIndex)
+    else byServer.set(srv, [lease.gpuIndex])
+
+    const model = compactGpuModel(lease.gpuModel)
+    modelCounts.set(model, (modelCounts.get(model) ?? 0) + 1)
+
+    if (typeof lease.utilPercent === 'number' && Number.isFinite(lease.utilPercent)) {
+      utilSum += lease.utilPercent
+      utilCount += 1
+    }
+  }
+
+  const machineSpec = Array.from(byServer.entries())
+    .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+    .map(([srv, idxs]) => `${srv}:${compressGpuIndices(idxs)}`)
+    .join(' · ')
+
+  const modelParts = Array.from(modelCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([model, count]) => `${count}×${model}`)
+
+  return {
+    count: sortedLeases.length,
+    modelSummary: modelParts.join('+'),
+    machineSpec,
+    avgUtilPercent: utilCount > 0 ? Math.round(utilSum / utilCount) : null,
+    leases: sortedLeases
+  }
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function hasTokenMatch(lowerText: string, alias: string): boolean {
+  const token = alias.toLowerCase()
+  if (!token) return false
+  if (token.length <= 4) {
+    const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(token)}(?:$|[^a-z0-9])`, 'i')
+    return re.test(lowerText)
+  }
+  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(token)}(?:$|[^a-z0-9]|\\d)`, 'i')
+  return re.test(lowerText) || lowerText.includes(token)
+}
+
+/**
+ * Resolve a competition slug from free text (GPU lease task_name, ledger competition field, or item title).
+ * Priority:
+ * 1. Exact case-insensitive substring match against known competition slugs (longest slug first).
+ * 2. Built-in alias table constrained to known competition slugs (or returning canonical slug when knownSlugs is empty).
+ */
+export function matchCompetitionSlugFromText(
+  text: string | null | undefined,
+  knownSlugs: readonly string[]
+): string | null {
+  const raw = (text || '').trim()
+  if (!raw) return null
+  const lower = raw.toLowerCase()
+
+  const slugByLower = new Map<string, string>()
+  for (const s of knownSlugs) {
+    slugByLower.set(s.toLowerCase(), s)
+  }
+
+  // Exact full match first
+  const exact = slugByLower.get(lower)
+  if (exact) return exact
+
+  // Longest known slug substring match
+  const sortedSlugs = [...knownSlugs].sort((a, b) => b.length - a.length)
+  for (const slug of sortedSlugs) {
+    if (slug.length >= 4 && lower.includes(slug.toLowerCase())) {
+      return slug
+    }
+  }
+
+  // Built-in alias rules
+  for (const rule of COMPETITION_ALIAS_RULES) {
+    const targetSlug =
+      knownSlugs.length > 0 ? slugByLower.get(rule.slug.toLowerCase()) ?? null : rule.slug
+    if (!targetSlug) continue
+
+    const matchedAlias = rule.aliases.some((alias) => hasTokenMatch(lower, alias))
+    if (!matchedAlias) continue
+
+    if (rule.requireAlso && !rule.requireAlso.every((req) => lower.includes(req.toLowerCase()))) {
+      continue
+    }
+    if (rule.excludeIf && rule.excludeIf.some((ex) => lower.includes(ex.toLowerCase()))) {
+      continue
+    }
+    return targetSlug
+  }
+
+  return null
+}
+
+/**
+ * Resolve a competition slug for an Orca bot item.
+ * Priority:
+ * 1. Explicit `comp: <slug>` metadata on the first header line of `description`.
+ * 2. Fallback to `title` via slug/alias matching (never scanning full description body to avoid false binds).
+ */
+export function matchCompetitionSlugForItem(
+  description: string | null | undefined,
+  title: string | null | undefined,
+  knownSlugs: readonly string[]
+): string | null {
+  const firstLine = (description || '').split(/\r?\n/, 1)[0] || ''
+  const compMatch = firstLine.match(/\bcomp\s*:\s*([A-Za-z0-9._-]+)/i)
+  if (compMatch && compMatch[1]) {
+    const candidate = compMatch[1].trim()
+    const resolved = matchCompetitionSlugFromText(candidate, knownSlugs)
+    if (resolved) return resolved
+    // If candidate isn't in knownSlugs (e.g., new competition not yet synced), return null when knownSlugs is provided
+    if (knownSlugs.length === 0) return candidate
+  }
+
+  return matchCompetitionSlugFromText(title, knownSlugs)
+}
+
+export function pickPrimaryOrcaItem(items: readonly OrcaItemSummary[]): OrcaItemSummary | null {
+  if (!items || items.length === 0) return null
+  const sorted = [...items].sort((a, b) => {
+    const pa = ORCA_ITEM_STATUS_PRIORITY[String(a.status || '').toLowerCase()] ?? 9
+    const pb = ORCA_ITEM_STATUS_PRIORITY[String(b.status || '').toLowerCase()] ?? 9
+    if (pa !== pb) return pa - pb
+    if (a.activeWorkers !== b.activeWorkers) return b.activeWorkers - a.activeWorkers
+    return b.number - a.number
+  })
+  return sorted[0] ?? null
+}
+
+export function buildOptimizationIndex(
+  optimization: OptimizationTrackingSnapshot | null | undefined,
+  competitions?: readonly CompetitionRecord[]
+): Map<string, CompetitionOptimizationView> {
+  const map = new Map<string, CompetitionOptimizationView>()
+  if (!optimization || !optimization.enabled) return map
+
+  const knownSlugs = competitions ? competitions.map((c) => c.slug) : []
+  const leasesBySlug = new Map<string, GpuLeaseRecord[]>()
+  const itemsBySlug = new Map<string, OrcaItemSummary[]>()
+  const ledgerBySlug = new Map<string, ExperimentLedgerEntry[]>()
+
+  if (optimization.gpuPool?.leases) {
+    for (const lease of optimization.gpuPool.leases) {
+      const slug =
+        lease.matchedSlug ||
+        (knownSlugs.length > 0 ? matchCompetitionSlugFromText(lease.taskName, knownSlugs) : null)
+      if (!slug) continue
+      const arr = leasesBySlug.get(slug)
+      if (arr) arr.push(lease)
+      else leasesBySlug.set(slug, [lease])
+    }
+  }
+
+  if (optimization.orcaItems?.items) {
+    for (const item of optimization.orcaItems.items) {
+      const slug =
+        item.matchedSlug ||
+        (knownSlugs.length > 0 ? matchCompetitionSlugFromText(item.title, knownSlugs) : null)
+      if (!slug) continue
+      const arr = itemsBySlug.get(slug)
+      if (arr) arr.push(item)
+      else itemsBySlug.set(slug, [item])
+    }
+  }
+
+  if (optimization.ledger?.bySlug) {
+    for (const [slug, entries] of Object.entries(optimization.ledger.bySlug)) {
+      if (Array.isArray(entries) && entries.length > 0) {
+        ledgerBySlug.set(slug, entries)
+      }
+    }
+  }
+
+  const allSlugs = new Set<string>([
+    ...leasesBySlug.keys(),
+    ...itemsBySlug.keys(),
+    ...ledgerBySlug.keys()
+  ])
+
+  for (const slug of allSlugs) {
+    const leases = leasesBySlug.get(slug) ?? []
+    const items = itemsBySlug.get(slug) ?? []
+    const ledger = ledgerBySlug.get(slug) ?? []
+    const gpu = summarizeCompetitionGpus(leases)
+    const primaryItem = pickPrimaryOrcaItem(items)
+    const hasActiveGpu = leases.length > 0
+    const hasActiveItem = items.some((it) => isActiveOrcaItemStatus(it.status))
+
+    map.set(slug, {
+      gpu,
+      items,
+      primaryItem,
+      ledger,
+      hasActiveGpu,
+      hasActiveItem,
+      isRunning: hasActiveGpu || hasActiveItem
+    })
+  }
+
+  return map
 }

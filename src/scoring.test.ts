@@ -1,8 +1,11 @@
 import { assert, describe, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
+  buildOptimizationIndex,
   buildSparkline,
   buildStatusBarSummary,
+  compactGpuModel,
+  compressGpuIndices,
   compressIterationPoints,
   computeAccountSummaries,
   computeIterationSummary,
@@ -12,7 +15,12 @@ import {
   computeDeadlineInfo,
   DEFAULT_FILTERS,
   evaluateCompetition,
+  isActiveOrcaItemStatus,
+  matchCompetitionSlugForItem,
+  matchCompetitionSlugFromText,
+  normalizeServerName,
   sortEvaluatedCompetitions,
+  summarizeCompetitionGpus,
   filterAndEvaluateCompetitions,
   medalForRank,
   medalThresholds,
@@ -20,7 +28,13 @@ import {
   resolveDefaultAccountFilter,
   resolvePrimaryAccount
 } from './scoring'
-import type { CompetitionRecord, IterationPointRaw, KaggleAccount } from './types'
+import type {
+  CompetitionRecord,
+  GpuLeaseRecord,
+  IterationPointRaw,
+  KaggleAccount,
+  OptimizationTrackingSnapshot
+} from './types'
 
 describe('medalThresholds & medalForRank (Kaggle Progression parity)', () => {
   test('matches integer floor boundaries across all four team-count tiers', () => {
@@ -686,5 +700,187 @@ describe('v0.3.0 official-deadline default sorting, deadline countdown & structu
     assert.equal(beatLower.surpassed, true)
     assert.equal(beatLower.deltaText, '-0.013')
     assert.ok((beatLower.advantageDelta ?? 0) > 0)
+  })
+})
+
+describe('v0.4.0 optimization tracking: dual-track mapping, GPU aggregation & onlyRunning filter', () => {
+  test('normalizes server names, extracts compact GPU models, and compresses consecutive GPU index ranges', () => {
+    assert.equal(normalizeServerName('local'), 'gpu3')
+    assert.equal(normalizeServerName('LOCAL'), 'gpu3')
+    assert.equal(normalizeServerName('gpu16'), 'gpu16')
+
+    assert.equal(compactGpuModel('NVIDIA A100-SXM4-80GB'), 'A100')
+    assert.equal(compactGpuModel('NVIDIA H100 80GB HBM3'), 'H100')
+    assert.equal(compactGpuModel('NVIDIA GeForce RTX 3090'), '3090')
+    assert.equal(compactGpuModel('NVIDIA L40S'), 'L40S')
+
+    assert.equal(compressGpuIndices([4, 6]), '4,6')
+    assert.equal(compressGpuIndices([2, 3, 4, 5, 6, 7]), '2-7')
+    assert.equal(compressGpuIndices([1, 2, 3, 4]), '1-4')
+    assert.equal(compressGpuIndices([0, 1, 2, 3, 5, 7]), '0-3,5,7')
+    assert.equal(compressGpuIndices([4, 5]), '4,5')
+
+    const leases: GpuLeaseRecord[] = [
+      { server: 'gpu81', gpuIndex: 2, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 92, taskName: 'santa-g2' },
+      { server: 'local', gpuIndex: 6, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 88, taskName: 'santa-g6' },
+      { server: 'local', gpuIndex: 4, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 94, taskName: 'santa-g4' },
+      { server: 'gpu16', gpuIndex: 2, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 80, taskName: 'santa-16-2' },
+      { server: 'gpu16', gpuIndex: 3, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 90, taskName: 'santa-16-3' },
+      { server: 'gpu16', gpuIndex: 4, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 98, taskName: 'santa-16-4' },
+      { server: 'gpu81', gpuIndex: 1, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 100, taskName: 'santa-g1' },
+      { server: 'gpu81', gpuIndex: 3, gpuModel: 'NVIDIA A100-SXM4-80GB', utilPercent: 94, taskName: 'santa-g3' }
+    ]
+    const summary = summarizeCompetitionGpus(leases)
+    assert.ok(summary)
+    assert.equal(summary.count, 8)
+    assert.equal(summary.modelSummary, '8×A100')
+    assert.equal(summary.machineSpec, 'gpu3:4,6 · gpu16:2-4 · gpu81:1-3')
+    assert.equal(summary.avgUtilPercent, 92)
+  })
+
+  test('maps competition slugs via comp: metadata, exact slug substring, alias table & rehab cross-subject distinction', () => {
+    const slugs = [
+      'enveda-CASMI26-molecule-id-mass-spectra',
+      'santa-2026',
+      'google-verifiable-quantum-circuit-compilation',
+      'name-that-llm',
+      'generalist-gaming-agent',
+      'squares-in-squares',
+      'neurips-2026-smart-buildings',
+      'low-cost-motor-imagery-decoding-for-rehab',
+      'low-cost-motor-imagery-decoding-for-rehab-cross-subject',
+      'climx-main-track',
+      'one-dollar'
+    ]
+
+    assert.equal(
+      matchCompetitionSlugFromText('enveda-v3gold-wave2-gpu0', slugs),
+      'enveda-CASMI26-molecule-id-mass-spectra'
+    )
+    assert.equal(matchCompetitionSlugFromText('santa-triwalk-v3-gpu81-g1', slugs), 'santa-2026')
+    assert.equal(
+      matchCompetitionSlugFromText('dfthc-v52-gpu5', slugs),
+      'google-verifiable-quantum-circuit-compilation'
+    )
+    assert.equal(
+      matchCompetitionSlugFromText('quantum-circuit-compilation', slugs),
+      'google-verifiable-quantum-circuit-compilation'
+    )
+    assert.equal(matchCompetitionSlugFromText('ntl-logprob-5fold', slugs), 'name-that-llm')
+    // Ensure short alias does not false-match inside unrelated words
+    assert.equal(matchCompetitionSlugFromText('gentle-monthly-job', slugs), null)
+    assert.equal(matchCompetitionSlugFromText('gga-cpu-gold-v2', slugs), 'generalist-gaming-agent')
+    assert.equal(
+      matchCompetitionSlugFromText('rehab-cross-subject-eeg', slugs),
+      'low-cost-motor-imagery-decoding-for-rehab-cross-subject'
+    )
+    assert.equal(
+      matchCompetitionSlugFromText('rehab-single-subject-eeg', slugs),
+      'low-cost-motor-imagery-decoding-for-rehab'
+    )
+    assert.equal(matchCompetitionSlugFromText('unrelated-custom-job', slugs), null)
+
+    // Orca Item binding: prefers first-line `comp:` metadata, falls back to title, ignores body mentions
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'depends_on: none | priority: P0 | comp: enveda-CASMI26-molecule-id-mass-spectra\nbody...',
+        '[P0] Generic Title',
+        slugs
+      ),
+      'enveda-CASMI26-molecule-id-mass-spectra'
+    )
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'depends_on: none | priority: P2 | track: rsi\nMentions enveda in line 2 only',
+        '[P2] Dashboard calibration helper',
+        slugs
+      ),
+      null
+    )
+    assert.equal(isActiveOrcaItemStatus('waiting'), true)
+    assert.equal(isActiveOrcaItemStatus('in-progress'), true)
+    assert.equal(isActiveOrcaItemStatus('needs-you'), true)
+    assert.equal(isActiveOrcaItemStatus('planned'), false)
+  })
+
+  test('filters competitions orthogonally with onlyRunning (active GPU OR active Orca item)', () => {
+    const opt: OptimizationTrackingSnapshot = {
+      enabled: true,
+      sampledAt: 1_765_000_000_000,
+      gpuPool: {
+        ok: true,
+        sampledAt: 1_765_000_000_000,
+        activeLeaseCount: 2,
+        leases: [
+          {
+            server: 'gpu3',
+            gpuIndex: 0,
+            gpuModel: 'NVIDIA A100-SXM4-80GB',
+            utilPercent: 95,
+            taskName: 'demo-active-nlp-train',
+            matchedSlug: 'demo-active-nlp'
+          }
+        ],
+        unmatchedLeases: [
+          {
+            server: 'gpu3',
+            gpuIndex: 7,
+            gpuModel: 'NVIDIA A100-SXM4-80GB',
+            utilPercent: 50,
+            taskName: 'adhoc-sandbox-run'
+          }
+        ]
+      },
+      orcaItems: {
+        ok: true,
+        botName: 'demo-bot',
+        items: [
+          {
+            number: 5,
+            status: 'waiting',
+            title: 'Waiting optimization item',
+            waitText: 'Wait until next gate',
+            activeWorkers: 0,
+            matchedSlug: 'demo-gold-tabular'
+          },
+          {
+            number: 99,
+            status: 'planned',
+            title: 'Planned only item',
+            activeWorkers: 0,
+            matchedSlug: 'demo-paper-nolb'
+          }
+        ]
+      },
+      ledger: { ok: true, bySlug: {} }
+    }
+
+    const idx = buildOptimizationIndex(opt, SYNTHETIC_SNAPSHOT.competitions)
+    assert.equal(idx.get('demo-active-nlp')?.isRunning, true)
+    assert.equal(idx.get('demo-gold-tabular')?.isRunning, true)
+    assert.equal(idx.get('demo-paper-nolb')?.isRunning, false)
+
+    const runningOnly = filterAndEvaluateCompetitions(
+      SYNTHETIC_SNAPSHOT.competitions,
+      { ...DEFAULT_FILTERS, accountId: 'all', onlyRunning: true },
+      Date.parse('2026-12-09T00:00:00Z'),
+      opt
+    )
+    assert.deepEqual(
+      runningOnly.map((x) => x.comp.slug),
+      ['demo-active-nlp', 'demo-gold-tabular']
+    )
+
+    // Orthogonal combination: onlyRunning + phase='active'
+    const runningActive = filterAndEvaluateCompetitions(
+      SYNTHETIC_SNAPSHOT.competitions,
+      { ...DEFAULT_FILTERS, accountId: 'all', onlyRunning: true, phase: 'active' },
+      Date.parse('2026-12-09T00:00:00Z'),
+      opt
+    )
+    assert.deepEqual(
+      runningActive.map((x) => x.comp.slug),
+      ['demo-active-nlp']
+    )
   })
 })

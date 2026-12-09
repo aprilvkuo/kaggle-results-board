@@ -4,10 +4,14 @@ import './protocol'
 import {
   buildExecEnv,
   collectKaggleSnapshot,
+  collectOrcaBotItems,
   defaultExecRunner,
+  enforceSnapshotPayloadBudget,
+  sanitizeLoopbackHttpUrl,
+  sanitizeOrcaBotName,
   type CommandExecFn
 } from './probe'
-import { buildStatusBarSummary, clampInteger } from './scoring'
+import { buildStatusBarSummary, clampInteger, matchCompetitionSlugFromText } from './scoring'
 import type {
   DefaultAccountScope,
   KaggleBoardSnapshot,
@@ -27,12 +31,17 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   sshHosts: 'gpu3_ali,gpu3',
   dbPath: '/mnt/disk2/guohongjie_home/Projects/kaggle_dashboard/data/dashboard.db',
   dashboardUrl: 'https://kaggle.egguo.com',
-  refreshIntervalSec: 300,
+  refreshIntervalSec: 120,
   sshTimeoutSec: 12,
   statusBarMode: 'summary',
   dbUsername: '',
   defaultAccountScope: 'primary',
-  defaultAccount: ''
+  defaultAccount: '',
+  enableOptimizationTracking: true,
+  gpuPoolOwner: 'guohongjie',
+  gpuPoolApiUrl: 'http://127.0.0.1:8601',
+  orcaBotName: 'rsi-kaggle',
+  experimentLedgerPath: '/mnt/disk2/guohongjie_home/Projects/kaggle-auto/runs/.experiment-ledger.jsonl'
 }
 
 export interface WorkerDeps {
@@ -60,6 +69,13 @@ function sanitizeUrl(raw: unknown, fallback: string): string {
   return fallback
 }
 
+function sanitizePath(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.replace(/[\r\n\0]/g, '').trim()
+  if (!trimmed) return ''
+  return trimmed.startsWith('/') ? trimmed : fallback
+}
+
 export async function readPluginSettings(orca: OrcaWorkerApi): Promise<PluginSettings> {
   try {
     const [
@@ -71,7 +87,12 @@ export async function readPluginSettings(orca: OrcaWorkerApi): Promise<PluginSet
       statusBarMode,
       dbUsername,
       defaultAccountScope,
-      defaultAccount
+      defaultAccount,
+      enableOptimizationTracking,
+      gpuPoolOwner,
+      gpuPoolApiUrl,
+      orcaBotName,
+      experimentLedgerPath
     ] = await Promise.all([
       orca.settings.get('sshHosts'),
       orca.settings.get('dbPath'),
@@ -81,7 +102,12 @@ export async function readPluginSettings(orca: OrcaWorkerApi): Promise<PluginSet
       orca.settings.get('statusBarMode'),
       orca.settings.get('dbUsername'),
       orca.settings.get('defaultAccountScope'),
-      orca.settings.get('defaultAccount')
+      orca.settings.get('defaultAccount'),
+      orca.settings.get('enableOptimizationTracking'),
+      orca.settings.get('gpuPoolOwner'),
+      orca.settings.get('gpuPoolApiUrl'),
+      orca.settings.get('orcaBotName'),
+      orca.settings.get('experimentLedgerPath')
     ])
 
     return {
@@ -101,7 +127,21 @@ export async function readPluginSettings(orca: OrcaWorkerApi): Promise<PluginSet
       statusBarMode: parseStatusBarMode(statusBarMode),
       dbUsername: typeof dbUsername === 'string' ? dbUsername.trim() : '',
       defaultAccountScope: parseDefaultAccountScope(defaultAccountScope),
-      defaultAccount: typeof defaultAccount === 'string' ? defaultAccount.trim() : ''
+      defaultAccount: typeof defaultAccount === 'string' ? defaultAccount.trim() : '',
+      enableOptimizationTracking:
+        typeof enableOptimizationTracking === 'boolean'
+          ? enableOptimizationTracking
+          : DEFAULT_SETTINGS.enableOptimizationTracking,
+      gpuPoolOwner:
+        typeof gpuPoolOwner === 'string'
+          ? gpuPoolOwner.replace(/[\r\n\0]/g, '').trim().slice(0, 64)
+          : DEFAULT_SETTINGS.gpuPoolOwner,
+      gpuPoolApiUrl: sanitizeLoopbackHttpUrl(gpuPoolApiUrl, DEFAULT_SETTINGS.gpuPoolApiUrl),
+      orcaBotName: sanitizeOrcaBotName(orcaBotName, DEFAULT_SETTINGS.orcaBotName),
+      experimentLedgerPath:
+        experimentLedgerPath === undefined
+          ? DEFAULT_SETTINGS.experimentLedgerPath
+          : sanitizePath(experimentLedgerPath, DEFAULT_SETTINGS.experimentLedgerPath)
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
@@ -137,7 +177,12 @@ function settingsKey(s: PluginSettings): string {
     s.statusBarMode,
     s.dbUsername,
     s.defaultAccountScope,
-    s.defaultAccount
+    s.defaultAccount,
+    s.enableOptimizationTracking,
+    s.gpuPoolOwner,
+    s.gpuPoolApiUrl,
+    s.orcaBotName,
+    s.experimentLedgerPath
   ])
 }
 
@@ -227,11 +272,50 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
     let run: Promise<KaggleBoardSnapshot> | null = null
     run = (async () => {
       try {
-        const fresh = await collectKaggleSnapshot(settings, runner, now)
+        const orcaItemsPromise = settings.enableOptimizationTracking
+          ? resolveOrcaBinary()
+              .then((orcaBin) =>
+                collectOrcaBotItems(orcaBin, settings.orcaBotName, [], runner, 4000)
+              )
+              .catch(() => null)
+          : Promise.resolve(null)
+
+        const [fresh, orcaItems] = await Promise.all([
+          collectKaggleSnapshot(settings, runner, now),
+          orcaItemsPromise
+        ])
+
+        if (fresh.ok && settings.enableOptimizationTracking) {
+          const knownSlugs = fresh.competitions.map((c) => c.slug)
+          const mergedItems = orcaItems
+            ? {
+                ok: orcaItems.ok,
+                ...(orcaItems.error ? { error: orcaItems.error } : {}),
+                botName: orcaItems.botName,
+                items: orcaItems.items.map((it) => {
+                  if (it.matchedSlug && knownSlugs.includes(it.matchedSlug)) return it
+                  const rematched = it.matchedSlug
+                    ? matchCompetitionSlugFromText(it.matchedSlug, knownSlugs)
+                    : matchCompetitionSlugFromText(it.title, knownSlugs)
+                  if (rematched) return { ...it, matchedSlug: rematched }
+                  const { matchedSlug: _drop, ...rest } = it
+                  return rest
+                })
+              }
+            : null
+          fresh.optimization = {
+            enabled: true,
+            sampledAt: fresh.optimization?.sampledAt ?? fresh.collectedAt,
+            gpuPool: fresh.optimization?.gpuPool ?? null,
+            orcaItems: mergedItems,
+            ledger: fresh.optimization?.ledger ?? null
+          }
+        }
+
         let effective: KaggleBoardSnapshot
 
         if (fresh.ok) {
-          effective = toStrictJson(fresh)
+          effective = toStrictJson(enforceSnapshotPayloadBudget(fresh))
           lastGoodSnapshot = effective
         } else if (lastGoodSnapshot) {
           effective = toStrictJson({
