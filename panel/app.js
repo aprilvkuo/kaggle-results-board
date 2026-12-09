@@ -3288,7 +3288,7 @@
                 const oValParts = []
                 if (oAcc.rank !== null) oValParts.push(`#${formatInt(oAcc.rank)}`)
                 if (oAcc.bestScore !== null) oValParts.push(formatCompactScore(oAcc.bestScore))
-                const shortName = formatAccountShortName(oAcc.accountName, 6)
+                const shortName = formatAccountShortName(oAcc.accountName, 5)
                 const oDeltaHtml = renderOverviewDeltaSpan(overallSotaComparison)
                 allLineHtml = `
                   <div class="krb-ov-tline" title="${escapeHtml(`全账号最优: ${oAcc.accountName}`)}">

@@ -1649,6 +1649,12 @@ html, body {
   line-height: 1.38;
 }
 
+.krb-ledger-head .krb-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .krb-ledger-score {
   margin-left: auto;
   font-size: 10px;
@@ -1771,9 +1777,9 @@ html, body {
   font-size: 10.5px;
 }
 
-.krb-ov-w1 { width: 33%; }
-.krb-ov-w2 { width: 43%; }
-.krb-ov-w3 { width: 24%; }
+.krb-ov-w1 { width: 31%; }
+.krb-ov-w2 { width: 46%; }
+.krb-ov-w3 { width: 23%; }
 
 .krb-ov-table th {
   text-align: left;
@@ -1948,9 +1954,7 @@ html, body {
   font-weight: 600;
   color: var(--krb-fg);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .krb-ov-who {
@@ -1959,7 +1963,8 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 48px;
+  max-width: 42px;
+  min-width: 0;
   flex-shrink: 1;
 }
 
