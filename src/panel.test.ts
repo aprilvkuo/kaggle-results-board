@@ -420,7 +420,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     assert.match(openHtml, /data-comp-slug="demo-active-nlp"/)
     assert.match(openHtml, /role="button"/)
     assert.match(openHtml, /tabindex="0"/)
-    assert.match(openHtml, /Kaggle Board v0\.6\.1/)
+    assert.match(openHtml, /Kaggle Board v0\.7\.0/)
 
     // Collapsed overview table hides <table> and shows expand toggle
     const collapsedHtml = panelApp.renderBoardHtml(
@@ -513,7 +513,7 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
       contributes: { panels: Array<{ ui: string; entry: string }> }
     }
 
-    assert.equal(manifest.version, '0.6.1')
+    assert.equal(manifest.version, '0.7.0')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -675,4 +675,41 @@ describe('HTML panel (v0.3.0): parity, prefs v3, XSS safety, SVG chart & CSP com
     )
     assert.match(htmlPeerSingle, /选定账号/)
   })
+
+  test('renders v0.7.0 dark minimal UI tokens, Plausible row bars, 3px medal scale & zero inline styles', () => {
+    const nowMs = Date.parse('2026-12-09T12:00:00Z')
+    const stylesCss = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf-8')
+
+    // Matte Obsidian dark palette tokens & Tremor/Plausible/Linear primitives
+    assert.match(stylesCss, /html\.dark\s*\{[\s\S]*?--krb-bg:\s*#0B0C0E/)
+    assert.match(stylesCss, /--krb-surface:\s*#121417/)
+    assert.match(stylesCss, /--krb-surface-2:\s*#17191D/)
+    assert.match(stylesCss, /--krb-fg:\s*#F4F4F5/)
+    assert.match(stylesCss, /--krb-muted-fg:\s*#71717A/)
+    assert.match(stylesCss, /html\.dark \.krb-ov-row\.krb-ov-has-bar/)
+    assert.match(stylesCss, /html\.dark \.krb-ov-row\.is-zone-gold/)
+    assert.match(stylesCss, /html\.dark \.krb-chip\.is-active/)
+    assert.match(stylesCss, /html\.dark \.krb-matrix/)
+
+    const html = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      { ...panelApp.DEFAULT_PREFS, accountId: 'all' },
+      nowMs
+    )
+
+    // Strict CSP: zero inline style="" attributes in rendered panel HTML
+    assert.equal(/\bstyle="/i.test(html), false)
+
+    // Plausible row progress classes & 3px medal scale track & refined SVG classes
+    assert.match(html, /krb-ov-has-bar/)
+    assert.match(html, /is-zone-gold/)
+    assert.match(html, /krb-ov-p-\d+/)
+    assert.match(html, /krb-medal-track/)
+    assert.match(html, /krb-medal-fill is-(?:gold|silver|bronze|approach) krb-mp-\d+/)
+    assert.match(html, /class="krb-svg-line"/)
+    assert.match(html, /class="krb-svg-area"/)
+    assert.match(html, /class="krb-svg-ref-line"/)
+    assert.match(html, /Kaggle Board v0\.7\.0/)
+  })
+
 })

@@ -1778,7 +1778,7 @@
         refLines.push({
           oriented: oSota,
           label: `SOTA ${formatScore(sotaScore)}`,
-          color: '#10b981'
+          color: 'var(--krb-chart-sota, #10b981)'
         })
       }
     }
@@ -1791,7 +1791,12 @@
         refLines.push({
           oriented: oCut,
           label: `${MEDAL_EMOJI[targetGap.tier] || ''}${MEDAL_SHORT[targetGap.tier] || ''} ${targetGap.cutoffDisplayScore}`,
-          color: targetGap.tier === 'gold' ? '#eab308' : targetGap.tier === 'silver' ? '#94a3b8' : '#d97706'
+          color:
+            targetGap.tier === 'gold'
+              ? 'var(--krb-chart-gold, #eab308)'
+              : targetGap.tier === 'silver'
+                ? 'var(--krb-chart-silver, #94a3b8)'
+                : 'var(--krb-chart-bronze, #d97706)'
         })
       }
     }
@@ -1839,7 +1844,9 @@
 
     const gradId = `krb-g-${gradIdx}`
     const strokeColor =
-      item.sotaComparison && item.sotaComparison.status === 'beat' ? '#10b981' : '#3b82f6'
+      item.sotaComparison && item.sotaComparison.status === 'beat'
+        ? 'var(--krb-chart-beat, #10b981)'
+        : 'var(--krb-chart-line, #3b82f6)'
 
     const hasNearbyPoint = (isRight, yCandidate) =>
       coords.some((c) => {
@@ -1865,8 +1872,8 @@
             : aboveY
         }
         return (
-          `<line x1="${padL}" y1="${ry}" x2="${W - padR}" y2="${ry}" stroke="${r.color}" stroke-width="1" stroke-dasharray="3 2.5" stroke-opacity="0.72" />` +
-          `<text x="${anchorX}" y="${labelY}" text-anchor="${textAnchor}" fill="${r.color}" font-size="9" font-weight="600" font-family="ui-monospace, monospace">${escapeHtml(r.label)}</text>`
+          `<line class="krb-svg-ref-line" x1="${padL}" y1="${ry}" x2="${W - padR}" y2="${ry}" stroke="${r.color}" stroke-width="1" stroke-dasharray="3 2.5" stroke-opacity="0.72" />` +
+          `<text class="krb-svg-ref-label" x="${anchorX}" y="${labelY}" text-anchor="${textAnchor}" fill="${r.color}" font-size="9" font-weight="600" font-family="SF Mono, ui-monospace, Menlo, monospace">${escapeHtml(r.label)}</text>`
         )
       })
       .join('')
@@ -1874,30 +1881,30 @@
     const dotsSvg = coords
       .map((c) => {
         if (c.pt.isNewBest) {
-          return `<circle cx="${c.x}" cy="${c.y}" r="3.1" fill="#eab308" stroke="var(--krb-surface, #fff)" stroke-width="1.2"><title>${escapeHtml(`★ 新高 ${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
+          return `<circle class="krb-svg-dot-best" cx="${c.x}" cy="${c.y}" r="3.0" fill="var(--krb-chart-best, #eab308)" stroke="var(--krb-chart-bg, var(--krb-surface, #fff))" stroke-width="1.2"><title>${escapeHtml(`★ 新高 ${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
         }
         if (c.isLast) {
           return (
-            `<circle cx="${c.x}" cy="${c.y}" r="4.8" fill="${strokeColor}" fill-opacity="0.2" />` +
-            `<circle cx="${c.x}" cy="${c.y}" r="2.7" fill="${strokeColor}" stroke="var(--krb-surface, #fff)" stroke-width="1.1"><title>${escapeHtml(`最新 ${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
+            `<circle class="krb-svg-dot-halo" cx="${c.x}" cy="${c.y}" r="4.6" fill="${strokeColor}" fill-opacity="0.2" />` +
+            `<circle class="krb-svg-dot-last" cx="${c.x}" cy="${c.y}" r="2.6" fill="${strokeColor}" stroke="var(--krb-chart-bg, var(--krb-surface, #fff))" stroke-width="1.1"><title>${escapeHtml(`最新 ${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
           )
         }
         if (c.isFirst) {
-          return `<circle cx="${c.x}" cy="${c.y}" r="2.4" fill="var(--krb-surface, #fff)" stroke="${strokeColor}" stroke-width="1.4"><title>${escapeHtml(`首次 ${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
+          return `<circle class="krb-svg-dot-first" cx="${c.x}" cy="${c.y}" r="2.3" fill="var(--krb-chart-bg, var(--krb-surface, #fff))" stroke="${strokeColor}" stroke-width="1.35"><title>${escapeHtml(`首次 ${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
         }
-        return `<circle cx="${c.x}" cy="${c.y}" r="1.7" fill="${strokeColor}" fill-opacity="0.7"><title>${escapeHtml(`${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
+        return `<circle class="krb-svg-dot-mid" cx="${c.x}" cy="${c.y}" r="1.6" fill="${strokeColor}" fill-opacity="0.68"><title>${escapeHtml(`${formatScore(c.pt.score)} (${formatDateTimeShort(c.pt.at)})`)}</title></circle>`
       })
       .join('')
 
     const svg =
       `<svg class="krb-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="分数迭代趋势图">` +
       `<defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">` +
-      `<stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.24" />` +
-      `<stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.01" />` +
+      `<stop offset="0%" stop-color="${strokeColor}" stop-opacity="0.22" />` +
+      `<stop offset="100%" stop-color="${strokeColor}" stop-opacity="0.0" />` +
       `</linearGradient></defs>` +
       refSvg +
-      `<path d="${areaPath}" fill="url(#${gradId})" />` +
-      `<polyline points="${linePts}" fill="none" stroke="${strokeColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />` +
+      `<path class="krb-svg-area" d="${areaPath}" fill="url(#${gradId})" />` +
+      `<polyline points="${linePts}" class="krb-svg-line" fill="none" stroke="${strokeColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />` +
       dotsSvg +
       `</svg>`
 
@@ -2629,10 +2636,56 @@
       }
     }
 
+    let fillPct = 0
+    let fillTier = 'approach'
+    if (medalGap.currentTier === 'gold') {
+      fillPct = 95
+      fillTier = 'gold'
+    } else if (medalGap.currentTier === 'silver') {
+      fillTier = 'silver'
+      const gCut = medalGap.gold && medalGap.gold.cutoffRank
+      const sCut = medalGap.silver && medalGap.silver.cutoffRank
+      const gap = medalGap.nextTarget && medalGap.nextTarget.rankGap
+      if (gCut && sCut && sCut > gCut && typeof gap === 'number' && gap >= 0) {
+        const ratio = Math.max(0, Math.min(1, 1 - gap / Math.max(1, sCut - gCut)))
+        fillPct = 65 + Math.round(ratio * 25)
+      } else {
+        fillPct = 75
+      }
+    } else if (medalGap.currentTier === 'bronze') {
+      fillTier = 'bronze'
+      const sCut = medalGap.silver && medalGap.silver.cutoffRank
+      const bCut = medalGap.bronze && medalGap.bronze.cutoffRank
+      const gap = medalGap.nextTarget && medalGap.nextTarget.rankGap
+      if (sCut && bCut && bCut > sCut && typeof gap === 'number' && gap >= 0) {
+        const ratio = Math.max(0, Math.min(1, 1 - gap / Math.max(1, bCut - sCut)))
+        fillPct = 35 + Math.round(ratio * 25)
+      } else {
+        fillPct = 50
+      }
+    } else if (medalGap.nextTarget && medalGap.bronze && medalGap.bronze.cutoffRank) {
+      const bCut = medalGap.bronze.cutoffRank
+      const gap = medalGap.nextTarget.rankGap
+      if (typeof gap === 'number' && gap > 0) {
+        const ratio = Math.max(0, Math.min(1, bCut / (bCut + gap)))
+        fillPct = Math.max(10, Math.round(ratio * 30))
+      } else {
+        fillPct = 15
+      }
+    }
+    const pctBucket = Math.max(0, Math.min(100, Math.round(fillPct / 5) * 5))
+    const trackHtml =
+      pctBucket > 0
+        ? `<div class="krb-medal-track" aria-hidden="true"><div class="krb-medal-fill is-${fillTier} krb-mp-${pctBucket}"></div><span class="krb-medal-tick is-t-bronze"></span><span class="krb-medal-tick is-t-silver"></span><span class="krb-medal-tick is-t-gold"></span></div>`
+        : ''
+
     return `
       <div class="krb-medal-bar">
-        <span class="krb-medal-lines mono" title="${escapeHtml(lineParts.join(' · '))}">${prefix} ${escapeHtml(lineParts.join(' · '))}</span>
-        ${gapParts.length > 0 ? `<span class="krb-medal-gap num${isGoldZone ? ' is-gold' : ''}">${escapeHtml(gapParts.join(' · '))}</span>` : ''}
+        <div class="krb-medal-bar-top">
+          <span class="krb-medal-lines mono" title="${escapeHtml(lineParts.join(' · '))}">${prefix} ${escapeHtml(lineParts.join(' · '))}</span>
+          ${gapParts.length > 0 ? `<span class="krb-medal-gap mono${isGoldZone ? ' is-gold' : ''}">${escapeHtml(gapParts.join(' · '))}</span>` : ''}
+        </div>
+        ${trackHtml}
       </div>
     `
   }
@@ -3415,9 +3468,47 @@
             const optCellTitle =
               optTitleParts.length > 0 ? optTitleParts.join(' | ') : '暂无活跃算力、任务或云端计分'
 
+            // Plausible-style inline row progress bar (quantized CSS classes, zero inline style)
+            let rowBarCls = ''
+            if (comp.hasLeaderboard !== false) {
+              const barAcc =
+                primaryAccount && (primaryAccount.rank !== null || primaryAccount.percent !== null)
+                  ? primaryAccount
+                  : overallBestAccount && (overallBestAccount.rank !== null || overallBestAccount.percent !== null)
+                    ? overallBestAccount
+                    : null
+              if (barAcc) {
+                const tier = barAcc.medal || barAcc.unofficialMedal
+                const pct = typeof barAcc.percent === 'number' && Number.isFinite(barAcc.percent) ? barAcc.percent : null
+                let rawBar = 0
+                let zone = 'neutral'
+                if (tier === 'gold') {
+                  zone = 'gold'
+                  rawBar = pct !== null && pct <= 0.6 ? 100 : pct !== null && pct <= 1.2 ? 95 : 90
+                } else if (tier === 'silver') {
+                  zone = 'silver'
+                  rawBar = pct !== null ? Math.max(70, Math.min(85, Math.round(86 - pct * 2.4))) : 75
+                } else if (tier === 'bronze') {
+                  zone = 'bronze'
+                  rawBar = pct !== null ? Math.max(50, Math.min(65, Math.round(70 - pct * 1.6))) : 55
+                } else if (pct !== null) {
+                  zone = 'neutral'
+                  if (pct <= 15) rawBar = 40
+                  else if (pct <= 30) rawBar = 30
+                  else if (pct <= 50) rawBar = 20
+                  else if (pct <= 75) rawBar = 15
+                  else rawBar = 10
+                } else {
+                  rawBar = 15
+                }
+                const barBucket = Math.max(10, Math.min(100, Math.round(rawBar / 5) * 5))
+                rowBarCls = ` krb-ov-has-bar is-zone-${zone} krb-ov-p-${barBucket}`
+              }
+            }
+
             return `
               <tr
-                class="krb-ov-row${selected ? ' is-selected' : ''}"
+                class="krb-ov-row${selected ? ' is-selected' : ''}${rowBarCls}"
                 data-morph-key="ov-row:${escapeHtml(slug)}"
                 data-action="focus-comp"
                 data-slug="${escapeHtml(slug)}"
@@ -3703,7 +3794,7 @@
       <main class="krb-list" data-morph-key="comp-list">${cardsHtml}</main>
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.6.1</span>
+        <span class="mono">Kaggle Board v0.7.0</span>
       </footer>
     `
   }

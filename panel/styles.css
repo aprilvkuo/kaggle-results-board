@@ -66,27 +66,81 @@
 }
 
 html.dark {
-  --krb-surface: var(--orca-card, rgba(255, 255, 255, 0.035));
-  --krb-surface-2: rgba(255, 255, 255, 0.045);
-  --krb-surface-3: rgba(255, 255, 255, 0.075);
-  --krb-border: var(--orca-border, rgba(255, 255, 255, 0.1));
-  --krb-border-strong: rgba(255, 255, 255, 0.18);
-  --krb-primary-soft: rgba(96, 165, 250, 0.16);
-  --krb-primary-bd: rgba(96, 165, 250, 0.4);
+  /* v0.7.0 Matte Obsidian palette (95% neutral matte greyscale + 5% calm semantic signals) */
+  --krb-bg: #0B0C0E;
+  --krb-fg: #F4F4F5;
+  --krb-fg-secondary: #A1A1AA;
+  --krb-muted-fg: #71717A;
+  --krb-dim-fg: #6B7280;
+  --krb-surface: #121417;
+  --krb-surface-2: #17191D;
+  --krb-surface-3: #1E2127;
+  --krb-inset: #0E1013;
+  --krb-border: rgba(255, 255, 255, 0.08);
+  --krb-border-subtle: rgba(255, 255, 255, 0.055);
+  --krb-border-strong: rgba(255, 255, 255, 0.14);
 
-  --krb-gold-fg: #fde047;
-  --krb-silver-fg: #cbd5e1;
-  --krb-bronze-fg: #fbbf24;
-  --krb-official-fg: #38bdf8;
-  --krb-beat-fg: #34d399;
-  --krb-behind-fg: #f87171;
-  --krb-tied-fg: #60a5fa;
-  --krb-urgent-bg: rgba(249, 115, 22, 0.2);
-  --krb-urgent-fg: #fb923c;
-  --krb-urgent-bd: rgba(249, 115, 22, 0.48);
-  --krb-soon-fg: #fbbf24;
-  --krb-purple-fg: #c4b5fd;
-  --krb-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 6px 16px rgba(0, 0, 0, 0.16);
+  --krb-primary: #F4F4F5;
+  --krb-primary-soft: rgba(255, 255, 255, 0.06);
+  --krb-primary-bd: rgba(255, 255, 255, 0.18);
+
+  --krb-gold: #F59E0B;
+  --krb-gold-bg: rgba(245, 158, 11, 0.12);
+  --krb-gold-fg: #F59E0B;
+  --krb-gold-bd: rgba(245, 158, 11, 0.28);
+
+  --krb-silver: #CBD5E1;
+  --krb-silver-bg: rgba(203, 213, 225, 0.09);
+  --krb-silver-fg: #CBD5E1;
+  --krb-silver-bd: rgba(203, 213, 225, 0.22);
+
+  --krb-bronze: #D97757;
+  --krb-bronze-bg: rgba(217, 119, 87, 0.11);
+  --krb-bronze-fg: #D97757;
+  --krb-bronze-bd: rgba(217, 119, 87, 0.26);
+
+  --krb-official: #60A5FA;
+  --krb-official-bg: rgba(96, 165, 250, 0.10);
+  --krb-official-fg: #60A5FA;
+  --krb-official-bd: rgba(96, 165, 250, 0.24);
+
+  --krb-beat: #22C55E;
+  --krb-beat-bg: rgba(34, 197, 94, 0.10);
+  --krb-beat-fg: #34D399;
+  --krb-beat-bd: rgba(34, 197, 94, 0.24);
+
+  --krb-behind: #EF4444;
+  --krb-behind-bg: rgba(248, 113, 113, 0.10);
+  --krb-behind-fg: #F87171;
+  --krb-behind-bd: rgba(248, 113, 113, 0.24);
+
+  --krb-tied: #60A5FA;
+  --krb-tied-bg: rgba(96, 165, 250, 0.10);
+  --krb-tied-fg: #60A5FA;
+  --krb-tied-bd: rgba(96, 165, 250, 0.24);
+
+  --krb-urgent-bg: rgba(248, 113, 113, 0.11);
+  --krb-urgent-fg: #F87171;
+  --krb-urgent-bd: rgba(248, 113, 113, 0.26);
+
+  --krb-soon-bg: rgba(245, 158, 11, 0.11);
+  --krb-soon-fg: #F59E0B;
+  --krb-soon-bd: rgba(245, 158, 11, 0.26);
+
+  --krb-purple-bg: rgba(96, 165, 250, 0.10);
+  --krb-purple-fg: #60A5FA;
+  --krb-purple-bd: rgba(96, 165, 250, 0.24);
+
+  --krb-chart-beat: #34D399;
+  --krb-chart-line: #60A5FA;
+  --krb-chart-sota: #34D399;
+  --krb-chart-gold: #F59E0B;
+  --krb-chart-silver: #CBD5E1;
+  --krb-chart-bronze: #D97757;
+  --krb-chart-best: #F59E0B;
+  --krb-chart-bg: #0E1013;
+
+  --krb-shadow: none;
 }
 
 html, body {
@@ -101,7 +155,7 @@ html, body {
 }
 
 .mono {
-  font-family: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  font-family: var(--orca-font-mono, "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1119,16 +1173,77 @@ html, body {
 /* Medal Cutoff Bar */
 .krb-medal-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
-  padding: 4px 7px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 7px;
   border-radius: 6px;
   background: var(--krb-surface-2);
   border: 1px solid var(--krb-border);
   font-size: 10.5px;
 }
+
+.krb-medal-bar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.krb-medal-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--krb-surface-3);
+  overflow: hidden;
+}
+
+.krb-medal-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--krb-official);
+  transition: width 0.2s ease;
+}
+
+.krb-medal-fill.is-gold { background: var(--krb-gold); }
+.krb-medal-fill.is-silver { background: var(--krb-silver); }
+.krb-medal-fill.is-bronze { background: var(--krb-bronze); }
+.krb-medal-fill.is-approach { background: var(--krb-official); }
+
+.krb-medal-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--krb-surface);
+  opacity: 0.72;
+}
+.krb-medal-tick.is-t-bronze { left: 33%; }
+.krb-medal-tick.is-t-silver { left: 66%; }
+.krb-medal-tick.is-t-gold { left: 92%; }
+
+.krb-mp-5 { width: 5%; }
+.krb-mp-10 { width: 10%; }
+.krb-mp-15 { width: 15%; }
+.krb-mp-20 { width: 20%; }
+.krb-mp-25 { width: 25%; }
+.krb-mp-30 { width: 30%; }
+.krb-mp-35 { width: 35%; }
+.krb-mp-40 { width: 40%; }
+.krb-mp-45 { width: 45%; }
+.krb-mp-50 { width: 50%; }
+.krb-mp-55 { width: 55%; }
+.krb-mp-60 { width: 60%; }
+.krb-mp-65 { width: 65%; }
+.krb-mp-70 { width: 70%; }
+.krb-mp-75 { width: 75%; }
+.krb-mp-80 { width: 80%; }
+.krb-mp-85 { width: 85%; }
+.krb-mp-90 { width: 90%; }
+.krb-mp-95 { width: 95%; }
+.krb-mp-100 { width: 100%; }
 
 .krb-medal-lines {
   color: var(--krb-muted-fg);
@@ -1650,9 +1765,11 @@ html, body {
 }
 
 .krb-ledger-head .krb-badge {
+  display: inline-block;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 .krb-ledger-score {
@@ -2248,5 +2365,1135 @@ html, body {
   }
   .krb-matrix > .krb-cell:last-child {
     grid-column: 1 / -1;
+  }
+}
+
+
+/* ==========================================================================
+   v0.7.0 Dark Minimal Visual System
+   shadcn/ui Dark + Plausible Row Progress + Tremor Ops Micro-Squares + Linear
+   ========================================================================== */
+
+html.dark,
+html.dark body {
+  background: #0B0C0E;
+  color: #F4F4F5;
+  color-scheme: dark;
+}
+
+/* 1. Topbar & Header Controls */
+html.dark .krb-topbar {
+  border-bottom-color: rgba(255, 255, 255, 0.06);
+  padding-bottom: 7px;
+}
+
+html.dark .krb-brand-icon {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #E4E4E7;
+  border-radius: 5px;
+}
+
+html.dark .krb-brand-title {
+  color: #F4F4F5;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+html.dark .krb-status-pill {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+  border-radius: 5px;
+  font-weight: 500;
+  padding: 1.5px 6px;
+}
+
+html.dark .krb-status-pill .krb-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+}
+
+html.dark .krb-status-pill.is-ok {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+}
+html.dark .krb-status-pill.is-ok .krb-dot { background: #22C55E; }
+
+html.dark .krb-status-pill.is-stale {
+  background: #121417;
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #F59E0B;
+}
+html.dark .krb-status-pill.is-stale .krb-dot { background: #F59E0B; }
+
+html.dark .krb-status-pill.is-err {
+  background: #121417;
+  border-color: rgba(248, 113, 113, 0.26);
+  color: #F87171;
+}
+html.dark .krb-status-pill.is-err .krb-dot { background: #EF4444; }
+
+html.dark .krb-sync-time {
+  color: #71717A;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-icon-btn {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+html.dark .krb-icon-btn:hover {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #F4F4F5;
+}
+
+html.dark .krb-icon-btn.is-accent {
+  background: #F4F4F5;
+  border-color: #F4F4F5;
+  color: #0B0C0E;
+  font-weight: 600;
+}
+
+/* 2. Focus Perspective Bar */
+html.dark .krb-focus-bar {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+
+html.dark .krb-focus-tag {
+  color: #A1A1AA;
+  font-weight: 500;
+}
+
+html.dark .krb-focus-acct {
+  color: #F4F4F5;
+  font-weight: 600;
+}
+
+html.dark .krb-focus-meta {
+  color: #71717A;
+}
+
+/* 3. Top KPI Cards (shadcn/ui Dark matte monochrome) */
+html.dark .krb-kpi-card {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  padding: 7px 8px;
+  gap: 3px;
+}
+
+html.dark .krb-kpi-label {
+  font-size: 10px;
+  font-weight: 500;
+  color: #71717A;
+  letter-spacing: 0.025em;
+}
+
+html.dark .krb-kpi-val,
+html.dark .krb-kpi-top-row {
+  color: #F4F4F5;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-kpi-sub {
+  color: #A1A1AA;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-kpi-sub.is-beat {
+  color: #34D399;
+  font-weight: 500;
+}
+
+html.dark .krb-kpi-tag {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+html.dark .krb-kpi-tag.is-pri {
+  color: #E4E4E7;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+html.dark .krb-kpi-tag.is-all {
+  color: #F59E0B;
+  border-color: rgba(245, 158, 11, 0.24);
+}
+
+/* 4. Collaboration Summary Bar & Unmatched Leases (Tremor Ops micro-square) */
+html.dark .krb-opt-bar {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  color: #A1A1AA;
+  padding: 5.5px 8px;
+}
+
+html.dark .krb-opt-bar.is-live {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #F4F4F5;
+}
+
+html.dark .krb-opt-bar.is-degraded {
+  background: #121417;
+  border-color: rgba(245, 158, 11, 0.26);
+  color: #F59E0B;
+}
+
+html.dark .krb-opt-bar-text {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-opt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: #52525B;
+}
+
+html.dark .krb-opt-dot.is-live {
+  background: #22C55E;
+  box-shadow: none;
+}
+
+html.dark .krb-opt-clock {
+  color: #71717A;
+}
+
+html.dark .krb-unmatched-box {
+  background: #121417;
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  border-radius: 7px;
+}
+
+html.dark .krb-unmatched-toggle {
+  color: #F59E0B;
+  font-weight: 500;
+}
+
+/* 5. Stale / Error Banner */
+html.dark .krb-banner {
+  background: #121417;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  color: #F59E0B;
+}
+
+html.dark .krb-banner.is-err {
+  background: #121417;
+  border-color: rgba(248, 113, 113, 0.28);
+  color: #F87171;
+}
+
+/* 6. Filter Toolbar & Quick Chips (shadcn/ui high-contrast inverted active) */
+html.dark .krb-chip {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #A1A1AA;
+  border-radius: 6px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-chip:hover {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #F4F4F5;
+}
+
+html.dark .krb-chip.is-active {
+  background: #F4F4F5;
+  border-color: #F4F4F5;
+  color: #0B0C0E;
+  font-weight: 600;
+}
+
+html.dark .krb-chip.is-active.is-running {
+  background: #F4F4F5;
+  border-color: #F4F4F5;
+  color: #0B0C0E;
+}
+
+html.dark .krb-chip.is-active.is-running::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: #22C55E;
+  flex-shrink: 0;
+}
+
+html.dark .krb-search-input,
+html.dark .krb-select {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #F4F4F5;
+  border-radius: 6px;
+}
+
+html.dark .krb-search-input::placeholder {
+  color: #6B7280;
+}
+
+html.dark .krb-search-input:focus,
+html.dark .krb-select:focus {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+html.dark .krb-adv-toggle {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+  border-radius: 6px;
+}
+
+html.dark .krb-adv-toggle:hover {
+  background: #17191D;
+  color: #F4F4F5;
+}
+
+html.dark .krb-adv-toggle.is-open {
+  background: #22252B;
+  border-color: rgba(255, 255, 255, 0.20);
+  color: #F4F4F5;
+}
+
+html.dark .krb-adv-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: #22C55E;
+}
+
+html.dark .krb-adv-panel {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+}
+
+html.dark .krb-acct-row {
+  background: #0E1013;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: #E4E4E7;
+}
+
+html.dark .krb-acct-row:hover {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+html.dark .krb-acct-row.is-selected {
+  background: #1E2127;
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #F4F4F5;
+}
+
+/* 7. Collapsible 420px 3-Col Compute × Leaderboard Overview Table
+   (Plausible Inline Progress Bars + Tremor Ops Micro-Square Badges) */
+html.dark .krb-overview-card {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+html.dark .krb-ov-hdr {
+  background: #121417;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 6px 8px;
+}
+
+html.dark .krb-ov-hdr-title {
+  color: #F4F4F5;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html.dark .krb-ov-hdr-badge,
+html.dark .krb-ov-hdr-gpu,
+html.dark .krb-ov-hdr-task,
+html.dark .krb-ov-hdr-cloud {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  color: #A1A1AA;
+  font-weight: 500;
+  padding: 1px 5.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-ov-hdr-gpu,
+html.dark .krb-ov-hdr-task {
+  color: #E4E4E7;
+}
+
+html.dark .krb-ov-hdr-gpu::before,
+html.dark .krb-ov-hdr-task::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 1.2px;
+  background: #22C55E;
+  flex-shrink: 0;
+}
+
+html.dark .krb-ov-hdr-cloud {
+  color: #60A5FA;
+  border-color: rgba(96, 165, 250, 0.24);
+}
+
+html.dark .krb-ov-toggle {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+  border-radius: 5px;
+}
+
+html.dark .krb-ov-toggle:hover {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #F4F4F5;
+}
+
+html.dark .krb-ov-table th {
+  background: #0E1013;
+  color: #71717A;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.015em;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 5px 5px;
+}
+
+html.dark .krb-ov-table td {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  background: transparent;
+  padding: 5.5px 5px;
+}
+
+html.dark .krb-ov-row {
+  background-color: transparent;
+}
+
+html.dark .krb-ov-row:nth-child(even) {
+  background-color: transparent;
+}
+
+/* Plausible-style inline row progress bar (quantized, zero inline style) */
+html.dark .krb-ov-row.krb-ov-has-bar {
+  --krb-ov-bar-color: rgba(255, 255, 255, 0.045);
+  background-image: linear-gradient(
+    90deg,
+    var(--krb-ov-bar-color) 0%,
+    var(--krb-ov-bar-color) var(--krb-ov-bar-pct, 0%),
+    transparent var(--krb-ov-bar-pct, 0%)
+  );
+  background-repeat: no-repeat;
+}
+
+html.dark .krb-ov-row.is-zone-gold {
+  --krb-ov-bar-color: rgba(245, 158, 11, 0.12);
+}
+
+html.dark .krb-ov-row.is-zone-silver {
+  --krb-ov-bar-color: rgba(203, 213, 225, 0.062);
+}
+
+html.dark .krb-ov-row.is-zone-bronze {
+  --krb-ov-bar-color: rgba(217, 119, 87, 0.08);
+}
+
+html.dark .krb-ov-row.is-zone-neutral {
+  --krb-ov-bar-color: rgba(255, 255, 255, 0.048);
+}
+
+html.dark .krb-ov-p-10 { --krb-ov-bar-pct: 10%; }
+html.dark .krb-ov-p-15 { --krb-ov-bar-pct: 15%; }
+html.dark .krb-ov-p-20 { --krb-ov-bar-pct: 20%; }
+html.dark .krb-ov-p-25 { --krb-ov-bar-pct: 25%; }
+html.dark .krb-ov-p-30 { --krb-ov-bar-pct: 30%; }
+html.dark .krb-ov-p-35 { --krb-ov-bar-pct: 35%; }
+html.dark .krb-ov-p-40 { --krb-ov-bar-pct: 40%; }
+html.dark .krb-ov-p-45 { --krb-ov-bar-pct: 45%; }
+html.dark .krb-ov-p-50 { --krb-ov-bar-pct: 50%; }
+html.dark .krb-ov-p-55 { --krb-ov-bar-pct: 55%; }
+html.dark .krb-ov-p-60 { --krb-ov-bar-pct: 60%; }
+html.dark .krb-ov-p-65 { --krb-ov-bar-pct: 65%; }
+html.dark .krb-ov-p-70 { --krb-ov-bar-pct: 70%; }
+html.dark .krb-ov-p-75 { --krb-ov-bar-pct: 75%; }
+html.dark .krb-ov-p-80 { --krb-ov-bar-pct: 80%; }
+html.dark .krb-ov-p-85 { --krb-ov-bar-pct: 85%; }
+html.dark .krb-ov-p-90 { --krb-ov-bar-pct: 90%; }
+html.dark .krb-ov-p-95 { --krb-ov-bar-pct: 95%; }
+html.dark .krb-ov-p-100 { --krb-ov-bar-pct: 100%; }
+
+html.dark .krb-ov-row:hover {
+  background-color: rgba(255, 255, 255, 0.035);
+}
+
+html.dark .krb-ov-row.is-selected {
+  background-color: rgba(255, 255, 255, 0.055);
+  box-shadow: inset 2px 0 0 #F4F4F5;
+}
+
+html.dark .krb-ov-row.is-selected.is-zone-gold {
+  box-shadow: inset 2px 0 0 #F59E0B;
+}
+
+html.dark .krb-ov-title {
+  color: #F4F4F5;
+  font-weight: 500;
+}
+
+html.dark .krb-ov-tag.is-off {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  color: #A1A1AA;
+  font-weight: 600;
+}
+
+html.dark .krb-ov-tag.is-nolb {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #71717A;
+}
+
+html.dark .krb-ov-dl {
+  color: #71717A;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-ov-dl.is-urgent { color: #F87171; font-weight: 600; }
+html.dark .krb-ov-dl.is-soon { color: #F59E0B; font-weight: 500; }
+html.dark .krb-ov-dl.is-closed { color: #6B7280; opacity: 0.9; }
+
+html.dark .krb-ov-tkey {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-weight: 600;
+}
+
+html.dark .krb-ov-tkey.is-pri {
+  color: #E4E4E7;
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+html.dark .krb-ov-tkey.is-all {
+  color: #F59E0B;
+  border-color: rgba(245, 158, 11, 0.22);
+}
+
+html.dark .krb-ov-tkey.is-os {
+  color: #71717A;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.07);
+}
+
+html.dark .krb-ov-tval {
+  color: #F4F4F5;
+  font-weight: 500;
+}
+
+html.dark .krb-ov-who {
+  color: #71717A;
+}
+
+html.dark .krb-ov-os-val {
+  color: #71717A;
+}
+
+html.dark .krb-ov-same-pill {
+  background: #17191D;
+  border: 1px solid rgba(52, 211, 153, 0.24);
+  color: #34D399;
+  font-weight: 500;
+}
+
+html.dark .krb-ov-d {
+  font-weight: 600;
+  text-align: right;
+}
+
+/* Tremor Ops micro-square status capsules in Col 3 */
+html.dark .krb-ov-gpu {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 5px;
+  color: #E4E4E7;
+  font-weight: 500;
+  padding: 1.5px 5.5px;
+  gap: 4px;
+}
+
+html.dark .krb-ov-gpu.is-run {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.11);
+  color: #F4F4F5;
+}
+
+html.dark .krb-ov-gpu.is-active {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.10);
+  color: #E4E4E7;
+}
+
+html.dark .krb-ov-gpu.is-needs {
+  background: #121417;
+  border-color: rgba(248, 113, 113, 0.28);
+  color: #F87171;
+}
+
+html.dark .krb-ov-gpu.is-wait {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+}
+
+html.dark .krb-ov-gpu.is-active::before,
+html.dark .krb-ov-gpu.is-needs::before,
+html.dark .krb-ov-gpu.is-wait::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  flex-shrink: 0;
+}
+
+html.dark .krb-ov-gpu.is-active::before { background: #22C55E; }
+html.dark .krb-ov-gpu.is-needs::before { background: #EF4444; }
+html.dark .krb-ov-gpu.is-wait::before { background: #71717A; }
+
+html.dark .krb-ov-gpu-sub {
+  color: #71717A;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-ov-idle {
+  color: #52525B;
+  opacity: 1;
+}
+
+html.dark .krb-ov-cloud {
+  background: #121417;
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  border-radius: 5px;
+  color: #60A5FA;
+  font-weight: 500;
+  padding: 1px 5px;
+  gap: 2.5px;
+}
+
+/* Unbound Active Framework / Evolution Quiet Dashed Footer Bar */
+html.dark .krb-unbound-bar {
+  border-top: 1px dashed rgba(255, 255, 255, 0.10);
+  background: #0E1013;
+  padding: 6px 8px;
+}
+
+html.dark .krb-unbound-toggle {
+  color: #A1A1AA;
+  font-weight: 500;
+}
+
+html.dark .krb-unbound-toggle:hover {
+  color: #F4F4F5;
+}
+
+html.dark .krb-unbound-item {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+}
+
+/* 8. Competition Detail Cards & Hairline 3-Col Matrix */
+html.dark .krb-card {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left-width: 2px;
+  border-radius: 8px;
+  box-shadow: none;
+  padding: 9px 10px;
+}
+
+html.dark .krb-card:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+html.dark .krb-card.accent-gold { border-left-color: #F59E0B; }
+html.dark .krb-card.accent-silver { border-left-color: #CBD5E1; }
+html.dark .krb-card.accent-bronze { border-left-color: #D97757; }
+html.dark .krb-card.accent-official { border-left-color: rgba(255, 255, 255, 0.24); }
+html.dark .krb-card.accent-neutral { border-left-color: rgba(255, 255, 255, 0.09); }
+
+html.dark .krb-card.krb-card-flash {
+  border-color: rgba(244, 244, 245, 0.45);
+  box-shadow: 0 0 0 1px rgba(244, 244, 245, 0.22);
+}
+
+html.dark .krb-card-title-btn {
+  color: #F4F4F5;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html.dark .krb-card-title-btn:hover {
+  color: #FFFFFF;
+}
+
+html.dark .krb-deadline-pill {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  color: #A1A1AA;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+html.dark .krb-deadline-pill.is-urgent {
+  background: rgba(248, 113, 113, 0.10);
+  border-color: rgba(248, 113, 113, 0.26);
+  color: #F87171;
+}
+
+html.dark .krb-deadline-pill.is-soon {
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(245, 158, 11, 0.26);
+  color: #F59E0B;
+}
+
+html.dark .krb-badge {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+  font-weight: 500;
+}
+
+html.dark .krb-badge.is-official,
+html.dark .krb-badge.is-group,
+html.dark .krb-badge.is-private,
+html.dark .krb-badge.is-public {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+}
+
+html.dark .krb-badge.is-gold {
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(245, 158, 11, 0.26);
+  color: #F59E0B;
+}
+
+html.dark .krb-badge.is-silver {
+  background: rgba(203, 213, 225, 0.08);
+  border-color: rgba(203, 213, 225, 0.22);
+  color: #CBD5E1;
+}
+
+html.dark .krb-badge.is-bronze {
+  background: rgba(217, 119, 87, 0.10);
+  border-color: rgba(217, 119, 87, 0.24);
+  color: #D97757;
+}
+
+/* Unified 3-Column Comparison Matrix with 1px Hairline Dividers (zero nested colored boxes) */
+html.dark .krb-matrix {
+  gap: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0E1013;
+  overflow: hidden;
+}
+
+html.dark .krb-cell {
+  border: none;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 0;
+  background: transparent;
+  padding: 7px 8px;
+}
+
+html.dark .krb-cell:last-child {
+  border-right: none;
+}
+
+html.dark .krb-cell.is-sota-beat,
+html.dark .krb-cell.is-sota-behind,
+html.dark .krb-cell.is-sota-tied {
+  border-color: rgba(255, 255, 255, 0.06);
+  background: transparent;
+}
+
+html.dark .krb-cell-head {
+  color: #71717A;
+  font-weight: 500;
+}
+
+html.dark .krb-cell-sub-name {
+  color: #A1A1AA;
+  font-weight: 500;
+}
+
+html.dark .krb-cell-score {
+  color: #F4F4F5;
+  font-weight: 600;
+}
+
+html.dark .krb-cell-score.is-muted {
+  color: #6B7280;
+}
+
+html.dark .krb-cell-rank {
+  color: #71717A;
+}
+
+html.dark .krb-rank-pct {
+  color: #A1A1AA;
+  opacity: 1;
+  font-weight: 500;
+}
+
+html.dark .krb-delta-badge {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-weight: 600;
+}
+
+html.dark .krb-delta-badge.is-beat {
+  background: rgba(34, 197, 94, 0.10);
+  border-color: rgba(34, 197, 94, 0.24);
+  color: #34D399;
+}
+
+html.dark .krb-delta-badge.is-behind {
+  background: rgba(248, 113, 113, 0.10);
+  border-color: rgba(248, 113, 113, 0.24);
+  color: #F87171;
+}
+
+html.dark .krb-delta-badge.is-tied {
+  background: rgba(96, 165, 250, 0.10);
+  border-color: rgba(96, 165, 250, 0.24);
+  color: #60A5FA;
+}
+
+html.dark .krb-delta-badge.is-muted {
+  background: #17191D;
+  border-color: rgba(255, 255, 255, 0.07);
+  color: #71717A;
+}
+
+html.dark .krb-sota-link-btn {
+  color: #A1A1AA;
+}
+
+html.dark .krb-sota-link-btn:hover {
+  color: #F4F4F5;
+}
+
+html.dark .krb-best-owner.is-self { color: #34D399; font-weight: 500; }
+html.dark .krb-best-owner.is-peer { color: #F59E0B; font-weight: 500; }
+
+html.dark .krb-peer-gap {
+  background: #17191D;
+  border: 1px solid rgba(245, 158, 11, 0.24);
+  color: #F59E0B;
+}
+
+/* 9. Medal Cutoff Bar & 3px Scale Track */
+html.dark .krb-medal-bar {
+  background: #0E1013;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+}
+
+html.dark .krb-medal-lines {
+  color: #71717A;
+}
+
+html.dark .krb-medal-gap {
+  color: #E4E4E7;
+  font-weight: 600;
+}
+
+html.dark .krb-medal-gap.is-gold {
+  color: #F59E0B;
+}
+
+html.dark .krb-medal-track {
+  background: #1D2026;
+}
+
+html.dark .krb-medal-tick {
+  background: #0E1013;
+  opacity: 0.9;
+}
+
+/* 10. Native Inline SVG Iteration Chart (shadcn/Plausible Dark aesthetic) */
+html.dark .krb-chart-box {
+  background: #0E1013;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 7px;
+  padding: 6px 8px;
+}
+
+html.dark .krb-svg-line {
+  stroke-width: 1.5;
+}
+
+html.dark .krb-svg-area {
+  opacity: 0.65;
+}
+
+html.dark .krb-svg-ref-line {
+  stroke-opacity: 0.42;
+}
+
+html.dark .krb-svg-ref-label {
+  font-weight: 500;
+  opacity: 0.88;
+}
+
+html.dark .krb-svg-dot-halo {
+  fill-opacity: 0.15;
+}
+
+html.dark .krb-chart-meta {
+  color: #71717A;
+}
+
+html.dark .krb-chart-note {
+  background: #0E1013;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: #71717A;
+}
+
+html.dark .krb-anom-tag {
+  background: #17191D;
+  border-color: rgba(245, 158, 11, 0.24);
+  color: #F59E0B;
+}
+
+/* 11. Card Optimization Strip & Collapsible Drawers */
+html.dark .krb-card-opt {
+  background: #0E1013;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-left-width: 2px;
+  border-radius: 6px;
+}
+
+html.dark .krb-card-opt.is-gpu-live {
+  background: #0E1013;
+  border-color: rgba(255, 255, 255, 0.08);
+  border-left-color: #22C55E;
+}
+
+html.dark .krb-card-opt.is-item-active {
+  background: #0E1013;
+  border-color: rgba(255, 255, 255, 0.08);
+  border-left-color: #60A5FA;
+}
+
+html.dark .krb-card-opt.is-item-needs {
+  background: #0E1013;
+  border-color: rgba(248, 113, 113, 0.22);
+  border-left-color: #EF4444;
+}
+
+html.dark .krb-card-opt.is-cloud-live {
+  background: #0E1013;
+  border-color: rgba(255, 255, 255, 0.08);
+  border-left-color: #60A5FA;
+}
+
+html.dark .krb-card-opt-gpu {
+  color: #E4E4E7;
+  font-weight: 500;
+}
+
+html.dark .krb-card-opt-note {
+  color: #A1A1AA;
+}
+
+html.dark .krb-card-opt-id {
+  color: #F4F4F5;
+}
+
+html.dark .krb-item-pill {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #A1A1AA;
+  font-weight: 500;
+}
+
+html.dark .krb-item-pill.is-item-active {
+  background: #17191D;
+  border-color: rgba(34, 197, 94, 0.24);
+  color: #34D399;
+}
+
+html.dark .krb-item-pill.is-item-needs {
+  background: #17191D;
+  border-color: rgba(248, 113, 113, 0.26);
+  color: #F87171;
+}
+
+html.dark .krb-card-actions {
+  border-top-color: rgba(255, 255, 255, 0.06);
+  padding-top: 5px;
+}
+
+html.dark .krb-mini-btn {
+  background: #17191D;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #A1A1AA;
+  border-radius: 5px;
+}
+
+html.dark .krb-mini-btn:hover {
+  background: #1E2127;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #F4F4F5;
+}
+
+html.dark .krb-mini-btn.is-gpu-btn:not(.is-open) {
+  border-color: rgba(34, 197, 94, 0.26);
+  color: #34D399;
+}
+
+html.dark .krb-mini-btn.is-open {
+  background: #22252B;
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #F4F4F5;
+}
+
+html.dark .krb-mini-link {
+  color: #71717A;
+}
+
+html.dark .krb-mini-link:hover {
+  color: #F4F4F5;
+  background: #17191D;
+}
+
+html.dark .krb-drawer {
+  background: #0E1013;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+}
+
+html.dark .krb-drawer-title {
+  color: #E4E4E7;
+  font-weight: 600;
+}
+
+html.dark .krb-seg {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+html.dark .krb-seg-btn {
+  color: #71717A;
+}
+
+html.dark .krb-seg-btn.is-active {
+  background: #22252B;
+  color: #F4F4F5;
+}
+
+html.dark .krb-table th {
+  color: #71717A;
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+  font-weight: 500;
+}
+
+html.dark .krb-table td {
+  border-bottom-color: rgba(255, 255, 255, 0.055);
+  color: #E4E4E7;
+}
+
+html.dark .krb-table tr.is-new-best td {
+  background: rgba(34, 197, 94, 0.07);
+}
+
+html.dark .krb-item-card,
+html.dark .krb-ledger-row,
+html.dark .krb-cloud-row {
+  background: #121417;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 6px;
+}
+
+html.dark .krb-footer {
+  border-top-color: rgba(255, 255, 255, 0.06);
+  color: #6B7280;
+}
+
+@media (max-width: 355px) {
+  html.dark .krb-matrix > .krb-cell:nth-child(2) {
+    border-right: none;
+  }
+  html.dark .krb-matrix > .krb-cell:last-child {
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-right: none;
+  }
+}
+
+
+/* Ledger long hardware badges: clean ellipsis without mid-character clipping */
+.krb-ledger-head {
+  min-width: 0;
+}
+.krb-ledger-head .krb-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.krb-medal-gap {
+  margin-left: auto;
+}
+
+/* 380px boundary zero-overlap & zero-truncation safety */
+@media (max-width: 395px) {
+  .krb-sync-time {
+    display: none;
+  }
+  .krb-status-pill {
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .krb-top-web-btn {
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .krb-kpi-card {
+    padding: 6px 6px;
+  }
+  .krb-kpi-val.is-medal-row,
+  .krb-kpi-sub.is-medal-sub {
+    gap: 2px;
+    font-size: 9.5px;
+  }
+  .krb-kpi-sub {
+    font-size: 9.5px;
   }
 }

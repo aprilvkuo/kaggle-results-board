@@ -2,6 +2,15 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.7.0`)
+
+- **Dark Minimal Visual System (Matte Obsidian)**: Scoped exclusively to `html.dark` (keeping the light theme 100% untouched) with a 95% matte greyscale palette (`#0B0C0E` canvas, `#121417` cards, `#17191D` secondary surfaces, crisp `1px rgba(255,255,255,0.08)` hairlines, zero heavy shadows) and 5% low-glare semantic signal colors.
+- **shadcn/ui Dark + Plausible + Tremor Ops + Linear Hierarchy**:
+  - Matte KPI cards and high-contrast inverted active filter chips (`#F4F4F5` fill / `#0B0C0E` ink) with `SF Mono` `tabular-nums` alignment.
+  - Plausible-style quantized inline row progress shading in the 420px Compute × Leaderboard overview table (warm gold tint for Gold zone, subtle white tint for others) with zero inline `style=""` attributes (strict CSP safe).
+  - Tremor-style `6px` rounded micro-square status badges across topbar, collaboration summary bar, overview table, and cards, plus a quiet dashed footer for unbound framework/evolution tasks.
+  - Unified 3-column comparison matrix with `1px` hairline dividers, `3px` medal distance scale bar, and dark-tuned inline SVG iteration curves (`1.5px` stroke, smooth low-alpha area gradient, calm dashed reference lines).
+
 ## Highlights (`v0.6.0`)
 
 - **P0 Status Normalization (`in_progress` / `needs_you`)**:
