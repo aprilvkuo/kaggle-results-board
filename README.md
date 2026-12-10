@@ -2,6 +2,23 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.8.2`)
+
+- **Open SOTA Ground-Truth Filtering (1:1 `kaggle_dashboard` Parity)**:
+  - Dynamically probes SQLite schema via `PRAGMA table_info(...)` so older databases without round/reset or ViewModel metadata columns degrade cleanly without errors.
+  - Filters stale/invalid `public` Open SOTA candidates across three new ground-truth checks (in addition to leaderboard-leader range bounds): pre-reset evaluation timestamps (`scored_at` / `last_run_at < leaderboard_reset_at`), pre-reset ghost submission IDs (`vm_submission_id < lb_min_submission_id`), and Author-LB invariant violations (`author_lb_score` with `1e-9` tolerance in both score directions, or `author_lb_complete && !author_on_lb`).
+- **Competition Round & Leaderboard-Reset Badges (`Round X · MM-DD 清榜`)**:
+  - Emits compact optional `roundInfo` (`roundLabel`, `leaderboardResetAt`, `resetNote`, `resetEvidenceUrl`) only on competitions with round/reset metadata, preserving the `< 250 KiB` snapshot budget.
+  - Renders a restrained Matte Obsidian dark/light compatible badge in both the 420px Linear accordion row and expanded detail header, with hover tooltip details and safe `https://` announcement link opening (strict URL protocol validation & `stopPropagation()`).
+- **Current-Round Iteration Curves, Submission Counts & Front-Tie Ranking**:
+  - Excludes pre-reset (`submitted_at < leaderboard_reset_at`) and invalidated better-than-live-rank (`ranks.score` within `1e-9`) `public` submissions from current-round iteration curves and `submissionCount`.
+  - Preserves front-tie ranking semantics (equal scores share the earliest/front rank) consistently with `kaggle.egguo.com`, while keeping `capabilities: [{ "kind": "settings:own" }]` with zero new settings or contributions (`approval: "kept"`).
+
+## Highlights (`v0.8.0` / `v0.8.1`)
+
+- **Plan A Linear Minimalist Accordion (`v0.8.0`)**: Rebuilt 420px sidebar with a 2-layer header, borderless 3-cell KPI strip, scope tabs, and collapsed Linear competition rows expanding in-place to the 3-column comparison matrix, 3px medal scale bar, SVG iteration curve, and sub-drawers.
+- **Shared SSH ControlMaster & L2/L3 SWR Instant Open (`v0.8.1`)**: Reuses shared `/tmp/orca-ssh-cm-<uid>/%C` ControlMaster sockets with staggered boot refresh (`1200ms`), disk SWR (`~/.cache/orca-kaggle-results-board/snapshot-v1.json`), capacity-guarded `localStorage` pre-render, and parallel panel mount initialization.
+
 ## Highlights (`v0.7.1` / `v0.7.2`)
 
 - **Status-Bar Tooltip 256-Char Schema Compliance (`v0.7.2`)**: Enforces Orca's `<= 256` character status-bar tooltip ceiling while retaining live `RSI Docker: N 在跑` container previews so status bar updates always succeed cleanly.

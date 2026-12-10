@@ -5089,3 +5089,55 @@ html.dark .krb-unbound-detail {
 html.dark .krb-footer {
   color: #71717A;
 }
+
+/* v0.8.2: Round / leaderboard-reset badge (restrained, Matte Obsidian friendly) */
+.krb-round-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(79, 70, 229, 0.22);
+  background: rgba(79, 70, 229, 0.05);
+  color: #4f46e5;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 13px;
+  white-space: nowrap;
+  vertical-align: 1px;
+  flex-shrink: 0;
+}
+
+.krb-round-badge.is-link {
+  cursor: pointer;
+}
+
+.krb-round-badge.is-link:hover {
+  background: rgba(79, 70, 229, 0.1);
+  border-color: rgba(79, 70, 229, 0.4);
+}
+
+.krb-detail-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.krb-detail-meta-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html.dark .krb-round-badge {
+  color: #A5B4FC;
+  border-color: rgba(165, 180, 252, 0.2);
+  background: rgba(129, 140, 248, 0.07);
+}
+
+html.dark .krb-round-badge.is-link:hover {
+  color: #C7D2FE;
+  border-color: rgba(165, 180, 252, 0.38);
+  background: rgba(129, 140, 248, 0.13);
+}

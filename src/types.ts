@@ -276,6 +276,18 @@ export interface BoardMedalCutoffs {
   bronze: MedalCutoffLine | null
 }
 
+/**
+ * v0.8.2: compact round / leaderboard-reset metadata mirrored from kaggle_dashboard
+ * (`round_label`, `leaderboard_reset_at`, `reset_note`, `reset_evidence_url`).
+ * Omitted entirely on competitions without any round/reset information.
+ */
+export interface CompetitionRoundInfo {
+  roundLabel?: string | null
+  leaderboardResetAt?: string | null
+  resetNote?: string | null
+  resetEvidenceUrl?: string | null
+}
+
 export interface CompetitionRecord {
   slug: string
   title: string
@@ -303,6 +315,7 @@ export interface CompetitionRecord {
     private: BoardMedalCutoffs | null
   }
   lastUpdatedAt: string | null
+  roundInfo?: CompetitionRoundInfo | null
 }
 
 export interface KaggleBoardSnapshot {

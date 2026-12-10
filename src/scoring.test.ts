@@ -1353,3 +1353,60 @@ describe('v0.6.2 RSI Docker indexing, onlyRunning filter & status bar tooltip', 
     assert.match(barZero.tooltip, /RSI Docker: 0/)
   })
 })
+
+describe('v0.8.2 front-tie ranking & roundInfo preservation in scoring', () => {
+  test('preserves front-tie rank across tied accounts and retains optional roundInfo on evaluated competition', () => {
+    const baseComp = SYNTHETIC_SNAPSHOT.competitions[0]
+    const tiedComp: CompetitionRecord = {
+      ...baseComp,
+      roundInfo: {
+        roundLabel: 'Round 2',
+        leaderboardResetAt: '2026-11-20T13:05:34Z',
+        resetNote: 'Round 2 reset',
+        resetEvidenceUrl: 'https://www.kaggle.com/competitions/demo/discussion/1'
+      },
+      accounts: {
+        'acc-1': {
+          ...baseComp.accounts['acc-1'],
+          public: {
+            ...baseComp.accounts['acc-1'].public,
+            bestScore: 0.9123,
+            rank: {
+              rank: 42,
+              total: 1000,
+              score: 0.9123,
+              rankedAt: '2026-12-10T00:00:00Z',
+              source: 'same_score_best'
+            },
+            medal: 'silver'
+          }
+        },
+        'acc-2': {
+          ...baseComp.accounts['acc-2'],
+          public: {
+            ...baseComp.accounts['acc-2'].public,
+            bestScore: 0.9123,
+            rank: {
+              rank: 42,
+              total: 1000,
+              score: 0.9123,
+              rankedAt: '2026-12-10T00:00:00Z',
+              source: 'same_score_best'
+            },
+            medal: 'silver'
+          }
+        }
+      }
+    }
+
+    const ev = evaluateCompetition(tiedComp, 'public', 'all', Date.parse('2026-12-10T12:00:00Z'), 'acc-1')
+    assert.equal(ev.bestAccount?.rank, 42)
+    assert.equal(ev.overallBestAccount?.rank, 42)
+    assert.equal(ev.overallBestTiedNames.length, 1)
+    assert.deepEqual(
+      ev.participatingAccounts.map((a) => a.rank),
+      [42, 42]
+    )
+    assert.equal(ev.comp.roundInfo?.roundLabel, 'Round 2')
+  })
+})

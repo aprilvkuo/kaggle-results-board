@@ -21,6 +21,10 @@ const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
   DEFAULT_PREFS: Record<string, unknown>
   escapeHtml: (v: unknown) => string
   safeHttpUrl: (v: unknown) => string | null
+  shortMonthDay: (iso: unknown) => string | null
+  roundBadgeLabel: (info: unknown) => string | null
+  buildRoundTooltip: (info: unknown, link?: string | null) => string
+  renderRoundBadge: (comp: unknown, variant?: string) => string
   loadPrefs: (storage?: { getItem: (k: string) => string | null }) => Record<string, unknown>
   savePrefs: (
     prefs: Record<string, unknown>,
@@ -190,7 +194,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-row krb-row-has-bar is-zone-gold krb-row-p-\d+/)
     assert.match(collapsedHtml, /krb-medal-dot is-gold/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle Board v0\.8\.1/)
+    assert.match(collapsedHtml, /Kaggle Board v0\.8\.2/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -541,7 +545,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '0.8.1')
+    assert.equal(manifest.version, '0.8.2')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -648,6 +652,94 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     // Mount path fires filters sync & snapshot fetch in parallel (not serially)
     const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf-8')
     assert.match(appJs, /Promise\.allSettled\(\[pushFiltersNow\(true\), fetchSnapshot\(false\)\]\)/)
+  })
+
+  test('renders v0.8.2 Round / 清榜 badge in row and expanded detail with URL whitelist, XSS escaping, stopPropagation & CSP', () => {
+    const nowMs = Date.parse('2026-12-10T12:00:00Z')
+
+    // Label formatting cases
+    assert.equal(
+      panelApp.roundBadgeLabel({
+        roundLabel: 'Round 2',
+        leaderboardResetAt: '2026-11-20T13:05:34Z'
+      }),
+      'Round 2 · 11-20 清榜'
+    )
+    assert.equal(panelApp.roundBadgeLabel({ roundLabel: 'Round 2' }), 'Round 2')
+    assert.equal(
+      panelApp.roundBadgeLabel({ leaderboardResetAt: '2026-11-20T13:05:34Z' }),
+      '11-20 清榜'
+    )
+    assert.equal(panelApp.roundBadgeLabel(null), null)
+    assert.equal(panelApp.roundBadgeLabel({}), null)
+
+    // Render with valid https URL, XSS note, and a second competition with javascript: URL
+    const snapWithRound: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      competitions: SYNTHETIC_SNAPSHOT.competitions.map((comp, idx) => {
+        if (idx === 0) {
+          return {
+            ...comp,
+            roundInfo: {
+              roundLabel: 'Round 2',
+              leaderboardResetAt: '2026-11-20T13:05:34Z',
+              resetNote: 'Round 2 修复漏洞 <img src=x onerror=alert(1)>',
+              resetEvidenceUrl: 'https://www.kaggle.com/competitions/demo-active-nlp/discussion/761628'
+            }
+          }
+        }
+        if (idx === 1) {
+          return {
+            ...comp,
+            roundInfo: {
+              roundLabel: '<b>Stage 2</b>',
+              resetEvidenceUrl: 'javascript:alert(1)'
+            }
+          }
+        }
+        return comp
+      })
+    }
+
+    const slug0 = snapWithRound.competitions[0].slug
+    const htmlExpanded = panelApp.renderBoardHtml(
+      snapWithRound,
+      { ...panelApp.DEFAULT_PREFS, phase: 'all', expandedSlug: slug0 },
+      nowMs
+    )
+
+    // Badge rendered in both collapsed row meta and expanded detail header
+    const rowBadgeMatches = htmlExpanded.match(/class="krb-round-badge is-link"/g) || []
+    const detailBadgeMatches = htmlExpanded.match(/class="krb-round-badge is-detail is-link"/g) || []
+    assert.equal(rowBadgeMatches.length, 1)
+    assert.equal(detailBadgeMatches.length, 1)
+    assert.match(htmlExpanded, /Round 2 · 11-20 清榜/)
+    assert.match(htmlExpanded, /点击查看官方公告/)
+    assert.match(
+      htmlExpanded,
+      /data-open-url="https:\/\/www\.kaggle\.com\/competitions\/demo-active-nlp\/discussion\/761628"/
+    )
+
+    // XSS & javascript: URL strictly rejected / escaped
+    assert.equal(htmlExpanded.includes('<img src=x'), false)
+    assert.equal(htmlExpanded.includes('<b>Stage 2</b>'), false)
+    assert.match(htmlExpanded, /&lt;b&gt;Stage 2&lt;\/b&gt;/)
+    assert.equal(htmlExpanded.includes('javascript:'), false)
+
+    // Legacy cached snapshot without roundInfo renders without badges or errors
+    const htmlLegacy = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      { ...panelApp.DEFAULT_PREFS, phase: 'all', expandedSlug: slug0 },
+      nowMs
+    )
+    assert.equal(htmlLegacy.includes('krb-round-badge'), false)
+
+    // Click handler prevents row toggle via stopPropagation & HTML stays offline CSP-compliant
+    const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf-8')
+    assert.match(appJs, /ev\.stopPropagation\(\)\s*\n\s*openExternalUrl\(openUrl\)/)
+    const indexHtml = readFileSync(resolve(ROOT, 'panel/index.html'), 'utf-8')
+    assert.equal(/https?:\/\//i.test(indexHtml), false)
+    assert.equal(/<script[^>]*>[\s\S]+?<\/script>/i.test(indexHtml), false)
   })
 })
 

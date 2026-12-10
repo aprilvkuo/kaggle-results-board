@@ -58,6 +58,61 @@
     return trimmed
   }
 
+  // v0.8.2: round / leaderboard-reset badge (1:1 with kaggle_dashboard RoundResetUI.roundBadgeLabel)
+  function shortMonthDay(iso) {
+    if (typeof iso !== 'string' || !iso.trim()) return null
+    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim())
+    if (match) return `${match[2]}-${match[3]}`
+    const ms = Date.parse(iso)
+    if (!Number.isFinite(ms)) return null
+    const d = new Date(ms)
+    return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+  }
+
+  function roundBadgeLabel(info) {
+    if (!info || typeof info !== 'object') return null
+    const label = typeof info.roundLabel === 'string' ? info.roundLabel.trim() : ''
+    const md = shortMonthDay(info.leaderboardResetAt)
+    if (label && md) return `${label} · ${md} 清榜`
+    if (label) return label
+    if (md) return `${md} 清榜`
+    return null
+  }
+
+  function formatResetTimeUtc(iso) {
+    if (typeof iso !== 'string' || !iso.trim()) return null
+    const ms = Date.parse(iso)
+    if (!Number.isFinite(ms)) return iso.trim()
+    return `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+  }
+
+  function buildRoundTooltip(info, link) {
+    if (!info || typeof info !== 'object') return ''
+    const parts = []
+    if (typeof info.roundLabel === 'string' && info.roundLabel.trim()) {
+      parts.push(`当前轮次：${info.roundLabel.trim()}`)
+    }
+    const resetText = formatResetTimeUtc(info.leaderboardResetAt)
+    if (resetText) parts.push(`清榜时间：${resetText}`)
+    if (typeof info.resetNote === 'string' && info.resetNote.trim()) {
+      parts.push(`说明：${info.resetNote.trim()}`)
+    }
+    parts.push('清榜前旧分与旧提交已排除出 Open SOTA、迭代曲线与提交数')
+    if (link) parts.push('点击查看官方公告')
+    return parts.join('\n')
+  }
+
+  function renderRoundBadge(comp, variant) {
+    const info = comp && comp.roundInfo
+    const text = roundBadgeLabel(info)
+    if (!text) return ''
+    const link = safeHttpUrl(info.resetEvidenceUrl)
+    const cls = `krb-round-badge${variant === 'detail' ? ' is-detail' : ''}${link ? ' is-link' : ''}`
+    const tip = escapeHtml(buildRoundTooltip(info, link))
+    const linkAttrs = link ? ` data-open-url="${escapeHtml(link)}" role="link"` : ''
+    return `<span class="${cls}" title="${tip}" aria-label="${tip}"${linkAttrs}>${escapeHtml(text)}</span>`
+  }
+
   function loadPrefs(storage) {
     const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
     if (!store) return { ...DEFAULT_PREFS }
@@ -3570,7 +3625,7 @@
     return `
       <div class="krb-row-detail" data-morph-key="detail:${escapeHtml(slug)}">
         <div class="krb-detail-meta mono">
-          <span>${escapeHtml(metaParts.join(' · '))}</span>
+          ${renderRoundBadge(comp, 'detail')}<span class="krb-detail-meta-text">${escapeHtml(metaParts.join(' · '))}</span>
         </div>
         ${renderCardOptStrip(optimization)}
         ${renderComparisonMatrix(item, activeAccountId, primaryAccountObj)}
@@ -3673,6 +3728,8 @@
     metaNodes.push(
       `<span class="krb-meta-item${dl.cls ? ` ${dl.cls}` : ''}" title="${escapeHtml(comp.deadline || deadlineInfo.label)}">${escapeHtml(dl.text)}</span>`
     )
+    const roundBadgeHtml = renderRoundBadge(comp, 'row')
+    if (roundBadgeHtml) metaNodes.push(roundBadgeHtml)
 
     if (focusSota && focusSota.status !== 'none') {
       if (focusSota.status === 'beat' && focusSota.advantageDelta !== null) {
@@ -3959,7 +4016,7 @@
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.8.1</span>
+        <span class="mono">Kaggle Board v0.8.2</span>
       </footer>
     `
   }
@@ -4284,6 +4341,9 @@
 
       const openUrl = target.getAttribute('data-open-url')
       if (openUrl) {
+        // Never let nested links (e.g. the Round/清榜 badge inside an accordion row) toggle the row.
+        ev.preventDefault()
+        ev.stopPropagation()
         openExternalUrl(openUrl)
         return
       }
@@ -4579,6 +4639,10 @@
       SORT_OPTIONS,
       escapeHtml,
       safeHttpUrl,
+      shortMonthDay,
+      roundBadgeLabel,
+      buildRoundTooltip,
+      renderRoundBadge,
       loadPrefs,
       savePrefs,
       loadCachedSnapshot,

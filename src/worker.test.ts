@@ -1322,3 +1322,300 @@ describe('v0.8.1 shared ControlMaster, disk SWR instant open, relaxed SWR & boot
     }
   })
 })
+
+describe('v0.8.2 round/reset truth filters, legacy schema compatibility & front-tie ranking', () => {
+  test('degrades cleanly on legacy SQLite schemas missing round/reset, scored_at/last_run_at & details_json columns', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-legacy-schema-'))
+    try {
+      const legacyDb = join(tmpDir, 'legacy.db')
+      const partialDb = join(tmpDir, 'partial.db')
+      const setupPy = [
+        'import sqlite3, sys',
+        'def build_db(path, with_scored_at_only):',
+        '    conn = sqlite3.connect(path)',
+        '    conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        '    conn.execute("INSERT INTO users VALUES (\'u1\', \'admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        '    conn.execute("CREATE TABLE accounts (id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT, user_id TEXT)")',
+        '    conn.execute("INSERT INTO accounts VALUES (\'a1\', \'demo-primary\', \'TeamA\', 0, \'2026-01-01T00:00:00Z\', \'u1\')")',
+        '    conn.execute("CREATE TABLE competition_groups (id TEXT, name TEXT, user_id TEXT, created_at TEXT)")',
+        '    conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        '    conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT)")',
+        '    conn.execute("INSERT INTO competitions VALUES (\'legacy-comp\', \'Legacy Comp\', \'AUC\', \'higher\', \'2027-01-01T00:00:00Z\', 100, \'active\', 1, 1)")',
+        '    conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        '    conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'legacy-comp\', \'higher\')")',
+        '    conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        '    conn.execute("INSERT INTO ranks VALUES (\'legacy-comp\', \'a1\', \'public\', 10, 100, 0.88, \'2026-12-01T00:00:00Z\', \'kaggle_leaderboard\')")',
+        '    conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        '    conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        '    if with_scored_at_only:',
+        '        conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT, scored_at TEXT)")',
+        '        conn.execute("INSERT INTO candidates VALUES (\'legacy-comp\', \'https://www.kaggle.com/code/demo/nb1\', \'NB 1\', \'demo\', 5, \'2026-12-01T00:00:00Z\')")',
+        '    else:',
+        '        conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT)")',
+        '        conn.execute("INSERT INTO candidates VALUES (\'legacy-comp\', \'https://www.kaggle.com/code/demo/nb1\', \'NB 1\', \'demo\', 5)")',
+        '    conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT)")',
+        '    conn.execute("INSERT INTO candidate_scores VALUES (\'legacy-comp\', \'https://www.kaggle.com/code/demo/nb1\', \'public\', 0.85, \'kaggle_code_list_score\', \'2026-12-01T00:00:00Z\')")',
+        '    conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        '    conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT)")',
+        '    conn.execute("INSERT INTO submissions VALUES (\'legacy-comp\', \'a1\', \'s1\', \'public\', 0.88, \'2026-12-01T00:00:00Z\')")',
+        '    conn.commit()',
+        '    conn.close()',
+        'build_db(sys.argv[1], False)',
+        'build_db(sys.argv[2], True)'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, legacyDb, partialDb])
+
+      for (const p of [legacyDb, partialDb]) {
+        const script = buildRemoteReadOnlyPythonScript(p, '', { enableOptimizationTracking: false })
+        const out = JSON.parse(execFileSync('python3', ['-'], { input: script, encoding: 'utf8' })) as {
+          competitions: Array<{
+            slug: string
+            roundInfo?: unknown
+            openSota: { public: { score: number } | null }
+            accounts: Record<string, { public: { bestScore: number; submissionCount: number } }>
+          }>
+        }
+        assert.equal(out.competitions.length, 1)
+        assert.equal(out.competitions[0].slug, 'legacy-comp')
+        assert.equal('roundInfo' in out.competitions[0], false)
+        assert.equal(out.competitions[0].openSota.public?.score, 0.85)
+        assert.equal(out.competitions[0].accounts['a1'].public.bestScore, 0.88)
+        assert.equal(out.competitions[0].accounts['a1'].public.submissionCount, 1)
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('enforces all 3 Open SOTA truth filters (pre-reset timestamp, ghost vm_submission_id, author LB invariant with 1e-9 eps)', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-sota-truth-'))
+    try {
+      const dbPath = join(tmpDir, 'truth.db')
+      const setupPy = [
+        'import json, sqlite3, sys',
+        'conn = sqlite3.connect(sys.argv[1])',
+        'conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO users VALUES (\'u1\', \'admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE accounts (id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT, user_id TEXT)")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a1\', \'demo-primary\', \'TeamA\', 0, \'2026-01-01T00:00:00Z\', \'u1\')")',
+        'conn.execute("CREATE TABLE competition_groups (id TEXT, name TEXT, user_id TEXT, created_at TEXT)")',
+        'conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        'conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT, round_label TEXT, leaderboard_reset_at TEXT, reset_note TEXT, reset_evidence_url TEXT, lb_min_submission_id INT)")',
+        'conn.execute("INSERT INTO competitions VALUES (\'comp-lower\', \'Lower Comp\', \'RMSE\', \'lower\', \'2027-01-01T00:00:00Z\', 500, \'active\', 1, 1, \'Round 2\', \'2026-11-20T13:05:34Z\', \'Reset note\', \'https://www.kaggle.com/competitions/comp-lower/discussion/1\', 58000000)")',
+        'conn.execute("INSERT INTO competitions VALUES (\'comp-higher\', \'Higher Comp\', \'AUC\', \'higher\', \'2027-01-01T00:00:00Z\', 500, \'active\', 1, 1, NULL, NULL, NULL, NULL, 60000000)")',
+        'conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        'conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'comp-lower\', \'lower\')")',
+        'conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'comp-higher\', \'higher\')")',
+        'conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        'conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        'conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        'conn.execute("INSERT INTO open_leaderboards VALUES (\'comp-lower\', \'public\', \'2026-12-10T00:00:00Z\', \'complete\', ?, 5, NULL)", (json.dumps([{"rank":1,"score":0.005},{"rank":2,"score":0.008},{"rank":3,"score":0.009},{"rank":4,"score":0.010},{"rank":5,"score":0.012}]),))',
+        'conn.execute("INSERT INTO open_leaderboards VALUES (\'comp-higher\', \'public\', \'2026-12-10T00:00:00Z\', \'complete\', ?, 5, NULL)", (json.dumps([{"rank":1,"score":0.99},{"rank":2,"score":0.95},{"rank":3,"score":0.90},{"rank":4,"score":0.85},{"rank":5,"score":0.80}]),))',
+        'conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT, scored_at TEXT, last_run_at TEXT)")',
+        'conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT, details_json TEXT)")',
+        'conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        'conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT)")',
+        // comp-lower candidates:
+        // 1) Pre-reset via scored_at -> filtered
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/pre1\', \'Pre1\', \'u\', 10, \'2026-11-19T00:00:00Z\', \'2026-11-25T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/pre1\', \'public\', 0.0060, \'kaggle_code_list_score\', \'2026-12-01T00:00:00Z\', \'{}\')")',
+        // 2) Pre-reset via fallback last_run_at when scored_at is NULL -> filtered
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/pre2\', \'Pre2\', \'u\', 10, NULL, \'2026-11-18T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/pre2\', \'public\', 0.0065, \'kaggle_code_list_score\', \'2026-12-01T00:00:00Z\', \'{}\')")',
+        // 3) Ghost vm_submission_id < lb_min_submission_id -> filtered
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/ghost\', \'Ghost\', \'u\', 10, \'2026-12-01T00:00:00Z\', \'2026-12-01T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/ghost\', \'public\', 0.0070, \'kaggle_viewmodel_score\', \'2026-12-01T00:00:00Z\', ?)", (json.dumps({"viewmodel_verified": True, "vm_submission_id": 57999999}),))',
+        // 4) Author LB invariant violated (lower: 0.0075 < 0.0080 - 1e-9) -> filtered
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/authbad\', \'AuthBad\', \'u\', 10, \'2026-12-01T00:00:00Z\', \'2026-12-01T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/authbad\', \'public\', 0.0075, \'kaggle_code_list_score\', \'2026-12-01T00:00:00Z\', ?)", (json.dumps({"author_on_lb": True, "author_lb_score": 0.0080, "author_lb_complete": True}),))',
+        // 5) Author missing from complete LB (author_lb_complete=true & author_on_lb=false) -> filtered
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/offlb\', \'OffLb\', \'u\', 10, \'2026-12-01T00:00:00Z\', \'2026-12-01T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/offlb\', \'public\', 0.0078, \'kaggle_code_list_score\', \'2026-12-01T00:00:00Z\', ?)", (json.dumps({"author_on_lb": False, "author_lb_complete": True}),))',
+        // 6) Valid candidate within 1e-9 tolerance (0.0089999999995 vs author_lb_score 0.009) -> passes!
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/good\', \'GoodLower\', \'u\', 10, \'2026-12-05T00:00:00Z\', \'2026-12-05T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-lower\', \'https://www.kaggle.com/code/u/good\', \'public\', 0.0089999999995, \'kaggle_viewmodel_score\', \'2026-12-05T00:00:00Z\', ?)", (json.dumps({"viewmodel_verified": True, "vm_submission_id": 58100000, "author_on_lb": True, "author_lb_score": 0.009, "author_lb_complete": True}),))',
+        // comp-higher candidates:
+        // 1) Author LB invariant violated (higher: 0.96 > 0.94 + 1e-9) -> filtered
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-higher\', \'https://www.kaggle.com/code/u/hibad\', \'HiBad\', \'u\', 10, \'2026-12-01T00:00:00Z\', \'2026-12-01T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-higher\', \'https://www.kaggle.com/code/u/hibad\', \'public\', 0.96, \'kaggle_code_list_score\', \'2026-12-01T00:00:00Z\', ?)", (json.dumps({"author_on_lb": True, "author_lb_score": 0.94, "author_lb_complete": True}),))',
+        // 2) Valid candidate within 1e-9 tolerance (0.9100000005 vs author_lb_score 0.91) -> passes!
+        'conn.execute("INSERT INTO candidates VALUES (\'comp-higher\', \'https://www.kaggle.com/code/u/higood\', \'HiGood\', \'u\', 10, \'2026-12-01T00:00:00Z\', \'2026-12-01T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'comp-higher\', \'https://www.kaggle.com/code/u/higood\', \'public\', 0.9100000005, \'kaggle_viewmodel_score\', \'2026-12-01T00:00:00Z\', ?)", (json.dumps({"viewmodel_verified": True, "vm_submission_id": 60000001, "author_on_lb": True, "author_lb_score": 0.91, "author_lb_complete": True}),))',
+        'conn.commit()',
+        'conn.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath])
+
+      const script = buildRemoteReadOnlyPythonScript(dbPath, '', { enableOptimizationTracking: false })
+      const out = JSON.parse(execFileSync('python3', ['-'], { input: script, encoding: 'utf8' })) as {
+        competitions: Array<{
+          slug: string
+          openSota: { public: { score: number; title: string } | null }
+        }>
+      }
+      const bySlug = new Map(out.competitions.map((c) => [c.slug, c]))
+      assert.equal(bySlug.get('comp-lower')?.openSota.public?.title, 'GoodLower')
+      assert.equal(bySlug.get('comp-higher')?.openSota.public?.title, 'HiGood')
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('reproduces Smart Buildings Round 2 end-to-end with sanitized accounts (roundInfo, 0.00946 Open SOTA, 0.00970 primary, 0.00770 excluded)', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-smart-r2-'))
+    try {
+      const dbPath = join(tmpDir, 'smart-r2.db')
+      const setupPy = [
+        'import json, sqlite3, sys',
+        'conn = sqlite3.connect(sys.argv[1])',
+        'conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO users VALUES (\'u1\', \'admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE accounts (id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT, user_id TEXT)")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a1\', \'demo-primary\', \'DemoTeam\', 0, \'2026-01-01T00:00:00Z\', \'u1\')")',
+        'conn.execute("CREATE TABLE competition_groups (id TEXT, name TEXT, user_id TEXT, created_at TEXT)")',
+        'conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        'conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT, round_label TEXT, leaderboard_reset_at TEXT, reset_note TEXT, reset_evidence_url TEXT, lb_min_submission_id INT)")',
+        'conn.execute("INSERT INTO competitions VALUES (\'demo-smart-buildings\', \'Demo Smart Buildings\', \'MAE\', \'lower\', \'2027-01-15T00:00:00Z\', 1000, \'active\', 1, 1, \'Round 2\', \'2026-11-20T13:05:34Z\', \'Round 2 修复模拟器漏洞后清榜\', \'https://www.kaggle.com/competitions/demo-smart-buildings/discussion/761628\', 58000000)")',
+        'conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        'conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'demo-smart-buildings\', \'lower\')")',
+        'conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        'conn.execute("INSERT INTO ranks VALUES (\'demo-smart-buildings\', \'a1\', \'public\', 417, 1000, 0.00970, \'2026-12-10T00:00:00Z\', \'kaggle_leaderboard\')")',
+        'conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        'conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        'conn.execute("INSERT INTO open_leaderboards VALUES (\'demo-smart-buildings\', \'public\', \'2026-12-10T00:00:00Z\', \'complete\', ?, 5, NULL)", (json.dumps([{"rank":1,"score":0.00850},{"rank":2,"score":0.00946},{"rank":3,"score":0.00970},{"rank":4,"score":0.00980},{"rank":5,"score":0.00994}]),))',
+        'conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT, scored_at TEXT, last_run_at TEXT)")',
+        'conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT, details_json TEXT)")',
+        // Pre-reset stale Open SOTA 0.00744 -> excluded
+        'conn.execute("INSERT INTO candidates VALUES (\'demo-smart-buildings\', \'https://www.kaggle.com/code/demo/stale\', \'Stale R1\', \'demo_stale\', 99, \'2026-11-16T08:00:00Z\', \'2026-11-16T08:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'demo-smart-buildings\', \'https://www.kaggle.com/code/demo/stale\', \'public\', 0.00744, \'kaggle_code_list_score\', \'2026-12-01T00:00:00Z\', ?)", (json.dumps({"vm_submission_id": 57000000, "viewmodel_verified": True}),))',
+        // Valid Round 2 Open SOTA 0.00946 -> selected
+        'conn.execute("INSERT INTO candidates VALUES (\'demo-smart-buildings\', \'https://www.kaggle.com/code/demo/valid\', \'Valid R2\', \'demo_author\', 42, \'2026-12-08T10:00:00Z\', \'2026-12-08T10:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'demo-smart-buildings\', \'https://www.kaggle.com/code/demo/valid\', \'public\', 0.00946, \'kaggle_code_list_score\', \'2026-12-10T00:00:00Z\', ?)", (json.dumps({"vm_submission_id": 59123456, "viewmodel_verified": True, "author_on_lb": True, "author_lb_score": 0.00946, "author_lb_complete": True}),))',
+        'conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        'conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT)")',
+        // Pre-reset 2026-11-16 0.00770 submission -> excluded
+        'conn.execute("INSERT INTO submissions VALUES (\'demo-smart-buildings\', \'a1\', \'sub-old-1\', \'public\', 0.00770, \'2026-11-16T12:00:00Z\')")',
+        // Invalidated post-reset submission strictly better than live ranks.score 0.00970 -> excluded
+        'conn.execute("INSERT INTO submissions VALUES (\'demo-smart-buildings\', \'a1\', \'sub-inv-2\', \'public\', 0.00880, \'2026-11-22T12:00:00Z\')")',
+        // Valid Round 2 submissions
+        'conn.execute("INSERT INTO submissions VALUES (\'demo-smart-buildings\', \'a1\', \'sub-r2-1\', \'public\', 0.00994, \'2026-11-25T10:00:00Z\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'demo-smart-buildings\', \'a1\', \'sub-r2-2\', \'public\', 0.00980, \'2026-12-01T10:00:00Z\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'demo-smart-buildings\', \'a1\', \'sub-r2-3\', \'public\', 0.00970, \'2026-12-08T10:00:00Z\')")',
+        'conn.commit()',
+        'conn.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath])
+
+      const script = buildRemoteReadOnlyPythonScript(dbPath, '', { enableOptimizationTracking: false })
+      const out = JSON.parse(execFileSync('python3', ['-'], { input: script, encoding: 'utf8' })) as {
+        competitions: Array<{
+          slug: string
+          roundInfo?: {
+            roundLabel?: string
+            leaderboardResetAt?: string
+            resetNote?: string
+            resetEvidenceUrl?: string
+          }
+          openSota: { public: { score: number } | null }
+          accounts: Record<
+            string,
+            {
+              public: {
+                bestScore: number
+                submissionCount: number
+                iterations?: Array<{ score: number; at: string }>
+              }
+            }
+          >
+        }>
+      }
+      const comp = out.competitions[0]
+      assert.equal(comp.roundInfo?.roundLabel, 'Round 2')
+      assert.equal(comp.roundInfo?.leaderboardResetAt, '2026-11-20T13:05:34Z')
+      assert.match(comp.roundInfo?.resetNote || '', /Round 2/)
+      assert.equal(
+        comp.roundInfo?.resetEvidenceUrl,
+        'https://www.kaggle.com/competitions/demo-smart-buildings/discussion/761628'
+      )
+      assert.equal(comp.openSota.public?.score, 0.00946)
+
+      const pub = comp.accounts['a1'].public
+      assert.equal(pub.bestScore, 0.0097)
+      assert.equal(pub.submissionCount, 3)
+      const scores = (pub.iterations || []).map((p) => p.score)
+      assert.deepEqual(scores, [0.00994, 0.0098, 0.0097])
+      assert.equal(scores.includes(0.0077), false)
+      assert.equal(scores.includes(0.0088), false)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('locks front-tie ranking semantics (同分取最前) across normalize_tied_ranks and project_score', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-front-tie-'))
+    try {
+      const dbPath = join(tmpDir, 'tie.db')
+      const setupPy = [
+        'import json, sqlite3, sys',
+        'conn = sqlite3.connect(sys.argv[1])',
+        'conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO users VALUES (\'u1\', \'admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE accounts (id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT, user_id TEXT)")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a1\', \'demo-primary\', \'T1\', 0, \'2026-01-01T00:00:00Z\', \'u1\')")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a2\', \'demo-peer\', \'T2\', 0, \'2026-01-01T00:00:00Z\', \'u1\')")',
+        'conn.execute("CREATE TABLE competition_groups (id TEXT, name TEXT, user_id TEXT, created_at TEXT)")',
+        'conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        'conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT)")',
+        'conn.execute("INSERT INTO competitions VALUES (\'tie-higher\', \'Tie Higher\', \'AUC\', \'higher\', \'2027-01-01T00:00:00Z\', 5, \'active\', 1, 1)")',
+        'conn.execute("INSERT INTO competitions VALUES (\'tie-lower\', \'Tie Lower\', \'RMSE\', \'lower\', \'2027-01-01T00:00:00Z\', 5, \'active\', 1, 1)")',
+        'conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        'conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'tie-higher\', \'higher\')")',
+        'conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'tie-lower\', \'lower\')")',
+        'conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        // Two accounts with identical 0.90 score recorded at #2 and #4 -> both MUST normalize to front rank #2 (NOT #4!)
+        'conn.execute("INSERT INTO ranks VALUES (\'tie-higher\', \'a1\', \'public\', 4, 100, 0.90, \'2026-12-10T00:00:00Z\', \'kaggle_leaderboard\')")',
+        'conn.execute("INSERT INTO ranks VALUES (\'tie-higher\', \'a2\', \'public\', 2, 100, 0.90, \'2026-12-10T00:00:00Z\', \'kaggle_leaderboard\')")',
+        'conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        'conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        // Tied block at 0.90 occupies ranks 2,3,4 -> project_score(0.90) MUST return rank_min=2 (front rank, NOT 4!)
+        'conn.execute("INSERT INTO open_leaderboards VALUES (\'tie-higher\', \'public\', \'2026-12-10T00:00:00Z\', \'complete\', ?, 5, NULL)", (json.dumps([{"rank":1,"score":0.95},{"rank":2,"score":0.90},{"rank":3,"score":0.90},{"rank":4,"score":0.90},{"rank":5,"score":0.80}]),))',
+        // Lower-is-better tied block at 0.0090 occupies ranks 2,3,4 -> project_score(0.0090) MUST return rank_min=2 (NOT 4!)
+        'conn.execute("INSERT INTO open_leaderboards VALUES (\'tie-lower\', \'public\', \'2026-12-10T00:00:00Z\', \'complete\', ?, 5, NULL)", (json.dumps([{"rank":1,"score":0.0080},{"rank":2,"score":0.0090},{"rank":3,"score":0.0090},{"rank":4,"score":0.0090},{"rank":5,"score":0.0100}]),))',
+        'conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT)")',
+        'conn.execute("INSERT INTO candidates VALUES (\'tie-higher\', \'https://www.kaggle.com/code/demo/h\', \'H\', \'demo\', 5)")',
+        'conn.execute("INSERT INTO candidates VALUES (\'tie-lower\', \'https://www.kaggle.com/code/demo/l\', \'L\', \'demo\', 5)")',
+        'conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT)")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'tie-higher\', \'https://www.kaggle.com/code/demo/h\', \'public\', 0.90, \'kaggle_code_list_score\', \'2026-12-10T00:00:00Z\')")',
+        'conn.execute("INSERT INTO candidate_scores VALUES (\'tie-lower\', \'https://www.kaggle.com/code/demo/l\', \'public\', 0.0090, \'kaggle_code_list_score\', \'2026-12-10T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        'conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT)")',
+        'conn.commit()',
+        'conn.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath])
+
+      const script = buildRemoteReadOnlyPythonScript(dbPath, '', { enableOptimizationTracking: false })
+      const out = JSON.parse(execFileSync('python3', ['-'], { input: script, encoding: 'utf8' })) as {
+        competitions: Array<{
+          slug: string
+          openSota: { public: { projectedRankMin: number | null } | null }
+          accounts: Record<string, { public: { rank: { rank: number; source: string } | null } }>
+        }>
+      }
+      const bySlug = new Map(out.competitions.map((c) => [c.slug, c]))
+      const hi = bySlug.get('tie-higher')!
+      const lo = bySlug.get('tie-lower')!
+
+      // Both tied accounts must get the front rank #2 (never #4)
+      assert.equal(hi.accounts['a1'].public.rank?.rank, 2)
+      assert.equal(hi.accounts['a2'].public.rank?.rank, 2)
+      assert.equal(hi.accounts['a1'].public.rank?.source, 'same_score_best')
+
+      // Projected Open SOTA rank on tied blocks must be front rank #2 (never #4)
+      assert.equal(hi.openSota.public?.projectedRankMin, 2)
+      assert.equal(lo.openSota.public?.projectedRankMin, 2)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+})
