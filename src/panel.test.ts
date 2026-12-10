@@ -16,6 +16,8 @@ const ROOT = resolve(__dirname, '..')
 const require = createRequire(import.meta.url)
 const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
   PREFS_STORAGE_KEY: string
+  SNAPSHOT_CACHE_STORAGE_KEY: string
+  SNAPSHOT_CACHE_MAX_CHARS: number
   DEFAULT_PREFS: Record<string, unknown>
   escapeHtml: (v: unknown) => string
   safeHttpUrl: (v: unknown) => string | null
@@ -24,6 +26,13 @@ const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
     prefs: Record<string, unknown>,
     storage?: { setItem: (k: string, v: string) => void }
   ) => void
+  loadCachedSnapshot: (
+    storage?: { getItem: (k: string) => string | null }
+  ) => KaggleBoardSnapshot | null
+  saveCachedSnapshot: (
+    snap: unknown,
+    storage?: { setItem: (k: string, v: string) => void }
+  ) => boolean
   filterAndEvaluateCompetitions: typeof filterAndEvaluateCompetitions
   buildIterationSvgChart: (
     item: unknown,
@@ -181,7 +190,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-row krb-row-has-bar is-zone-gold krb-row-p-\d+/)
     assert.match(collapsedHtml, /krb-medal-dot is-gold/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle Board v0\.8\.0/)
+    assert.match(collapsedHtml, /Kaggle Board v0\.8\.1/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -532,7 +541,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '0.8.0')
+    assert.equal(manifest.version, '0.8.1')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -601,4 +610,44 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(htmlFail, /RSI Docker: —/)
     assert.match(htmlFail, /docker permission denied/)
   })
+
+  test('supports capacity-guarded localStorage snapshot pre-render and parallel mount initialization', () => {
+    const store = new Map<string, string>()
+    const mockStorage = {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      }
+    }
+
+    assert.equal(panelApp.loadCachedSnapshot(mockStorage), null)
+
+    // Unusable empty error snapshot is skipped
+    assert.equal(
+      panelApp.saveCachedSnapshot({ ...SYNTHETIC_SNAPSHOT, ok: false, competitions: [] }, mockStorage),
+      false
+    )
+
+    // Normal snapshot saves & restores cleanly
+    assert.equal(panelApp.saveCachedSnapshot(SYNTHETIC_SNAPSHOT, mockStorage), true)
+    const restored = panelApp.loadCachedSnapshot(mockStorage)
+    assert.ok(restored)
+    assert.equal(restored?.competitions.length, SYNTHETIC_SNAPSHOT.competitions.length)
+
+    // Oversized snapshot rejected by capacity guard
+    const oversized = {
+      ...SYNTHETIC_SNAPSHOT,
+      error: 'x'.repeat(panelApp.SNAPSHOT_CACHE_MAX_CHARS + 100)
+    }
+    assert.equal(panelApp.saveCachedSnapshot(oversized, mockStorage), false)
+
+    // Corrupted JSON degrades safely to null
+    store.set(panelApp.SNAPSHOT_CACHE_STORAGE_KEY, '{bad-json')
+    assert.equal(panelApp.loadCachedSnapshot(mockStorage), null)
+
+    // Mount path fires filters sync & snapshot fetch in parallel (not serially)
+    const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf-8')
+    assert.match(appJs, /Promise\.allSettled\(\[pushFiltersNow\(true\), fetchSnapshot\(false\)\]\)/)
+  })
 })
+

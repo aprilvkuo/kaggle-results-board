@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
@@ -10,12 +10,14 @@ import {
   collectKaggleSnapshot,
   collectOrcaBotItems,
   enforceSnapshotPayloadBudget,
+  getSharedSshControlDir,
   isValidLoopbackHttpUrl,
   isValidOrcaBotName,
   isValidSshTarget,
   parseOrcaBotItemsOutput,
   parseSshRoutes,
   resolveRsiDockerCompetition,
+  resolveSshConnectTimeoutSec,
   sanitizeLoopbackHttpUrl,
   sanitizeOrcaBotName,
   type CommandExecFn
@@ -24,9 +26,12 @@ import { DEFAULT_UI_FILTERS } from './scoring'
 import type { KaggleBoardSnapshot } from './types'
 import {
   activateWithDeps,
+  BOOT_REFRESH_DELAY_MS,
   DEFAULT_SETTINGS,
+  loadPersistedSnapshot,
   loadPersistedUiFilters,
   REFRESH_COMMAND_ID,
+  savePersistedSnapshot,
   savePersistedUiFilters
 } from './worker'
 
@@ -45,10 +50,19 @@ describe('SSH target parsing, safety validation, and read-only SQLite script', (
 
     const directArgs = buildSshArgs(routes[0], 10)
     assert.ok(directArgs.includes('BatchMode=yes'))
-    assert.ok(directArgs.includes('ConnectTimeout=10'))
+    assert.ok(directArgs.includes('ConnectTimeout=6'))
+    assert.ok(directArgs.includes('ControlMaster=auto'))
+    assert.ok(directArgs.includes(`ControlPath=${getSharedSshControlDir()}/%C`))
+    assert.ok(directArgs.includes('ControlPersist=300'))
+    assert.ok(directArgs.includes('ServerAliveInterval=15'))
+    assert.ok(directArgs.includes('ServerAliveCountMax=3'))
     assert.equal(directArgs[directArgs.length - 3], 'gpu3_ali')
     assert.equal(directArgs[directArgs.length - 2], 'python3')
     assert.equal(directArgs[directArgs.length - 1], '-')
+
+    const fallbackArgs = buildSshArgs(routes[1], 10, { isFallback: true })
+    assert.ok(fallbackArgs.includes('ConnectTimeout=4'))
+    assert.ok(fallbackArgs.includes('ControlMaster=auto'))
 
     const jumpArgs = buildSshArgs(routes[2], 10)
     assert.ok(jumpArgs.includes('bastion'))
@@ -310,6 +324,8 @@ describe('SSH target parsing, safety validation, and read-only SQLite script', (
 
     const snap = await collectKaggleSnapshot(DEFAULT_SETTINGS, runner, () => 1_765_000_000_000)
     assert.equal(calls.length, 2)
+    assert.ok(calls[0].includes('ConnectTimeout=6'))
+    assert.ok(calls[1].includes('ConnectTimeout=4'))
     assert.equal(snap.ok, true)
     assert.equal(snap.connectedVia, 'gpu3')
     assert.deepEqual(snap.attemptedTargets, ['gpu3_ali', 'gpu3'])
@@ -1000,5 +1016,309 @@ describe('v0.6.2 live RSI Docker probe, checkpoint attribution & silent degradat
     const trimmed = enforceSnapshotPayloadBudget(huge, 4096)
     assert.ok((trimmed.optimization?.rsiDockerContainers?.length || 0) <= 16)
     assert.ok(Buffer.byteLength(JSON.stringify(snap), 'utf8') < 250 * 1024)
+  })
+})
+
+
+describe('v0.8.1 shared ControlMaster, disk SWR instant open, relaxed SWR & boot stagger', () => {
+  test('creates shared ControlMaster directory with 0700 mode and enforces primary 6s / fallback 4s ConnectTimeout', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-ssh-cm-'))
+    const customCmDir = join(tmpDir, 'orca-ssh-cm-test')
+    try {
+      const routes = parseSshRoutes('gpu3_ali,gpu3')
+      assert.equal(resolveSshConnectTimeoutSec(12, false), 6)
+      assert.equal(resolveSshConnectTimeoutSec(12, true), 4)
+      assert.equal(resolveSshConnectTimeoutSec(3, false), 3)
+      assert.equal(resolveSshConnectTimeoutSec(3, true), 3)
+
+      const primaryArgs = buildSshArgs(routes[0], 12, { isFallback: false, controlDir: customCmDir })
+      assert.equal(existsSync(customCmDir), true)
+      const mode = statSync(customCmDir).mode & 0o777
+      assert.equal(mode, 0o700)
+      assert.ok(primaryArgs.includes('ConnectTimeout=6'))
+      assert.ok(primaryArgs.includes('ControlMaster=auto'))
+      assert.ok(primaryArgs.includes(`ControlPath=${customCmDir}/%C`))
+      assert.ok(primaryArgs.includes('ControlPersist=300'))
+      assert.ok(primaryArgs.includes('ServerAliveInterval=15'))
+      assert.ok(primaryArgs.includes('ServerAliveCountMax=3'))
+
+      const fallbackArgs = buildSshArgs(routes[1], 12, { isFallback: true, controlDir: customCmDir })
+      assert.ok(fallbackArgs.includes('ConnectTimeout=4'))
+      assert.ok(fallbackArgs.includes(`ControlPath=${customCmDir}/%C`))
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('atomically persists and preloads snapshot-v1.json while safely ignoring corrupted or unusable data', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-snap-cache-'))
+    try {
+      const cachePath = join(tmpDir, 'nested', 'snapshot-v1.json')
+      assert.equal(loadPersistedSnapshot(cachePath), null)
+
+      // Unusable empty error snapshot is not persisted
+      const emptyErrSnap: KaggleBoardSnapshot = {
+        ...SYNTHETIC_SNAPSHOT,
+        ok: false,
+        competitions: []
+      }
+      assert.equal(savePersistedSnapshot(emptyErrSnap, cachePath), false)
+      assert.equal(existsSync(cachePath), false)
+
+      // Valid snapshot writes atomically and leaves no .tmp.* files
+      assert.equal(savePersistedSnapshot(SYNTHETIC_SNAPSHOT, cachePath), true)
+      assert.deepEqual(readdirSync(join(tmpDir, 'nested')), ['snapshot-v1.json'])
+
+      const loaded = loadPersistedSnapshot(cachePath)
+      assert.ok(loaded)
+      assert.equal(loaded?.ok, true)
+      assert.equal(loaded?.competitions.length, SYNTHETIC_SNAPSHOT.competitions.length)
+
+      // Corrupted JSON degrades safely to null
+      writeFileSync(cachePath, '{corrupted_json', 'utf8')
+      assert.equal(loadPersistedSnapshot(cachePath), null)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('preloads expired disk snapshot for instant 0ms SWR return and pushes fresh background update', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-disk-swr-'))
+    const filterCachePath = join(tmpDir, 'ui-filters.json')
+    const snapshotCachePath = join(tmpDir, 'snapshot-v1.json')
+    try {
+      const oldTime = 1_765_000_000_000
+      const nowTime = oldTime + 60_000 // expired beyond 5s TTL
+      const diskSnap: KaggleBoardSnapshot = {
+        ...SYNTHETIC_SNAPSHOT,
+        collectedAt: oldTime,
+        lastAttemptAt: oldTime,
+        connectedVia: 'gpu3_ali'
+      }
+      assert.equal(savePersistedSnapshot(diskSnap, snapshotCachePath), true)
+
+      let resolveSlowSsh!: (v: { stdout: string; stderr: string }) => void
+      let sshCalls = 0
+      const runner: CommandExecFn = async (file) => {
+        if (file !== 'ssh') {
+          return { stdout: JSON.stringify({ ok: true, result: { items: [] } }), stderr: '' }
+        }
+        sshCalls += 1
+        return new Promise((resolve) => {
+          resolveSlowSsh = resolve
+        })
+      }
+
+      const host = mockHost({
+        settings: {
+          sshHosts: 'gpu3_ali,gpu3',
+          dbPath: '/tmp/mock/dashboard.db',
+          refreshIntervalSec: 0,
+          sshTimeoutSec: 12,
+          statusBarMode: 'summary',
+          enableOptimizationTracking: false
+        }
+      })
+
+      let cleanup: (() => void) | null = null
+      const worker = await mountWorker(
+        {
+          default: (orca) => {
+            cleanup = activateWithDeps(orca, {
+              runner,
+              now: () => nowTime,
+              disableBackgroundPolling: true,
+              filterCachePath,
+              snapshotCachePath
+            })
+          },
+          deactivate: () => cleanup?.()
+        },
+        { host }
+      )
+
+      // Non-force request returns preloaded disk snapshot immediately without awaiting slow SSH
+      const t0 = Date.now()
+      const instant = await worker.request('kaggle.snapshot', { force: false })
+      const elapsed = Date.now() - t0
+      assert.equal(instant.ok, true)
+      assert.equal(instant.collectedAt, oldTime)
+      assert.equal(instant.competitions.length, SYNTHETIC_SNAPSHOT.competitions.length)
+      assert.ok(elapsed < 100, `expected instant return, got ${elapsed}ms`)
+
+      // Background refresh was triggered
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(sshCalls, 1)
+
+      // Complete background SSH -> pushes kaggle.updated & persists fresh snapshot to disk
+      resolveSlowSsh({
+        stdout: JSON.stringify({
+          workspaceUser: 'fresh-admin',
+          dbLastRefreshAt: SYNTHETIC_SNAPSHOT.dbLastRefreshAt,
+          privateAvailable: true,
+          accounts: SYNTHETIC_SNAPSHOT.accounts,
+          groups: SYNTHETIC_SNAPSHOT.groups,
+          competitions: SYNTHETIC_SNAPSHOT.competitions
+        }),
+        stderr: ''
+      })
+      await new Promise((r) => setTimeout(r, 20))
+
+      const updates = worker.posts.filter((p) => p.event === 'kaggle.updated')
+      assert.ok(updates.length >= 1)
+      const latestPush = updates[updates.length - 1].payload as KaggleBoardSnapshot
+      assert.equal(latestPush.collectedAt, nowTime)
+      assert.equal(latestPush.workspaceUser, 'fresh-admin')
+
+      const persisted = loadPersistedSnapshot(snapshotCachePath)
+      assert.equal(persisted?.collectedAt, nowTime)
+      assert.equal(persisted?.workspaceUser, 'fresh-admin')
+
+      await worker.deactivate()
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('returns non-ok degraded lastSnapshot immediately on non-force request and triggers background recovery', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-degraded-swr-'))
+    const filterCachePath = join(tmpDir, 'ui-filters.json')
+    const snapshotCachePath = join(tmpDir, 'snapshot-v1.json')
+    try {
+      const clock = 1_765_000_000_000
+      let mode: 'fail' | 'slow-recover' = 'fail'
+      let resolveRecovery!: (v: { stdout: string; stderr: string }) => void
+      let sshCalls = 0
+
+      const runner: CommandExecFn = async (file) => {
+        if (file !== 'ssh') {
+          return { stdout: JSON.stringify({ ok: true, result: { items: [] } }), stderr: '' }
+        }
+        sshCalls += 1
+        if (mode === 'fail') {
+          throw new Error('transient ssh unreachable')
+        }
+        return new Promise((resolve) => {
+          resolveRecovery = resolve
+        })
+      }
+
+      const host = mockHost({
+        settings: {
+          sshHosts: 'gpu3_ali',
+          dbPath: '/tmp/mock/dashboard.db',
+          refreshIntervalSec: 0,
+          sshTimeoutSec: 12,
+          statusBarMode: 'summary',
+          enableOptimizationTracking: false
+        }
+      })
+
+      let cleanup: (() => void) | null = null
+      const worker = await mountWorker(
+        {
+          default: (orca) => {
+            cleanup = activateWithDeps(orca, {
+              runner,
+              now: () => clock,
+              disableBackgroundPolling: true,
+              filterCachePath,
+              snapshotCachePath
+            })
+          },
+          deactivate: () => cleanup?.()
+        },
+        { host }
+      )
+
+      // First call fails -> lastSnapshot is now ok=false
+      const firstFail = await worker.request('kaggle.snapshot', { force: false })
+      assert.equal(firstFail.ok, false)
+      assert.equal(sshCalls, 1)
+
+      // Next non-force request must NOT block even though lastSnapshot.ok is false & clock unchanged
+      mode = 'slow-recover'
+      const t0 = Date.now()
+      const instantDegraded = await worker.request('kaggle.snapshot', { force: false })
+      const elapsed = Date.now() - t0
+      assert.equal(instantDegraded.ok, false)
+      assert.ok(elapsed < 100, `expected instant return on degraded snapshot, got ${elapsed}ms`)
+
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(sshCalls, 2)
+
+      // Resolve background recovery -> pushes ok=true snapshot
+      resolveRecovery({
+        stdout: JSON.stringify({
+          workspaceUser: 'recovered-admin',
+          dbLastRefreshAt: SYNTHETIC_SNAPSHOT.dbLastRefreshAt,
+          privateAvailable: true,
+          accounts: SYNTHETIC_SNAPSHOT.accounts,
+          groups: SYNTHETIC_SNAPSHOT.groups,
+          competitions: SYNTHETIC_SNAPSHOT.competitions
+        }),
+        stderr: ''
+      })
+      await new Promise((r) => setTimeout(r, 20))
+
+      const updates = worker.posts.filter((p) => p.event === 'kaggle.updated')
+      const lastUpdate = updates[updates.length - 1].payload as KaggleBoardSnapshot
+      assert.equal(lastUpdate.ok, true)
+      assert.equal(lastUpdate.workspaceUser, 'recovered-admin')
+
+      await worker.deactivate()
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('staggers boot background refresh timer to 1200ms', async () => {
+    assert.equal(BOOT_REFRESH_DELAY_MS, 1200)
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-boot-stagger-'))
+    const filterCachePath = join(tmpDir, 'ui-filters.json')
+    const snapshotCachePath = join(tmpDir, 'snapshot-v1.json')
+    const scheduledDelays: number[] = []
+    const origSetTimeout = globalThis.setTimeout
+
+    try {
+      ;(globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((
+        fn: (...args: unknown[]) => void,
+        delay?: number,
+        ...rest: unknown[]
+      ) => {
+        scheduledDelays.push(Number(delay))
+        return origSetTimeout(fn, delay, ...rest)
+      }) as typeof setTimeout
+
+      const host = mockHost({
+        settings: {
+          sshHosts: 'gpu3_ali',
+          refreshIntervalSec: 0,
+          enableOptimizationTracking: false
+        }
+      })
+
+      let cleanup: (() => void) | null = null
+      const worker = await mountWorker(
+        {
+          default: (orca) => {
+            cleanup = activateWithDeps(orca, {
+              runner: async () => ({ stdout: '{}', stderr: '' }),
+              disableBackgroundPolling: false,
+              filterCachePath,
+              snapshotCachePath
+            })
+          },
+          deactivate: () => cleanup?.()
+        },
+        { host }
+      )
+
+      assert.ok(scheduledDelays.includes(1200), `expected 1200ms boot timer, got ${JSON.stringify(scheduledDelays)}`)
+      await worker.deactivate()
+    } finally {
+      ;(globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = origSetTimeout
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })

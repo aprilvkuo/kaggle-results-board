@@ -6,6 +6,8 @@
   const CARD_FLASH_DURATION_MS = 1600
   const PREFS_STORAGE_KEY = 'krb_ui_prefs_v4'
   const LEGACY_V3_PREFS_KEY = 'krb_ui_prefs_v3'
+  const SNAPSHOT_CACHE_STORAGE_KEY = 'krb_snapshot_cache_v1'
+  const SNAPSHOT_CACHE_MAX_CHARS = 280000
   const SCORE_EPS = 1e-12
 
   const MEDAL_PRIORITY = { gold: 0, silver: 1, bronze: 2 }
@@ -105,6 +107,42 @@
       store.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs))
     } catch {
       // ignore storage quota/sandbox errors
+    }
+  }
+
+  function isUsableCachedSnapshot(raw) {
+    if (!raw || typeof raw !== 'object') return false
+    if (typeof raw.collectedAt !== 'number' || !Number.isFinite(raw.collectedAt)) return false
+    if (!Array.isArray(raw.competitions) || !Array.isArray(raw.accounts) || !Array.isArray(raw.groups)) {
+      return false
+    }
+    return raw.ok === true || raw.competitions.length > 0
+  }
+
+  function loadCachedSnapshot(storage) {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return null
+    try {
+      const raw = store.getItem(SNAPSHOT_CACHE_STORAGE_KEY)
+      if (!raw || raw.length > SNAPSHOT_CACHE_MAX_CHARS) return null
+      const parsed = JSON.parse(raw)
+      return isUsableCachedSnapshot(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
+  function saveCachedSnapshot(snapshot, storage) {
+    if (!isUsableCachedSnapshot(snapshot)) return false
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return false
+    try {
+      const serialized = JSON.stringify(snapshot)
+      if (serialized.length > SNAPSHOT_CACHE_MAX_CHARS) return false
+      store.setItem(SNAPSHOT_CACHE_STORAGE_KEY, serialized)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -3921,7 +3959,7 @@
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.8.0</span>
+        <span class="mono">Kaggle Board v0.8.1</span>
       </footer>
     `
   }
@@ -4052,8 +4090,9 @@
     if (!root) return
 
     const initialPrefs = loadPrefs()
+    const initialSnapshot = loadCachedSnapshot()
     const state = {
-      snapshot: null,
+      snapshot: initialSnapshot,
       loading: false,
       error: null,
       ...initialPrefs,
@@ -4094,13 +4133,13 @@
 
     function pushFiltersNow(force) {
       if (!window.orca || !window.orca.plugin || typeof window.orca.plugin.request !== 'function') {
-        return
+        return Promise.resolve()
       }
       const payload = buildFilterSyncPayload(state)
       const json = JSON.stringify(payload)
-      if (!force && json === state.lastSyncedFilterJson) return
+      if (!force && json === state.lastSyncedFilterJson) return Promise.resolve()
       state.lastSyncedFilterJson = json
-      void window.orca.plugin
+      return window.orca.plugin
         .request('kaggle.setFilters', payload, { timeoutMs: 5000 })
         .catch(() => {})
     }
@@ -4223,6 +4262,7 @@
         if (snap && typeof snap === 'object') {
           state.snapshot = snap
           state.error = snap.ok ? null : snap.error
+          saveCachedSnapshot(snap)
           scheduleWatchdog(snap.refreshIntervalSec)
           if (!state.hasSyncedInitialFilters) {
             state.hasSyncedInitialFilters = true
@@ -4503,6 +4543,7 @@
         if (!snap || typeof snap !== 'object') return
         state.snapshot = snap
         state.error = snap.ok ? null : snap.error
+        saveCachedSnapshot(snap)
         if (document.visibilityState !== 'hidden') {
           scheduleWatchdog(snap.refreshIntervalSec)
         }
@@ -4520,18 +4561,28 @@
       })
     }
 
-    void fetchSnapshot(false)
+    if (state.snapshot) {
+      render()
+    }
+
+    // Parallel mount initialization: sync filters & fetch SWR snapshot concurrently
+    state.hasSyncedInitialFilters = true
+    void Promise.allSettled([pushFiltersNow(true), fetchSnapshot(false)])
   }
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       PREFS_STORAGE_KEY,
+      SNAPSHOT_CACHE_STORAGE_KEY,
+      SNAPSHOT_CACHE_MAX_CHARS,
       DEFAULT_PREFS,
       SORT_OPTIONS,
       escapeHtml,
       safeHttpUrl,
       loadPrefs,
       savePrefs,
+      loadCachedSnapshot,
+      saveCachedSnapshot,
       computeDeadlineInfo,
       compareWithSota,
       evaluateCompetition,

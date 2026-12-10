@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
 import {
   computeOptimizationSummary,
   isFrameworkTrackText,
@@ -59,6 +60,28 @@ const INACTIVE_DISPATCH_STATES = new Set([
 ])
 
 export const MAX_SNAPSHOT_BYTES = 248 * 1024
+export const PRIMARY_SSH_CONNECT_TIMEOUT_MAX_SEC = 6
+export const FALLBACK_SSH_CONNECT_TIMEOUT_MAX_SEC = 4
+
+export function getSharedSshControlDir(): string {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
+  return `/tmp/orca-ssh-cm-${uid}`
+}
+
+export function ensureSharedSshControlDir(controlDir: string = getSharedSshControlDir()): string {
+  try {
+    mkdirSync(controlDir, { recursive: true, mode: 0o700 })
+  } catch {
+    // best-effort: ssh will fall back cleanly if control dir cannot be created
+  }
+  return controlDir
+}
+
+export function resolveSshConnectTimeoutSec(sshTimeoutSec: number, isFallback = false): number {
+  const requested = Math.max(3, Math.round(sshTimeoutSec))
+  const cap = isFallback ? FALLBACK_SSH_CONNECT_TIMEOUT_MAX_SEC : PRIMARY_SSH_CONNECT_TIMEOUT_MAX_SEC
+  return Math.min(requested, cap)
+}
 
 export function isValidSshTarget(target: string): boolean {
   const trimmed = target.trim()
@@ -143,8 +166,20 @@ export function buildExecEnv(): Record<string, string | undefined> {
   }
 }
 
-export function buildSshArgs(route: SshRoute, sshTimeoutSec: number): string[] {
-  const connectTimeout = Math.max(3, Math.round(sshTimeoutSec))
+export interface BuildSshArgsOptions {
+  isFallback?: boolean
+  controlDir?: string
+}
+
+export function buildSshArgs(
+  route: SshRoute,
+  sshTimeoutSec: number,
+  options?: BuildSshArgsOptions
+): string[] {
+  const isFallback = Boolean(options?.isFallback)
+  const connectTimeout = resolveSshConnectTimeoutSec(sshTimeoutSec, isFallback)
+  const controlDir = ensureSharedSshControlDir(options?.controlDir)
+
   const baseOpts = [
     '-T',
     '-o',
@@ -154,9 +189,18 @@ export function buildSshArgs(route: SshRoute, sshTimeoutSec: number): string[] {
     '-o',
     'StrictHostKeyChecking=accept-new',
     '-o',
-    'ServerAliveInterval=4',
+    'ServerAliveInterval=15',
     '-o',
-    'ServerAliveCountMax=2'
+    'ServerAliveCountMax=3'
+  ]
+
+  const controlOpts = [
+    '-o',
+    'ControlMaster=auto',
+    '-o',
+    `ControlPath=${controlDir}/%C`,
+    '-o',
+    'ControlPersist=300'
   ]
 
   if (route.jumpHost) {
@@ -165,6 +209,7 @@ export function buildSshArgs(route: SshRoute, sshTimeoutSec: number): string[] {
     }
     return [
       ...baseOpts,
+      ...controlOpts,
       '--',
       route.jumpHost,
       'ssh',
@@ -179,7 +224,7 @@ export function buildSshArgs(route: SshRoute, sshTimeoutSec: number): string[] {
   if (!isValidSshTarget(route.target)) {
     throw new Error(`Unsafe SSH target rejected: ${route.target}`)
   }
-  return [...baseOpts, '--', route.target, 'python3', '-']
+  return [...baseOpts, ...controlOpts, '--', route.target, 'python3', '-']
 }
 
 /**
@@ -1946,11 +1991,16 @@ export async function collectKaggleSnapshot(
   })
   const env = buildExecEnv()
 
-  for (const route of routes) {
+  for (let routeIndex = 0; routeIndex < routes.length; routeIndex += 1) {
+    const route = routes[routeIndex]
+    const isFallback = routeIndex > 0
     attemptedTargets.push(route.display)
-    const execTimeoutMs = Math.max(4000, (settings.sshTimeoutSec + (route.jumpHost ? 6 : 4)) * 1000)
+    const connectTimeout = resolveSshConnectTimeoutSec(settings.sshTimeoutSec, isFallback)
+    const execTimeoutMs = isFallback
+      ? Math.max(4000, Math.min(settings.sshTimeoutSec, connectTimeout + (route.jumpHost ? 4 : 3)) * 1000)
+      : Math.max(4000, (settings.sshTimeoutSec + (route.jumpHost ? 6 : 4)) * 1000)
     try {
-      const args = buildSshArgs(route, settings.sshTimeoutSec)
+      const args = buildSshArgs(route, settings.sshTimeoutSec, { isFallback })
       const { stdout } = await runner('ssh', args, {
         timeout: execTimeoutMs,
         maxBuffer: DEFAULT_MAX_BUFFER,

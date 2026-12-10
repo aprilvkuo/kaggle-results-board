@@ -43,9 +43,17 @@ export const DEFAULT_FILTER_CACHE_PATH = join(
   'orca-kaggle-results-board',
   'ui-filters.json'
 )
+export const DEFAULT_SNAPSHOT_CACHE_PATH = join(
+  homedir(),
+  '.cache',
+  'orca-kaggle-results-board',
+  'snapshot-v1.json'
+)
+export const BOOT_REFRESH_DELAY_MS = 1200
 
 const PLUGIN_KEY_CANDIDATES = ['aprilvkuo.kaggle-results-board', 'local.kaggle-results-board']
 const CACHE_TTL_MS = 5000
+const MAX_PERSISTED_SNAPSHOT_BYTES = 250 * 1024
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   sshHosts: 'gpu3_ali,gpu3',
@@ -69,6 +77,8 @@ export interface WorkerDeps {
   now?: () => number
   disableBackgroundPolling?: boolean
   filterCachePath?: string
+  snapshotCachePath?: string
+  bootRefreshDelayMs?: number
 }
 
 export function loadPersistedUiFilters(
@@ -92,6 +102,61 @@ export function savePersistedUiFilters(
   try {
     mkdirSync(dirname(cachePath), { recursive: true })
     writeFileSync(tmpPath, JSON.stringify(normalized, null, 2), 'utf8')
+    renameSync(tmpPath, cachePath)
+    return true
+  } catch {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup failure
+    }
+    return false
+  }
+}
+
+function isUsableSnapshotObject(raw: unknown): raw is KaggleBoardSnapshot {
+  if (!raw || typeof raw !== 'object') return false
+  const s = raw as Partial<KaggleBoardSnapshot>
+  if (typeof s.collectedAt !== 'number' || !Number.isFinite(s.collectedAt)) return false
+  if (!Array.isArray(s.competitions) || !Array.isArray(s.accounts) || !Array.isArray(s.groups)) {
+    return false
+  }
+  return s.ok === true || s.competitions.length > 0
+}
+
+export function loadPersistedSnapshot(
+  cachePath: string = DEFAULT_SNAPSHOT_CACHE_PATH
+): KaggleBoardSnapshot | null {
+  try {
+    const raw = readFileSync(cachePath, 'utf8')
+    if (Buffer.byteLength(raw, 'utf8') > MAX_PERSISTED_SNAPSHOT_BYTES + 16384) {
+      return null
+    }
+    const parsed: unknown = JSON.parse(raw)
+    if (!isUsableSnapshotObject(parsed)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+export function savePersistedSnapshot(
+  snapshot: KaggleBoardSnapshot,
+  cachePath: string = DEFAULT_SNAPSHOT_CACHE_PATH
+): boolean {
+  if (!isUsableSnapshotObject(snapshot)) return false
+  const tmpPath = `${cachePath}.tmp.${process.pid}`
+  try {
+    let serialized = JSON.stringify(snapshot)
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_SNAPSHOT_BYTES) {
+      const compacted = enforceSnapshotPayloadBudget(snapshot)
+      serialized = JSON.stringify(compacted)
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_SNAPSHOT_BYTES) {
+        return false
+      }
+    }
+    mkdirSync(dirname(cachePath), { recursive: true })
+    writeFileSync(tmpPath, serialized, 'utf8')
     renameSync(tmpPath, cachePath)
     return true
   } catch {
@@ -248,10 +313,16 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   const runner = deps.runner ?? defaultExecRunner
   const now = deps.now ?? Date.now
   const filterCachePath = deps.filterCachePath ?? DEFAULT_FILTER_CACHE_PATH
+  const snapshotCachePath =
+    deps.snapshotCachePath ??
+    (deps.filterCachePath
+      ? join(dirname(deps.filterCachePath), 'snapshot-v1.json')
+      : DEFAULT_SNAPSHOT_CACHE_PATH)
 
   let disposed = false
-  let lastSnapshot: KaggleBoardSnapshot | null = null
-  let lastGoodSnapshot: KaggleBoardSnapshot | null = null
+  const preloadedSnapshot = loadPersistedSnapshot(snapshotCachePath)
+  let lastSnapshot: KaggleBoardSnapshot | null = preloadedSnapshot
+  let lastGoodSnapshot: KaggleBoardSnapshot | null = preloadedSnapshot
   let lastSettings: PluginSettings | null = null
   let activeFilters: UiFilterState = loadPersistedUiFilters(filterCachePath)
   let lastSettingsKey = ''
@@ -313,12 +384,20 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   }
 
   async function collect(force = false): Promise<KaggleBoardSnapshot> {
-    const settings = await readPluginSettings(orca)
+    const settings = !force && lastSettings ? lastSettings : await readPluginSettings(orca)
     lastSettings = settings
     const nextSettingsKey = settingsKey(settings)
 
-    if (!force && lastSnapshot && lastSnapshot.ok && lastSettingsKey === nextSettingsKey) {
-      if (now() - lastSnapshot.collectedAt >= CACHE_TTL_MS && !inFlight && !disposed) {
+    if (!force && lastSnapshot) {
+      const isExpired = now() - lastSnapshot.collectedAt >= CACHE_TTL_MS
+      const isDegraded = !lastSnapshot.ok || Boolean(lastSnapshot.stale)
+      const settingsChanged = lastSettingsKey !== '' && lastSettingsKey !== nextSettingsKey
+
+      if (lastStatusBarSig === '') {
+        await updateStatusBar(lastSnapshot, settings)
+      }
+
+      if ((isExpired || isDegraded || settingsChanged) && !inFlight && !disposed) {
         void collect(true).catch((err) => {
           log(`background revalidate error: ${err instanceof Error ? err.message : String(err)}`)
         })
@@ -400,6 +479,7 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
         if (fresh.ok) {
           effective = toStrictJson(enforceSnapshotPayloadBudget(fresh))
           lastGoodSnapshot = effective
+          savePersistedSnapshot(effective, snapshotCachePath)
         } else if (lastGoodSnapshot) {
           effective = toStrictJson({
             ...lastGoodSnapshot,
@@ -533,17 +613,22 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   })
 
   if (!deps.disableBackgroundPolling) {
+    const bootDelayMs =
+      typeof deps.bootRefreshDelayMs === 'number' && Number.isFinite(deps.bootRefreshDelayMs)
+        ? Math.max(0, Math.round(deps.bootRefreshDelayMs))
+        : BOOT_REFRESH_DELAY_MS
     bootTimer = setTimeout(() => {
       if (disposed) return
       void readPluginSettings(orca)
         .then((s) => {
+          lastSettings = s
           reschedulePolling(s.refreshIntervalSec)
           return collect(true)
         })
         .catch((err) => {
           log(`initial poll error: ${err instanceof Error ? err.message : String(err)}`)
         })
-    }, 600)
+    }, bootDelayMs)
     const timerObj = bootTimer as unknown as { unref?: () => void }
     if (typeof timerObj?.unref === 'function') {
       timerObj.unref()
