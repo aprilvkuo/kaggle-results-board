@@ -61,7 +61,7 @@ const INACTIVE_DISPATCH_STATES = new Set([
   'done'
 ])
 
-export const MAX_SNAPSHOT_BYTES = 248 * 1024
+export const MAX_SNAPSHOT_BYTES = 216 * 1024
 export const PRIMARY_SSH_CONNECT_TIMEOUT_MAX_SEC = 6
 export const FALLBACK_SSH_CONNECT_TIMEOUT_MAX_SEC = 4
 
@@ -2341,7 +2341,7 @@ export function enforceSnapshotPayloadBudget(
   }
   if (byteSize(clone) <= maxBytes) return clone
 
-  // Stage 3: Trim long iteration histories on closed competitions to first + best + latest
+  // Stage 3: Trim long iteration histories on closed competitions to first + recent 5
   for (const comp of clone.competitions) {
     if (comp.status !== 'closed') continue
     for (const acc of Object.values(comp.accounts)) {
@@ -2353,6 +2353,49 @@ export function enforceSnapshotPayloadBudget(
           ]
         }
       }
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 4: Compact active test-account iterations to first + recent 4 (preserving primary & non-test full history)
+  for (const comp of clone.competitions) {
+    if (comp.status === 'closed') continue
+    for (const acc of Object.values(comp.accounts)) {
+      if (!acc.isTest) continue
+      for (const board of [acc.public, acc.private]) {
+        if (board.iterations && board.iterations.length > 5) {
+          board.iterations = [
+            board.iterations[0],
+            ...board.iterations.slice(-4)
+          ]
+        }
+      }
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 5: Compact closed-competition iterations to first + latest (keeping scores/ranks/medals intact)
+  for (const comp of clone.competitions) {
+    if (comp.status !== 'closed') continue
+    for (const acc of Object.values(comp.accounts)) {
+      for (const board of [acc.public, acc.private]) {
+        if (board.iterations && board.iterations.length > 2) {
+          board.iterations = [
+            board.iterations[0],
+            board.iterations[board.iterations.length - 1]
+          ]
+        }
+      }
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 6: Last resort — drop closed-competition iteration arrays while preserving all active data & dailyQuota
+  for (const comp of clone.competitions) {
+    if (comp.status !== 'closed') continue
+    for (const acc of Object.values(comp.accounts)) {
+      delete acc.public.iterations
+      delete acc.private.iterations
     }
   }
   return clone
