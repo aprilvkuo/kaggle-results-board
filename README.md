@@ -2,6 +2,14 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.8.3`)
+
+- **Daily Remaining Submission Quota (`余 X/Y`) per Active Leaderboard Competition**:
+  - Extends the existing read-only SSH SQLite probe (`mode=ro`, `PRAGMA query_only = ON`, zero extra network calls) with schema-probed (`sqlite_master` + `PRAGMA table_info`) daily quota computation aligned with Kaggle UTC `00:00:00` (`Asia/Shanghai 08:00:00`) resets.
+  - Resolves competition daily limits with 3-tier fallback (`competitions.max_daily_submissions` → `quota_competition_meta` → `competition_catalog_cache`), reuses same-UTC-day official `account_quota_checks` measurements plus post-check deduplicated submission deductions, and excludes failed `ERROR` submissions from quota usage while omitting closed / non-leaderboard / disabled competitions.
+  - Emits compact sparse `dailyQuota` payloads (`< 250 KiB` total snapshot budget), focuses strictly on the resolved primary account in default / `all` / `non-test` views (never summing test accounts), and switches automatically when inspecting a specific single account.
+  - Renders a restrained tabular `余 X/Y` badge (neutral when full/ample including full `1/1`/`2/2`, warm amber when low, red when exhausted) with reset & source tooltips on both the 420px Linear accordion row and expanded detail view, preserving `capabilities: [{ "kind": "settings:own" }]` with zero new settings or contributions (`approval: "kept"`).
+
 ## Highlights (`v0.8.2`)
 
 - **Open SOTA Ground-Truth Filtering (1:1 `kaggle_dashboard` Parity)**:

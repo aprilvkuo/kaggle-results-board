@@ -194,7 +194,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-row krb-row-has-bar is-zone-gold krb-row-p-\d+/)
     assert.match(collapsedHtml, /krb-medal-dot is-gold/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle Board v0\.8\.2/)
+    assert.match(collapsedHtml, /Kaggle Board v0\.8\.3/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -545,7 +545,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '0.8.2')
+    assert.equal(manifest.version, '0.8.3')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -740,6 +740,166 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     const indexHtml = readFileSync(resolve(ROOT, 'panel/index.html'), 'utf-8')
     assert.equal(/https?:\/\//i.test(indexHtml), false)
     assert.equal(/<script[^>]*>[\s\S]+?<\/script>/i.test(indexHtml), false)
+  })
+
+  test('renders v0.8.3 daily quota badges (empty/low/full/limit=1-2), perspective focus, expanded detail, XSS escape & CSP', () => {
+    const nowMs = Date.parse('2026-12-15T06:00:00Z')
+
+    // Tone rules: 0 -> empty, <=2 && <limit -> low, full 1/1 & 2/2 -> neutral full
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 0, limit: 5 }), 'empty')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 0, limit: 1 }), 'empty')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 1, limit: 5 }), 'low')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 2, limit: 5 }), 'low')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 1, limit: 2 }), 'low')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 3, limit: 5 }), 'full')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 5, limit: 5 }), 'full')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 1, limit: 1 }), 'full')
+    assert.equal(panelApp.getDailyQuotaTone({ remaining: 2, limit: 2 }), 'full')
+
+    // Build synthetic snapshot covering: active empty (0/5), active low (2/5), active limit=1 full (1/1),
+    // active no-LB (excluded), and closed (excluded)
+    const baseComps = SYNTHETIC_SNAPSHOT.competitions
+    const primaryAcc = SYNTHETIC_SNAPSHOT.accounts[0] // acc-primary (demo primary)
+    const peerAcc = SYNTHETIC_SNAPSHOT.accounts[1] // acc-peer (demo peer)
+
+    const quotaSnap: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      accounts: SYNTHETIC_SNAPSHOT.accounts.map((a, idx) =>
+        idx === 0 ? { ...a, name: 'demo_primary<b>' } : a
+      ),
+      competitions: [
+        // 0: active LB, primary exhausted 0/5, peer has 4/5
+        {
+          ...baseComps[0],
+          slug: 'demo-quota-empty',
+          title: 'Demo Quota Empty',
+          status: 'active',
+          hasLeaderboard: true,
+          deadline: '2027-01-15T23:59:00Z',
+          dailyQuota: {
+            limit: 5,
+            resetAt: '2026-12-16T00:00:00Z',
+            accounts: {
+              [primaryAcc.id]: {
+                remaining: 0,
+                used: 5,
+                source: 'official+subs',
+                checkedAt: '2026-12-15T00:01:00Z'
+              },
+              [peerAcc.id]: {
+                remaining: 4,
+                used: 1,
+                source: 'estimated'
+              }
+            }
+          }
+        },
+        // 1: active LB, primary low 2/5, peer sparse omitted -> defaults to 5/5
+        {
+          ...baseComps[0],
+          slug: 'demo-quota-low',
+          title: 'Demo Quota Low',
+          status: 'active',
+          hasLeaderboard: true,
+          deadline: '2027-01-20T23:59:00Z',
+          dailyQuota: {
+            limit: 5,
+            resetAt: '2026-12-16T00:00:00Z',
+            accounts: {
+              [primaryAcc.id]: {
+                remaining: 2,
+                used: 3,
+                source: 'official',
+                checkedAt: '2026-12-15T00:02:00Z'
+              }
+            }
+          }
+        },
+        // 2: active LB, limit=1 full 1/1 (sparse: no accounts map -> resolves to 1/1 neutral full, NOT low)
+        {
+          ...baseComps[0],
+          slug: 'demo-quota-one',
+          title: 'Demo Quota Limit One',
+          status: 'active',
+          hasLeaderboard: true,
+          deadline: '2027-01-25T23:59:00Z',
+          dailyQuota: {
+            limit: 1,
+            resetAt: '2026-12-16T00:00:00Z'
+          }
+        },
+        // 3: active no-LB paper track -> must NOT render quota badge even if dailyQuota present
+        {
+          ...baseComps[0],
+          slug: 'demo-quota-nolb',
+          title: 'Demo Paper Track',
+          status: 'active',
+          hasLeaderboard: false,
+          deadline: '2027-01-28T23:59:00Z',
+          dailyQuota: {
+            limit: 5,
+            resetAt: '2026-12-16T00:00:00Z'
+          }
+        },
+        // 4: closed competition -> must NOT render quota badge even if dailyQuota present
+        {
+          ...baseComps[0],
+          slug: 'demo-quota-closed',
+          title: 'Demo Closed Comp',
+          status: 'closed',
+          hasLeaderboard: true,
+          deadline: '2026-11-01T23:59:00Z',
+          dailyQuota: {
+            limit: 5,
+            resetAt: '2026-12-16T00:00:00Z'
+          }
+        }
+      ]
+    }
+
+    // Default / all scope strictly focuses on primary account (never sums primary + peer!)
+    const htmlAll = panelApp.renderBoardHtml(
+      quotaSnap,
+      { ...panelApp.DEFAULT_PREFS, phase: 'all', accountId: 'all', expandedSlug: 'demo-quota-empty' },
+      nowMs
+    )
+    // 3 row badges (empty, low, one) + 1 expanded detail badge (empty) = 4 total; zero for nolb & closed
+    assert.equal((htmlAll.match(/class="krb-quota-badge is-empty mono"/g) || []).length, 1)
+    assert.equal((htmlAll.match(/class="krb-quota-badge is-low mono"/g) || []).length, 1)
+    assert.equal((htmlAll.match(/class="krb-quota-badge is-full mono"/g) || []).length, 1)
+    assert.equal((htmlAll.match(/class="krb-detail-quota mono"/g) || []).length, 1)
+    assert.match(htmlAll, /余 0\/5/)
+    assert.match(htmlAll, /余 2\/5/)
+    assert.match(htmlAll, /余 1\/1/)
+    assert.equal(htmlAll.includes('余 4/5'), false)
+    assert.match(htmlAll, /UTC 00:00 \/ 北京时间 08:00 重置/)
+    assert.match(htmlAll, /官方实测\+今日提交/)
+    assert.match(htmlAll, /08:00 重置/)
+    assert.match(htmlAll, /Kaggle Board v0\.8\.3/)
+    // XSS escaping on account name in tooltip and detail bar
+    assert.equal(htmlAll.includes('demo_primary<b>'), false)
+    assert.match(htmlAll, /demo_primary&lt;b&gt;/)
+
+    // Switching explicitly to a specific single peer account shows peer's quota (4/5 & 5/5)
+    const htmlPeer = panelApp.renderBoardHtml(
+      quotaSnap,
+      { ...panelApp.DEFAULT_PREFS, phase: 'all', accountId: peerAcc.id },
+      nowMs
+    )
+    assert.match(htmlPeer, /余 4\/5/)
+    assert.match(htmlPeer, /余 5\/5/)
+    assert.equal(htmlPeer.includes('余 0/5'), false)
+    assert.equal(htmlPeer.includes('余 2/5'), false)
+    assert.match(htmlPeer, new RegExp(peerAcc.name))
+
+    // CSS dark & light tokens present for all three quota tones
+    const stylesCss = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf-8')
+    assert.match(stylesCss, /\.krb-quota-badge\.is-empty/)
+    assert.match(stylesCss, /\.krb-quota-badge\.is-low/)
+    assert.match(stylesCss, /\.krb-quota-badge\.is-full/)
+    assert.match(stylesCss, /html\.dark \.krb-quota-badge\.is-empty/)
+    assert.match(stylesCss, /html\.dark \.krb-quota-badge\.is-low/)
+    assert.match(stylesCss, /html\.dark \.krb-quota-badge\.is-full/)
   })
 })
 

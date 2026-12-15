@@ -5141,3 +5141,106 @@ html.dark .krb-round-badge.is-link:hover {
   border-color: rgba(165, 180, 252, 0.38);
   background: rgba(129, 140, 248, 0.13);
 }
+
+/* v0.8.3: Daily submission quota badge & expanded detail summary (restrained, Matte Obsidian & light) */
+.krb-quota-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.krb-quota-badge.is-full {
+  color: var(--krb-muted-fg);
+  background: rgba(15, 23, 42, 0.04);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+}
+
+.krb-quota-badge.is-low {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.10);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+
+.krb-quota-badge.is-empty {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.09);
+  border: 1px solid rgba(239, 68, 68, 0.30);
+  font-weight: 600;
+}
+
+.krb-detail-quota {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.025);
+  border: 1px solid var(--krb-border);
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--krb-muted-fg);
+}
+
+.krb-detail-quota-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.krb-detail-quota-label {
+  color: var(--krb-fg);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.krb-detail-quota-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  color: var(--krb-muted-fg);
+}
+
+html.dark .krb-quota-badge.is-full {
+  color: #71717A;
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+html.dark .krb-quota-badge.is-low {
+  color: #F59E0B;
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(245, 158, 11, 0.26);
+}
+
+html.dark .krb-quota-badge.is-empty {
+  color: #F87171;
+  background: rgba(248, 113, 113, 0.10);
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+html.dark .krb-detail-quota {
+  background: #121417;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #71717A;
+}
+
+html.dark .krb-detail-quota-label {
+  color: #A1A1AA;
+}
+
+html.dark .krb-detail-quota-sub {
+  color: #71717A;
+}

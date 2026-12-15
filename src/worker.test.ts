@@ -1619,3 +1619,233 @@ describe('v0.8.2 round/reset truth filters, legacy schema compatibility & front-
     }
   })
 })
+
+describe('v0.8.3 daily submission quota probe (3-tier limit fallback, official+delta, UTC boundary, ERROR exclusion & legacy schema)', () => {
+  test('degrades cleanly on legacy SQLite without quota tables or max_daily_submissions column', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-v083-legacy-'))
+    const dbPath = join(tmpDir, 'legacy.db')
+    try {
+      const setupPy = [
+        'import sqlite3, sys',
+        'conn = sqlite3.connect(sys.argv[1])',
+        'conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO users VALUES (\'u1\', \'demo_admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE accounts (id TEXT, user_id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a1\', \'u1\', \'demo_primary\', \'\', 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE competition_groups (id TEXT, user_id TEXT, name TEXT, created_at TEXT)")',
+        'conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        'conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT)")',
+        'conn.execute("INSERT INTO competitions VALUES (\'legacy-active\', \'Legacy Active\', \'auc\', \'higher\', \'2027-01-15T00:00:00Z\', 100, \'active\', 1, 1)")',
+        'conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        'conn.execute("INSERT INTO user_competitions VALUES (\'u1\', \'legacy-active\', \'higher\')")',
+        'conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT)")',
+        'conn.execute("INSERT INTO submissions VALUES (\'legacy-active\', \'a1\', \'sub-1\', \'public\', 0.85, \'2026-12-15T03:00:00Z\')")',
+        'conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        'conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        'conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        'conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT)")',
+        'conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT)")',
+        'conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        'conn.commit()',
+        'conn.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath])
+
+      const script = buildRemoteReadOnlyPythonScript(dbPath, '', {
+        enableOptimizationTracking: false,
+        nowIso: '2026-12-15T06:00:00Z'
+      })
+      const out = JSON.parse(execFileSync('python3', ['-'], { input: script, encoding: 'utf8' })) as {
+        competitions: Array<{ slug: string; dailyQuota?: unknown }>
+      }
+      assert.equal(out.competitions.length, 1)
+      assert.equal(out.competitions[0].slug, 'legacy-active')
+      assert.equal(out.competitions[0].dailyQuota, undefined)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('computes 3-tier limit fallback, official+delta, UTC midnight boundary, ref dedup, ERROR exclusion, and sparse omission', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-v083-quota-'))
+    const dbPath = join(tmpDir, 'quota.db')
+    try {
+      const setupPy = [
+        'import json, sqlite3, sys',
+        'conn = sqlite3.connect(sys.argv[1])',
+        'conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO users VALUES (\'u1\', \'demo_admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE accounts (id TEXT, user_id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a1\', \'u1\', \'demo_primary\', \'\', 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a2\', \'u1\', \'demo_peer\', \'\', 0, \'2026-01-02T00:00:00Z\')")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a3\', \'u1\', \'demo_test\', \'\', 1, \'2026-01-03T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE competition_groups (id TEXT, user_id TEXT, name TEXT, created_at TEXT)")',
+        'conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        'conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT, max_daily_submissions INT)")',
+        'conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        // c-comp-col: competitions.max_daily_submissions=7 overrides qmeta=5 and catalog=3
+        'conn.execute("INSERT INTO competitions VALUES (\'c-comp-col\', \'Comp Col Priority\', \'auc\', \'higher\', \'2027-01-15T00:00:00Z\', 100, \'active\', 1, 1, 7)")',
+        // c-qmeta: competitions.max_daily_submissions=NULL -> qmeta=5 overrides catalog=3
+        'conn.execute("INSERT INTO competitions VALUES (\'c-qmeta\', \'QMeta Priority\', \'auc\', \'higher\', \'2027-01-15T00:00:00Z\', 100, \'active\', 1, 1, NULL)")',
+        // c-catalog: fallback to competition_catalog_cache raw.maxDailySubmissions=4
+        'conn.execute("INSERT INTO competitions VALUES (\'c-catalog\', \'Catalog Fallback\', \'auc\', \'higher\', \'2027-01-15T00:00:00Z\', 100, \'active\', 0, 1, NULL)")',
+        // c-closed: closed by deadline -> omitted
+        'conn.execute("INSERT INTO competitions VALUES (\'c-closed\', \'Closed Comp\', \'auc\', \'higher\', \'2026-12-10T00:00:00Z\', 100, \'active\', 1, 1, 5)")',
+        // c-nolb: has_leaderboard=0 -> omitted
+        'conn.execute("INSERT INTO competitions VALUES (\'c-nolb\', \'Paper Track\', \'auc\', \'higher\', \'2027-01-15T00:00:00Z\', 100, \'active\', 0, 0, 5)")',
+        // c-disabled: submissions_disabled=1 -> omitted
+        'conn.execute("INSERT INTO competitions VALUES (\'c-disabled\', \'Disabled Subs\', \'auc\', \'higher\', \'2027-01-15T00:00:00Z\', 100, \'active\', 0, 1, 5)")',
+        'for s in ("c-comp-col", "c-qmeta", "c-catalog", "c-closed", "c-nolb", "c-disabled"):',
+        '    conn.execute("INSERT INTO user_competitions VALUES (\'u1\', ?, \'higher\')", (s,))',
+        'conn.execute("CREATE TABLE quota_competition_meta (slug TEXT PRIMARY KEY, max_daily_submissions INT, submissions_disabled INT)")',
+        'conn.execute("INSERT INTO quota_competition_meta VALUES (\'c-comp-col\', 5, 0)")',
+        'conn.execute("INSERT INTO quota_competition_meta VALUES (\'c-qmeta\', 5, 0)")',
+        'conn.execute("INSERT INTO quota_competition_meta VALUES (\'c-disabled\', 5, 1)")',
+        'conn.execute("CREATE TABLE competition_catalog_cache (id INT PRIMARY KEY, payload_json TEXT)")',
+        'cat_doc = {"competitions": [',
+        '    {"slug": "c-comp-col", "raw": {"maxDailySubmissions": 3}},',
+        '    {"slug": "c-qmeta", "raw": {"maxDailySubmissions": 3}},',
+        '    {"slug": "c-catalog", "raw": {"maxDailySubmissions": 4}}',
+        ']}',
+        'conn.execute("INSERT INTO competition_catalog_cache VALUES (1, ?)", (json.dumps(cat_doc),))',
+        'conn.execute("CREATE TABLE account_quota_checks (account_id TEXT, slug TEXT, checked_at TEXT, decision TEXT, reason TEXT, num_today INT, num_allowed_now INT, max_daily_submissions INT)")',
+        // Same-UTC-day official check for a1 on c-qmeta: checked at 00:01:00Z with num_allowed_now=4 (1 already used before check)
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-qmeta\', \'2026-12-15T00:01:00.500000+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 1, 4, 5)")',
+        // Stale previous-UTC-day check for a2 on c-qmeta (2026-12-14T23:59:59Z) -> must fall back to estimated!
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a2\', \'c-qmeta\', \'2026-12-14T23:59:59+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 4, 1, 5)")',
+        // Failed check (decision=hold) for a1 on c-catalog -> must fall back to estimated!
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-catalog\', \'2026-12-15T00:05:00Z\', \'hold\', \'CHECK_FAILED\', NULL, 0, 4)")',
+        // Submissions table: public+private pairs, UTC boundary, ERROR exclusion, space-separated timestamps
+        'conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT, status TEXT)")',
+        // Yesterday UTC (2026-12-14T23:59:59Z) -> ignored for today
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-yday\', \'public\', 0.80, \'2026-12-14T23:59:59Z\', \'COMPLETE\')")',
+        // Today before check (00:00:30Z) -> already reflected in official num_allowed_now=4, must NOT double deduct!
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-pre\', \'public\', 0.81, \'2026-12-15T00:00:30Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-pre\', \'private\', NULL, \'2026-12-15T00:00:30Z\', \'COMPLETE\')")',
+        // Today after check (02:10:00Z, public+private pair) -> deducts 1
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-post-1\', \'public\', 0.82, \'2026-12-15T02:10:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-post-1\', \'private\', NULL, \'2026-12-15T02:10:00Z\', \'COMPLETE\')")',
+        // Today after check (03:15:00 space-separated, empty pending status) -> deducts 1
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-post-2\', \'public\', NULL, \'2026-12-15 03:15:00\', \'\')")',
+        // Today after check ERROR submission -> MUST NOT deduct quota!
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-err-1\', \'public\', NULL, \'2026-12-15T04:00:00Z\', \'ERROR\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a1\', \'ref-err-1\', \'private\', NULL, \'2026-12-15T04:00:00Z\', \'ERROR\')")',
+        // a2 on c-qmeta: 1 valid submission today + stale check yesterday -> estimated remaining=4, used=1
+        'conn.execute("INSERT INTO submissions VALUES (\'c-qmeta\', \'a2\', \'ref-a2-1\', \'public\', 0.79, \'2026-12-15T00:00:00Z\', \'COMPLETE\')")',
+        // a1 on c-catalog: 1 ERROR + 1 COMPLETE today -> estimated remaining=3, used=1
+        'conn.execute("INSERT INTO submissions VALUES (\'c-catalog\', \'a1\', \'ref-cat-err\', \'public\', NULL, \'2026-12-15T01:00:00Z\', \'ERROR\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-catalog\', \'a1\', \'ref-cat-ok\', \'public\', 0.90, \'2026-12-15T02:00:00Z\', \'COMPLETE\')")',
+        'conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        'conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        'conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        'conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT)")',
+        'conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT)")',
+        'conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        'conn.commit()',
+        'conn.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath])
+
+      const script = buildRemoteReadOnlyPythonScript(dbPath, '', {
+        enableOptimizationTracking: false,
+        nowIso: '2026-12-15T06:00:00Z'
+      })
+      const out = JSON.parse(execFileSync('python3', ['-'], { input: script, encoding: 'utf8' })) as {
+        competitions: Array<{
+          slug: string
+          dailyQuota?: {
+            limit: number
+            resetAt: string
+            accounts?: Record<
+              string,
+              { remaining: number; used: number; limit?: number; source: string; checkedAt?: string | null }
+            >
+          }
+        }>
+      }
+      const bySlug = new Map(out.competitions.map((c) => [c.slug, c]))
+
+      // 1. competitions.max_daily_submissions (7) beats qmeta (5) & catalog (3); zero subs/checks => sparse (no accounts key!)
+      const cComp = bySlug.get('c-comp-col')!
+      assert.deepEqual(cComp.dailyQuota, { limit: 7, resetAt: '2026-12-16T00:00:00Z' })
+
+      // 2. qmeta (5) beats catalog (3)
+      const cQmeta = bySlug.get('c-qmeta')!
+      assert.equal(cQmeta.dailyQuota?.limit, 5)
+      assert.equal(cQmeta.dailyQuota?.resetAt, '2026-12-16T00:00:00Z')
+      // a1: official num_allowed_now=4 - 2 valid post-check subs (ERROR ignored, pre-check ignored, ref deduped) = 2 remaining, 3 used
+      assert.deepEqual(cQmeta.dailyQuota?.accounts?.['a1'], {
+        remaining: 2,
+        used: 3,
+        source: 'official+subs',
+        checkedAt: '2026-12-15T00:01:00Z'
+      })
+      // a2: yesterday UTC check expired -> falls back to estimated (5 - 1 = 4, exact UTC 00:00:00 included)
+      assert.deepEqual(cQmeta.dailyQuota?.accounts?.['a2'], {
+        remaining: 4,
+        used: 1,
+        source: 'estimated'
+      })
+      // a3: no subs & no check -> omitted from sparse map
+      assert.equal(cQmeta.dailyQuota?.accounts?.['a3'], undefined)
+
+      // 3. catalog fallback (4) with hold check ignored & ERROR ignored
+      const cCat = bySlug.get('c-catalog')!
+      assert.equal(cCat.dailyQuota?.limit, 4)
+      assert.deepEqual(cCat.dailyQuota?.accounts?.['a1'], {
+        remaining: 3,
+        used: 1,
+        source: 'estimated'
+      })
+
+      // 4. Closed, non-LB, and submissions_disabled strictly omit dailyQuota
+      assert.equal(bySlug.get('c-closed')?.dailyQuota, undefined)
+      assert.equal(bySlug.get('c-nolb')?.dailyQuota, undefined)
+      assert.equal(bySlug.get('c-disabled')?.dailyQuota, undefined)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('enforceSnapshotPayloadBudget trims redundant full-quota test-account dailyQuota entries when oversized', () => {
+    const primary = SYNTHETIC_SNAPSHOT.accounts[0]
+    const testAcc = SYNTHETIC_SNAPSHOT.accounts.find((a) => a.isTest)
+    assert.ok(testAcc)
+    const oversizedSnap: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      competitions: SYNTHETIC_SNAPSHOT.competitions.map((c, idx) =>
+        idx === 0
+          ? {
+              ...c,
+              status: 'active',
+              hasLeaderboard: true,
+              dailyQuota: {
+                limit: 5,
+                resetAt: '2026-12-16T00:00:00Z',
+                accounts: {
+                  [primary.id]: {
+                    remaining: 5,
+                    used: 0,
+                    source: 'official',
+                    checkedAt: '2026-12-15T00:00:09Z'
+                  },
+                  [testAcc!.id]: {
+                    remaining: 5,
+                    used: 0,
+                    source: 'official',
+                    checkedAt: '2026-12-15T00:00:29Z'
+                  }
+                }
+              }
+            }
+          : c
+      )
+    }
+
+    const originalBytes = Buffer.byteLength(JSON.stringify(oversizedSnap), 'utf8')
+    const trimmed = enforceSnapshotPayloadBudget(oversizedSnap, originalBytes - 10)
+    // Primary official entry retained; redundant full-quota test-account entry trimmed
+    assert.ok(trimmed.competitions[0].dailyQuota?.accounts?.[primary.id])
+    assert.equal(trimmed.competitions[0].dailyQuota?.accounts?.[testAcc!.id], undefined)
+  })
+})

@@ -113,6 +113,139 @@
     return `<span class="${cls}" title="${tip}" aria-label="${tip}"${linkAttrs}>${escapeHtml(text)}</span>`
   }
 
+  // v0.8.3: daily submission quota resolution & rendering (1:1 mirror of src/scoring.ts)
+  function resolveFocusedDailyQuotaAccount(activeAccountId, accounts, primaryAccountObj) {
+    if (
+      typeof activeAccountId === 'string' &&
+      activeAccountId.trim() &&
+      activeAccountId !== 'all' &&
+      activeAccountId !== 'non-test'
+    ) {
+      const id = activeAccountId.trim()
+      const matched = Array.isArray(accounts) ? accounts.find((a) => a && a.id === id) : null
+      if (matched) return { accountId: matched.id, accountName: matched.name }
+      if (primaryAccountObj && primaryAccountObj.id === id) {
+        return { accountId: primaryAccountObj.id, accountName: primaryAccountObj.name }
+      }
+      return { accountId: id, accountName: id }
+    }
+    if (primaryAccountObj && primaryAccountObj.id) {
+      return { accountId: primaryAccountObj.id, accountName: primaryAccountObj.name }
+    }
+    return { accountId: null, accountName: null }
+  }
+
+  function resolveCompetitionDailyQuota(comp, accountId) {
+    if (!comp) return null
+    if (comp.status === 'closed' || comp.isClosed === true) return null
+    if (comp.hasLeaderboard === false) return null
+    const dq = comp.dailyQuota
+    if (!dq || typeof dq.limit !== 'number' || !Number.isFinite(dq.limit) || dq.limit <= 0) {
+      return null
+    }
+    const baseLimit = Math.floor(dq.limit)
+    const resetAt = typeof dq.resetAt === 'string' && dq.resetAt.trim() ? dq.resetAt.trim() : null
+    const entry =
+      typeof accountId === 'string' &&
+      accountId &&
+      dq.accounts &&
+      Object.prototype.hasOwnProperty.call(dq.accounts, accountId)
+        ? dq.accounts[accountId]
+        : null
+
+    if (entry && typeof entry === 'object') {
+      const effLimit =
+        typeof entry.limit === 'number' && Number.isFinite(entry.limit) && entry.limit > 0
+          ? Math.floor(entry.limit)
+          : baseLimit
+      const rawRem =
+        typeof entry.remaining === 'number' && Number.isFinite(entry.remaining)
+          ? Math.floor(entry.remaining)
+          : effLimit
+      const remaining = Math.max(0, Math.min(effLimit, rawRem))
+      const rawUsed =
+        typeof entry.used === 'number' && Number.isFinite(entry.used)
+          ? Math.floor(entry.used)
+          : Math.max(0, effLimit - remaining)
+      const used = Math.max(0, rawUsed)
+      const source =
+        entry.source === 'official' || entry.source === 'official+subs' || entry.source === 'estimated'
+          ? entry.source
+          : 'estimated'
+      const checkedAt =
+        typeof entry.checkedAt === 'string' && entry.checkedAt.trim() ? entry.checkedAt.trim() : null
+      return { remaining, used, limit: effLimit, source, checkedAt, resetAt }
+    }
+
+    return {
+      remaining: baseLimit,
+      used: 0,
+      limit: baseLimit,
+      source: 'estimated',
+      checkedAt: null,
+      resetAt
+    }
+  }
+
+  function getDailyQuotaTone(quota) {
+    if (!quota || typeof quota.remaining !== 'number' || typeof quota.limit !== 'number') {
+      return 'full'
+    }
+    if (quota.remaining <= 0) return 'empty'
+    if (quota.remaining <= 2 && quota.remaining < quota.limit) return 'low'
+    return 'full'
+  }
+
+  function dailyQuotaSourceLabel(source) {
+    if (source === 'official') return '官方实测'
+    if (source === 'official+subs') return '官方实测+今日提交'
+    return '今日提交估算'
+  }
+
+  function formatQuotaCheckedTimeUtc(iso) {
+    if (typeof iso !== 'string' || !iso.trim()) return null
+    const ms = Date.parse(iso)
+    if (!Number.isFinite(ms)) return null
+    const s = new Date(ms).toISOString()
+    return `${s.slice(11, 16)} UTC`
+  }
+
+  function buildDailyQuotaTooltip(quota, accountName) {
+    if (!quota) return ''
+    const accPrefix = accountName ? `${accountName} ` : ''
+    const srcLabel = dailyQuotaSourceLabel(quota.source)
+    const checkedShort = formatQuotaCheckedTimeUtc(quota.checkedAt)
+    const srcText = checkedShort ? `${srcLabel} @ ${checkedShort}` : srcLabel
+    return `${accPrefix}今日剩余 ${quota.remaining}/${quota.limit} 次（已用 ${quota.used} 次 · 来源：${srcText} · UTC 00:00 / 北京时间 08:00 重置）`
+  }
+
+  function renderDailyQuotaBadge(comp, accountId, accountName, variant) {
+    const quota = resolveCompetitionDailyQuota(comp, accountId)
+    if (!quota) return ''
+    const tone = getDailyQuotaTone(quota)
+    const tip = escapeHtml(buildDailyQuotaTooltip(quota, accountName))
+    const cls = `krb-quota-badge is-${tone}${variant === 'detail' ? ' is-detail' : ''}`
+    return `<span class="${cls} mono" title="${tip}" aria-label="${tip}">余 ${quota.remaining}/${quota.limit}</span>`
+  }
+
+  function renderDetailDailyQuotaBar(comp, accountId, accountName) {
+    const quota = resolveCompetitionDailyQuota(comp, accountId)
+    if (!quota) return ''
+    const tone = getDailyQuotaTone(quota)
+    const tip = escapeHtml(buildDailyQuotaTooltip(quota, accountName))
+    const srcLabel = dailyQuotaSourceLabel(quota.source)
+    const accTag = accountName ? ` · ${formatAccountShortName(accountName, 14)}` : ''
+    return `
+      <div class="krb-detail-quota mono" title="${tip}">
+        <span class="krb-detail-quota-head">
+          <span class="krb-detail-quota-label">今日提交${escapeHtml(accTag)}</span>
+          <span class="krb-quota-badge is-detail is-${tone}">余 ${quota.remaining}/${quota.limit}</span>
+        </span>
+        <span class="krb-detail-quota-sub">已用 ${quota.used} · ${escapeHtml(srcLabel)} · 08:00 重置</span>
+      </div>
+    `
+  }
+
   function loadPrefs(storage) {
     const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
     if (!store) return { ...DEFAULT_PREFS }
@@ -3517,9 +3650,9 @@
     }
   }
 
-  function renderRowSignals(opt) {
-    if (!opt) return ''
+  function renderRowSignals(opt, quotaBadgeHtml) {
     const parts = []
+    if (opt) {
 
     if (opt.hasActiveGpu && opt.gpu) {
       const utilPart = opt.gpu.avgUtilPercent !== null ? ` · 均 ${opt.gpu.avgUtilPercent}%` : ''
@@ -3560,11 +3693,16 @@
       )
     }
 
+    }
+    if (quotaBadgeHtml) {
+      parts.push(quotaBadgeHtml)
+    }
     if (parts.length === 0) return ''
     return `<span class="krb-row-signals mono">${parts.join('')}</span>`
   }
 
-  function renderExpandedDetail(item, idx, uiState, activeAccountId, primaryAccountObj) {
+  function renderExpandedDetail(item, idx, uiState, activeAccountId, primaryAccountObj, accounts) {
+    const quotaFocus = resolveFocusedDailyQuotaAccount(activeAccountId, accounts, primaryAccountObj)
     const {
       comp,
       activeBoard,
@@ -3627,6 +3765,7 @@
         <div class="krb-detail-meta mono">
           ${renderRoundBadge(comp, 'detail')}<span class="krb-detail-meta-text">${escapeHtml(metaParts.join(' · '))}</span>
         </div>
+        ${renderDetailDailyQuotaBar(comp, quotaFocus.accountId, quotaFocus.accountName)}
         ${renderCardOptStrip(optimization)}
         ${renderComparisonMatrix(item, activeAccountId, primaryAccountObj)}
         ${renderMedalBar(medalGap)}
@@ -3662,7 +3801,8 @@
     `
   }
 
-  function renderAccordionItem(item, idx, uiState, activeAccountId, primaryAccountObj) {
+  function renderAccordionItem(item, idx, uiState, activeAccountId, primaryAccountObj, accounts) {
+    const quotaFocus = resolveFocusedDailyQuotaAccount(activeAccountId, accounts, primaryAccountObj)
     const {
       comp,
       deadlineInfo,
@@ -3770,7 +3910,8 @@
     }
 
     const metaHtml = metaNodes.join('<span class="krb-meta-sep" aria-hidden="true">·</span>')
-    const signalsHtml = renderRowSignals(optimization)
+    const quotaBadgeHtml = renderDailyQuotaBadge(comp, quotaFocus.accountId, quotaFocus.accountName, 'row')
+    const signalsHtml = renderRowSignals(optimization, quotaBadgeHtml)
     const wash = computeRowProgressWash(focusAcc, overallBestAccount)
 
     return `
@@ -3796,7 +3937,7 @@
             ${signalsHtml}
           </div>
         </div>
-        ${isExpanded ? renderExpandedDetail(item, idx, uiState, activeAccountId, primaryAccountObj) : ''}
+        ${isExpanded ? renderExpandedDetail(item, idx, uiState, activeAccountId, primaryAccountObj, accounts) : ''}
       </article>
     `
   }
@@ -3981,7 +4122,7 @@
       evaluated.length > 0
         ? evaluated
             .map((item, idx) =>
-              renderAccordionItem(item, idx, uiState, activeAccountId, primaryAccountObj)
+              renderAccordionItem(item, idx, uiState, activeAccountId, primaryAccountObj, accounts)
             )
             .join('')
         : `
@@ -4016,7 +4157,7 @@
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.8.2</span>
+        <span class="mono">Kaggle Board v0.8.3</span>
       </footer>
     `
   }
@@ -4643,6 +4784,13 @@
       roundBadgeLabel,
       buildRoundTooltip,
       renderRoundBadge,
+      resolveFocusedDailyQuotaAccount,
+      resolveCompetitionDailyQuota,
+      getDailyQuotaTone,
+      dailyQuotaSourceLabel,
+      buildDailyQuotaTooltip,
+      renderDailyQuotaBadge,
+      renderDetailDailyQuotaBar,
       loadPrefs,
       savePrefs,
       loadCachedSnapshot,

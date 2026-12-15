@@ -32,7 +32,10 @@ import {
   sortEvaluatedCompetitions,
   summarizeCompetitionGpus,
   filterAndEvaluateCompetitions,
+  getDailyQuotaTone,
   medalForRank,
+  resolveCompetitionDailyQuota,
+  resolveFocusedDailyQuotaAccount,
   medalThresholds,
   resolveActiveBoard,
   resolveDefaultAccountFilter,
@@ -1408,5 +1411,107 @@ describe('v0.8.2 front-tie ranking & roundInfo preservation in scoring', () => {
       [42, 42]
     )
     assert.equal(ev.comp.roundInfo?.roundLabel, 'Round 2')
+  })
+})
+
+describe('v0.8.3 daily submission quota resolution & perspective focus', () => {
+  test('resolves sparse defaults, official entries, limit overrides, and rejects closed/non-LB/invalid limits', () => {
+    const baseComp = SYNTHETIC_SNAPSHOT.competitions[0]
+    const activeComp = {
+      ...baseComp,
+      status: 'active' as const,
+      hasLeaderboard: true,
+      dailyQuota: {
+        limit: 5,
+        resetAt: '2026-12-16T00:00:00Z',
+        accounts: {
+          'acc-1': {
+            remaining: 3,
+            used: 2,
+            source: 'official+subs' as const,
+            checkedAt: '2026-12-15T00:01:00Z'
+          },
+          'acc-special': {
+            remaining: 1,
+            used: 9,
+            limit: 10,
+            source: 'official' as const,
+            checkedAt: '2026-12-15T00:02:00Z'
+          }
+        }
+      }
+    }
+
+    // Matching account returns stored entry
+    const q1 = resolveCompetitionDailyQuota(activeComp, 'acc-1')
+    assert.deepEqual(q1, {
+      remaining: 3,
+      used: 2,
+      limit: 5,
+      source: 'official+subs',
+      checkedAt: '2026-12-15T00:01:00Z',
+      resetAt: '2026-12-16T00:00:00Z'
+    })
+
+    // Per-account limit override respected
+    const qSpecial = resolveCompetitionDailyQuota(activeComp, 'acc-special')
+    assert.equal(qSpecial?.limit, 10)
+    assert.equal(qSpecial?.remaining, 1)
+    assert.equal(qSpecial?.used, 9)
+
+    // Omitted sparse account (zero submissions / unchecked) resolves to full quota
+    const qSparse = resolveCompetitionDailyQuota(activeComp, 'acc-unseen')
+    assert.deepEqual(qSparse, {
+      remaining: 5,
+      used: 0,
+      limit: 5,
+      source: 'estimated',
+      checkedAt: null,
+      resetAt: '2026-12-16T00:00:00Z'
+    })
+
+    // Closed, isClosed, non-LB, missing dailyQuota, or limit <= 0 all return null
+    assert.equal(resolveCompetitionDailyQuota({ ...activeComp, status: 'closed' }, 'acc-1'), null)
+    assert.equal(resolveCompetitionDailyQuota({ ...activeComp, isClosed: true }, 'acc-1'), null)
+    assert.equal(resolveCompetitionDailyQuota({ ...activeComp, hasLeaderboard: false }, 'acc-1'), null)
+    assert.equal(resolveCompetitionDailyQuota({ ...activeComp, dailyQuota: null }, 'acc-1'), null)
+    assert.equal(
+      resolveCompetitionDailyQuota(
+        { ...activeComp, dailyQuota: { limit: 0, resetAt: '2026-12-16T00:00:00Z' } },
+        'acc-1'
+      ),
+      null
+    )
+  })
+
+  test('focuses strictly on primary account in default/all/non-test views and switches for explicit single account', () => {
+    const accounts = SYNTHETIC_SNAPSHOT.accounts
+    const primary = accounts[0]
+    const peer = accounts[1]
+
+    assert.deepEqual(resolveFocusedDailyQuotaAccount('all', accounts, primary), {
+      accountId: primary.id,
+      accountName: primary.name
+    })
+    assert.deepEqual(resolveFocusedDailyQuotaAccount('non-test', accounts, primary), {
+      accountId: primary.id,
+      accountName: primary.name
+    })
+    assert.deepEqual(resolveFocusedDailyQuotaAccount(null, accounts, primary), {
+      accountId: primary.id,
+      accountName: primary.name
+    })
+    assert.deepEqual(resolveFocusedDailyQuotaAccount(peer.id, accounts, primary), {
+      accountId: peer.id,
+      accountName: peer.name
+    })
+
+    // Tone check including limit=1 & limit=2 full boundary
+    assert.equal(getDailyQuotaTone({ remaining: 0, limit: 5 }), 'empty')
+    assert.equal(getDailyQuotaTone({ remaining: 2, limit: 5 }), 'low')
+    assert.equal(getDailyQuotaTone({ remaining: 1, limit: 2 }), 'low')
+    assert.equal(getDailyQuotaTone({ remaining: 2, limit: 2 }), 'full')
+    assert.equal(getDailyQuotaTone({ remaining: 1, limit: 1 }), 'full')
+    assert.equal(getDailyQuotaTone({ remaining: 3, limit: 5 }), 'full')
   })
 })

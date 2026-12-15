@@ -288,6 +288,48 @@ export interface CompetitionRoundInfo {
   resetEvidenceUrl?: string | null
 }
 
+export type DailyQuotaSource = 'official' | 'official+subs' | 'estimated'
+
+export type DailyQuotaTone = 'full' | 'low' | 'empty'
+
+/**
+ * v0.8.3: compact per-account daily submission quota record (sparse: stored only when
+ * the account has today's UTC submissions or a same-UTC-day official `account_quota_checks` row).
+ */
+export interface AccountDailyQuotaEntry {
+  remaining: number
+  used: number
+  /** Included only when this account's official limit differs from the competition default limit */
+  limit?: number
+  source: DailyQuotaSource
+  checkedAt?: string | null
+}
+
+/**
+ * v0.8.3: compact sparse daily submission quota attached to active leaderboard competitions.
+ * Omitted on closed, non-leaderboard, submission-disabled, or unknown-limit competitions.
+ */
+export interface CompetitionDailyQuota {
+  limit: number
+  /** Next Kaggle UTC daily reset ISO timestamp (`YYYY-MM-DDT00:00:00Z`) */
+  resetAt: string
+  accounts?: Record<string, AccountDailyQuotaEntry>
+}
+
+export interface ResolvedDailyQuota {
+  remaining: number
+  used: number
+  limit: number
+  source: DailyQuotaSource
+  checkedAt: string | null
+  resetAt: string | null
+}
+
+export interface FocusedDailyQuotaAccount {
+  accountId: string | null
+  accountName: string | null
+}
+
 export interface CompetitionRecord {
   slug: string
   title: string
@@ -316,6 +358,7 @@ export interface CompetitionRecord {
   }
   lastUpdatedAt: string | null
   roundInfo?: CompetitionRoundInfo | null
+  dailyQuota?: CompetitionDailyQuota | null
 }
 
 export interface KaggleBoardSnapshot {

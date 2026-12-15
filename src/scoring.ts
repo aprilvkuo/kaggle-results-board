@@ -10,6 +10,8 @@ import type {
   CompetitionOptimizationView,
   CompetitionPhase,
   CompetitionRecord,
+  DailyQuotaSource,
+  DailyQuotaTone,
   DeadlineInfo,
   DeadlineUrgency,
   DefaultAccountResolution,
@@ -20,6 +22,7 @@ import type {
   FilteredBoardSummary,
   FilteredOptimizationSummary,
   FilterState,
+  FocusedDailyQuotaAccount,
   GpuLeaseRecord,
   IterationPointRaw,
   IterationSummary,
@@ -36,6 +39,7 @@ import type {
   OrcaItemStatus,
   OrcaItemSummary,
   PhaseFilter,
+  ResolvedDailyQuota,
   RsiDockerContainer,
   ScoreDirection,
   SortKey,
@@ -2654,4 +2658,108 @@ export function buildOptimizationIndex(
   }
 
   return map
+}
+
+// ===== v0.8.3: Daily Submission Quota Resolution (1:1 mirrored in panel/app.js) =====
+
+export function resolveFocusedDailyQuotaAccount(
+  activeAccountId: string | null | undefined,
+  accounts: readonly KaggleAccount[] | null | undefined,
+  primaryAccount: KaggleAccount | null | undefined
+): FocusedDailyQuotaAccount {
+  if (
+    typeof activeAccountId === 'string' &&
+    activeAccountId.trim() &&
+    activeAccountId !== 'all' &&
+    activeAccountId !== 'non-test'
+  ) {
+    const id = activeAccountId.trim()
+    const matched = (accounts || []).find((a) => a && a.id === id)
+    if (matched) {
+      return { accountId: matched.id, accountName: matched.name }
+    }
+    if (primaryAccount && primaryAccount.id === id) {
+      return { accountId: primaryAccount.id, accountName: primaryAccount.name }
+    }
+    return { accountId: id, accountName: id }
+  }
+
+  if (primaryAccount && primaryAccount.id) {
+    return { accountId: primaryAccount.id, accountName: primaryAccount.name }
+  }
+  return { accountId: null, accountName: null }
+}
+
+export function resolveCompetitionDailyQuota(
+  comp: (CompetitionRecord & { isClosed?: boolean }) | null | undefined,
+  accountId: string | null | undefined
+): ResolvedDailyQuota | null {
+  if (!comp) return null
+  if (comp.status === 'closed' || comp.isClosed === true) return null
+  if (comp.hasLeaderboard === false) return null
+  const dq = comp.dailyQuota
+  if (!dq || typeof dq.limit !== 'number' || !Number.isFinite(dq.limit) || dq.limit <= 0) {
+    return null
+  }
+  const baseLimit = Math.floor(dq.limit)
+  const resetAt = typeof dq.resetAt === 'string' && dq.resetAt.trim() ? dq.resetAt.trim() : null
+  const entry =
+    typeof accountId === 'string' &&
+    accountId &&
+    dq.accounts &&
+    Object.prototype.hasOwnProperty.call(dq.accounts, accountId)
+      ? dq.accounts[accountId]
+      : null
+
+  if (entry && typeof entry === 'object') {
+    const effLimit =
+      typeof entry.limit === 'number' && Number.isFinite(entry.limit) && entry.limit > 0
+        ? Math.floor(entry.limit)
+        : baseLimit
+    const rawRem =
+      typeof entry.remaining === 'number' && Number.isFinite(entry.remaining)
+        ? Math.floor(entry.remaining)
+        : effLimit
+    const remaining = Math.max(0, Math.min(effLimit, rawRem))
+    const rawUsed =
+      typeof entry.used === 'number' && Number.isFinite(entry.used)
+        ? Math.floor(entry.used)
+        : Math.max(0, effLimit - remaining)
+    const used = Math.max(0, rawUsed)
+    const source: DailyQuotaSource =
+      entry.source === 'official' || entry.source === 'official+subs' || entry.source === 'estimated'
+        ? entry.source
+        : 'estimated'
+    const checkedAt =
+      typeof entry.checkedAt === 'string' && entry.checkedAt.trim() ? entry.checkedAt.trim() : null
+    return {
+      remaining,
+      used,
+      limit: effLimit,
+      source,
+      checkedAt,
+      resetAt
+    }
+  }
+
+  return {
+    remaining: baseLimit,
+    used: 0,
+    limit: baseLimit,
+    source: 'estimated',
+    checkedAt: null,
+    resetAt
+  }
+}
+
+export function getDailyQuotaTone(
+  quota: Pick<ResolvedDailyQuota, 'remaining' | 'limit'> | null | undefined
+): DailyQuotaTone {
+  if (!quota || typeof quota.remaining !== 'number' || typeof quota.limit !== 'number') {
+    return 'full'
+  }
+  if (quota.remaining <= 0) return 'empty'
+  // Low warning only when remaining <= 2 AND strictly below limit (so full 1/1 or 2/2 stays calm neutral)
+  if (quota.remaining <= 2 && quota.remaining < quota.limit) return 'low'
+  return 'full'
 }
