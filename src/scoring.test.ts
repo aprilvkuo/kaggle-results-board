@@ -3,6 +3,7 @@ import { assert, describe, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
   buildOptimizationIndex,
+  buildSotaKpiDisplay,
   buildSparkline,
   buildStatusBarSummary,
   compactGpuModel,
@@ -1513,5 +1514,110 @@ describe('v0.8.3 daily submission quota resolution & perspective focus', () => {
     assert.equal(getDailyQuotaTone({ remaining: 2, limit: 2 }), 'full')
     assert.equal(getDailyQuotaTone({ remaining: 1, limit: 1 }), 'full')
     assert.equal(getDailyQuotaTone({ remaining: 3, limit: 5 }), 'full')
+  })
+})
+
+describe('v0.8.4 OpenSOTA KPI denominator alignment & comparable count breakdown', () => {
+  test('uses filtered total as denominator (4 / 14), compact comparable subtext, and full non-comparable tooltip', () => {
+    const display = buildSotaKpiDisplay(
+      {
+        matchedCompetitions: 14,
+        surpassedSota: 4,
+        withSota: 9,
+        primarySurpassedSota: 4,
+        primaryWithSota: 9,
+        overallSurpassedSota: 5,
+        overallWithSota: 10,
+        top1: 1,
+        top5: 2,
+        top10: 4
+      },
+      { useOverallSota: false, isExplicitOtherSingle: false }
+    )
+
+    assert.equal(display.beatCount, 4)
+    assert.equal(display.comparableCount, 9)
+    assert.equal(display.totalCount, 14)
+    assert.equal(display.nonComparableCount, 5)
+    assert.equal(display.mainText, '4 / 14')
+    assert.equal(display.subText, '可比 9 · Top10% 4场')
+    assert.match(
+      display.tooltip,
+      /共 14 场：4 场超 OpenSOTA · 9 场可对比（其余 5 场缺我方提交或暂无 OpenSOTA 基准）/
+    )
+    assert.match(display.tooltip, /主 4\/14\(可比9\) · 全 5\/14\(可比10\)/)
+    assert.match(display.tooltip, /Top1%: 1 · Top5%: 2 · Top10%: 4/)
+
+    // Overall perspective uses overall beat/comparable while keeping total=14
+    const overallDisplay = buildSotaKpiDisplay(
+      {
+        matchedCompetitions: 14,
+        surpassedSota: 4,
+        withSota: 9,
+        primarySurpassedSota: 4,
+        primaryWithSota: 9,
+        overallSurpassedSota: 5,
+        overallWithSota: 10,
+        top1: 1,
+        top5: 2,
+        top10: 4
+      },
+      { useOverallSota: true, isExplicitOtherSingle: false }
+    )
+    assert.equal(overallDisplay.mainText, '5 / 14')
+    assert.equal(overallDisplay.subText, '可比 10 · Top10% 4场')
+    assert.match(overallDisplay.tooltip, /共 14 场：5 场超 OpenSOTA · 10 场可对比（其余 4 场缺我方提交或暂无 OpenSOTA 基准）/)
+  })
+
+  test('renders clean all-comparable, zero-comparable, and empty total=0 boundaries', () => {
+    const allComparable = buildSotaKpiDisplay({
+      matchedCompetitions: 4,
+      surpassedSota: 2,
+      withSota: 4,
+      primarySurpassedSota: 2,
+      primaryWithSota: 4,
+      overallSurpassedSota: 3,
+      overallWithSota: 4,
+      top1: 1,
+      top5: 1,
+      top10: 2
+    })
+    assert.equal(allComparable.mainText, '2 / 4')
+    assert.equal(allComparable.subText, '全可比 · Top10% 2场')
+    assert.equal(allComparable.nonComparableCount, 0)
+    assert.match(allComparable.tooltip, /共 4 场：2 场超 OpenSOTA · 全部 4 场可对比/)
+    assert.equal(allComparable.tooltip.includes('其余'), false)
+
+    const zeroComparable = buildSotaKpiDisplay({
+      matchedCompetitions: 5,
+      surpassedSota: 0,
+      withSota: 0,
+      primarySurpassedSota: 0,
+      primaryWithSota: 0,
+      overallSurpassedSota: 0,
+      overallWithSota: 0,
+      top1: 0,
+      top5: 0,
+      top10: 1
+    })
+    assert.equal(zeroComparable.mainText, '0 / 5')
+    assert.equal(zeroComparable.subText, '可比 0 · Top10% 1场')
+    assert.match(zeroComparable.tooltip, /其余 5 场缺我方提交或暂无 OpenSOTA 基准/)
+
+    const emptyTotal = buildSotaKpiDisplay({
+      matchedCompetitions: 0,
+      surpassedSota: 0,
+      withSota: 0,
+      primarySurpassedSota: 0,
+      primaryWithSota: 0,
+      overallSurpassedSota: 0,
+      overallWithSota: 0,
+      top1: 0,
+      top5: 0,
+      top10: 0
+    })
+    assert.equal(emptyTotal.mainText, '0 / 0')
+    assert.equal(emptyTotal.subText, 'Top10% 0场')
+    assert.match(emptyTotal.tooltip, /当前筛选共 0 场：暂无可对比比赛/)
   })
 })

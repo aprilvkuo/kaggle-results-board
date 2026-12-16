@@ -2,6 +2,13 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.8.4`)
+
+- **OpenSOTA KPI Denominator Alignment & Comparable Clarity**:
+  - Changes the `超 OpenSOTA` KPI card primary ratio from `beat / comparable` to **`beat / total`** (e.g. `4 / 14`), aligning 1:1 with the active filtered competition count (`进行中 (14)`, `在跑 (N)`, `全部 (M)`), with `0 / 0` when zero competitions match.
+  - Displays a compact single-line subtext optimized for the 420px 3-cell KPI strip: **`可比 X · Top10% Y场`** when `comparable < total`, **`全可比 · Top10% Y场`** when every matched competition is comparable, and **`Top10% 0场`** on empty scope.
+  - Enriches the KPI card hover tooltip with the full breakdown (`共 14 场：4 场超 OpenSOTA · 9 场可对比（其余 5 场缺我方提交或暂无 OpenSOTA 基准）｜主 … · 全 …｜Top1% / Top5% / Top10%`), while preserving `capabilities: [{ "kind": "settings:own" }]` with zero new settings or permissions (`approval: "kept"`).
+
 ## Highlights (`v0.8.3`)
 
 - **Daily Remaining Submission Quota (`余 X/Y`) per Active Leaderboard Competition**:

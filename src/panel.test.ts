@@ -6,6 +6,7 @@ import { assert, describe, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
   DEFAULT_FILTERS,
+  buildSotaKpiDisplay,
   evaluateFilteredBoardSummary,
   filterAndEvaluateCompetitions
 } from './scoring'
@@ -38,6 +39,8 @@ const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
     storage?: { setItem: (k: string, v: string) => void }
   ) => boolean
   filterAndEvaluateCompetitions: typeof filterAndEvaluateCompetitions
+  buildSotaKpiDisplay: typeof buildSotaKpiDisplay
+  getDailyQuotaTone: (quota: { remaining: number; limit: number } | null | undefined) => string
   buildIterationSvgChart: (
     item: unknown,
     idx: number
@@ -194,7 +197,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-row krb-row-has-bar is-zone-gold krb-row-p-\d+/)
     assert.match(collapsedHtml, /krb-medal-dot is-gold/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle Board v0\.8\.3/)
+    assert.match(collapsedHtml, /Kaggle Board v0\.8\.4/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -545,7 +548,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '0.8.3')
+    assert.equal(manifest.version, '0.8.4')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -875,7 +878,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(htmlAll, /UTC 00:00 \/ 北京时间 08:00 重置/)
     assert.match(htmlAll, /官方实测\+今日提交/)
     assert.match(htmlAll, /08:00 重置/)
-    assert.match(htmlAll, /Kaggle Board v0\.8\.3/)
+    assert.match(htmlAll, /Kaggle Board v0\.8\.4/)
     // XSS escaping on account name in tooltip and detail bar
     assert.equal(htmlAll.includes('demo_primary<b>'), false)
     assert.match(htmlAll, /demo_primary&lt;b&gt;/)
@@ -900,6 +903,211 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(stylesCss, /html\.dark \.krb-quota-badge\.is-empty/)
     assert.match(stylesCss, /html\.dark \.krb-quota-badge\.is-low/)
     assert.match(stylesCss, /html\.dark \.krb-quota-badge\.is-full/)
+  })
+
+  test('renders v0.8.4 OpenSOTA KPI with filtered total denominator (4 / 14), comparable subtext, tooltip & edge cases', () => {
+    const nowMs = Date.parse('2026-12-16T12:00:00Z')
+    const primaryAcc = SYNTHETIC_SNAPSHOT.accounts.find((a) => !a.isTest)!
+    const templateComp = SYNTHETIC_SNAPSHOT.competitions[0]
+
+    // 1:1 parity between src/scoring.ts and panel/app.js helper across all scenarios
+    const paritySamples = [
+      {
+        kpi: {
+          matchedCompetitions: 14,
+          surpassedSota: 4,
+          withSota: 9,
+          primarySurpassedSota: 4,
+          primaryWithSota: 9,
+          overallSurpassedSota: 5,
+          overallWithSota: 10,
+          top1: 1,
+          top5: 2,
+          top10: 4
+        },
+        opts: { useOverallSota: false, isExplicitOtherSingle: false }
+      },
+      {
+        kpi: {
+          matchedCompetitions: 4,
+          surpassedSota: 2,
+          withSota: 4,
+          primarySurpassedSota: 2,
+          primaryWithSota: 4,
+          overallSurpassedSota: 2,
+          overallWithSota: 4,
+          top1: 1,
+          top5: 1,
+          top10: 2
+        },
+        opts: { useOverallSota: false, isExplicitOtherSingle: false }
+      },
+      {
+        kpi: {
+          matchedCompetitions: 0,
+          surpassedSota: 0,
+          withSota: 0,
+          primarySurpassedSota: 0,
+          primaryWithSota: 0,
+          overallSurpassedSota: 0,
+          overallWithSota: 0,
+          top1: 0,
+          top5: 0,
+          top10: 0
+        },
+        opts: { useOverallSota: false, isExplicitOtherSingle: false }
+      }
+    ]
+    for (const sample of paritySamples) {
+      assert.deepEqual(
+        panelApp.buildSotaKpiDisplay(sample.kpi, sample.opts),
+        buildSotaKpiDisplay(sample.kpi, sample.opts)
+      )
+    }
+
+    // Build 14 active competitions: 4 beat OpenSOTA, 5 behind OpenSOTA (total 9 comparable), 5 without OpenSOTA
+    const baseOpenSota = templateComp.openSota.public!
+    const baseEntry = templateComp.accounts[primaryAcc.id]!
+    const makeActiveComp = (idx: number, mode: 'beat' | 'behind' | 'no-sota') => {
+      const slug = `demo-v084-${idx}`
+      const score = mode === 'beat' ? 0.92 : 0.85
+      const rank = idx < 4 ? 10 + idx : 300 + idx
+      return {
+        ...templateComp,
+        slug,
+        title: `Demo V084 Comp ${idx}`,
+        status: 'active' as const,
+        deadline: '2027-01-15T23:59:00Z',
+        direction: 'higher' as const,
+        openSota:
+          mode === 'no-sota'
+            ? { public: null, private: null }
+            : {
+                public: {
+                  ...baseOpenSota,
+                  board: 'public' as const,
+                  score: 0.90,
+                  title: 'Baseline',
+                  url: 'https://www.kaggle.com/code/demo/sota',
+                  author: 'demo'
+                },
+                private: null
+              },
+        accounts: {
+          [primaryAcc.id]: {
+            ...baseEntry,
+            accountId: primaryAcc.id,
+            accountName: primaryAcc.name,
+            teamName: primaryAcc.teamName,
+            isTest: false,
+            public: {
+              bestScore: score,
+              bestAt: '2026-12-15T10:00:00Z',
+              submissionCount: 3,
+              scoredSubmissionCount: 3,
+              rank: {
+                rank,
+                total: 1000,
+                score,
+                rankedAt: '2026-12-15T10:00:00Z',
+                source: 'kaggle_leaderboard'
+              },
+              medal: null,
+              unofficialMedal: null,
+              iterations: []
+            },
+            private: {
+              bestScore: null,
+              bestAt: null,
+              submissionCount: 0,
+              scoredSubmissionCount: 0,
+              rank: null,
+              medal: null,
+              unofficialMedal: null,
+              iterations: []
+            }
+          }
+        }
+      }
+    }
+
+    const fourteenComps = [
+      ...Array.from({ length: 4 }, (_, i) => makeActiveComp(i, 'beat')),
+      ...Array.from({ length: 5 }, (_, i) => makeActiveComp(4 + i, 'behind')),
+      ...Array.from({ length: 5 }, (_, i) => makeActiveComp(9 + i, 'no-sota'))
+    ]
+
+    const snap14: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      groups: [],
+      competitions: fourteenComps
+    }
+
+    // Case 1: total=14, comparable=9, beat=4 -> aligns 1:1 with 进行中 (14)
+    const html14 = panelApp.renderBoardHtml(
+      snap14,
+      { ...panelApp.DEFAULT_PREFS, phase: 'active', groupId: 'all', accountId: primaryAcc.id },
+      nowMs
+    )
+    assert.match(html14, /进行中 <span class="krb-tab-cnt mono">\(14\)<\/span>/)
+    assert.match(
+      html14,
+      /data-morph-key="kpi-sota"[^>]*title="共 14 场：4 场超 OpenSOTA · 9 场可对比（其余 5 场缺我方提交或暂无 OpenSOTA 基准）/
+    )
+    assert.match(
+      html14,
+      /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">4<\/span><span class="krb-kpi-slash"> \/ <\/span><span>14<\/span>/
+    )
+    assert.match(html14, /<span class="krb-kpi-sub mono">可比 9 · Top10% 4场<\/span>/)
+    assert.match(html14, /Kaggle Board v0\.8\.4/)
+
+    // Case 2: comparable === total (4 active, all 4 have OpenSOTA, 2 beat)
+    const snapAllComparable: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      groups: [],
+      competitions: [
+        makeActiveComp(0, 'beat'),
+        makeActiveComp(1, 'beat'),
+        makeActiveComp(4, 'behind'),
+        makeActiveComp(5, 'behind')
+      ]
+    }
+    const htmlAllComp = panelApp.renderBoardHtml(
+      snapAllComparable,
+      { ...panelApp.DEFAULT_PREFS, phase: 'active', groupId: 'all', accountId: primaryAcc.id },
+      nowMs
+    )
+    assert.match(
+      htmlAllComp,
+      /data-morph-key="kpi-sota"[^>]*title="共 4 场：2 场超 OpenSOTA · 全部 4 场可对比/
+    )
+    assert.match(
+      htmlAllComp,
+      /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">2<\/span><span class="krb-kpi-slash"> \/ <\/span><span>4<\/span>/
+    )
+    assert.match(htmlAllComp, /<span class="krb-kpi-sub mono">全可比 · Top10% 2场<\/span>/)
+
+    // Case 3: total === 0 (empty filtered result)
+    const htmlEmpty = panelApp.renderBoardHtml(
+      snap14,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        phase: 'active',
+        groupId: 'all',
+        accountId: primaryAcc.id,
+        search: 'nonexistent-slug-xyz'
+      },
+      nowMs
+    )
+    assert.match(
+      htmlEmpty,
+      /data-morph-key="kpi-sota"[^>]*title="当前筛选共 0 场：暂无可对比比赛/
+    )
+    assert.match(
+      htmlEmpty,
+      /data-morph-key="kpi-sota"[\s\S]*?<span class="is-dim">0<\/span><span class="krb-kpi-slash"> \/ <\/span><span class="is-dim">0<\/span>/
+    )
+    assert.match(htmlEmpty, /<span class="krb-kpi-sub mono">Top10% 0场<\/span>/)
   })
 })
 

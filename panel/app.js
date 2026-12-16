@@ -2476,6 +2476,80 @@
     `
   }
 
+  // v0.8.4: OpenSOTA KPI denominator alignment (1:1 mirror of src/scoring.ts)
+  function buildSotaKpiDisplay(kpi, options) {
+    const safeKpi = kpi || {}
+    const totalCount = Math.max(
+      0,
+      typeof safeKpi.matchedCompetitions === 'number' ? safeKpi.matchedCompetitions : 0
+    )
+    const rawPWith =
+      typeof safeKpi.primaryWithSota === 'number' ? safeKpi.primaryWithSota : safeKpi.withSota
+    const rawPBeat =
+      typeof safeKpi.primarySurpassedSota === 'number'
+        ? safeKpi.primarySurpassedSota
+        : safeKpi.surpassedSota
+    const rawOWith =
+      typeof safeKpi.overallWithSota === 'number' ? safeKpi.overallWithSota : safeKpi.withSota
+    const rawOBeat =
+      typeof safeKpi.overallSurpassedSota === 'number'
+        ? safeKpi.overallSurpassedSota
+        : safeKpi.surpassedSota
+
+    const pWith = Math.max(0, Math.min(totalCount, typeof rawPWith === 'number' ? rawPWith : 0))
+    const pBeat = Math.max(0, Math.min(pWith, typeof rawPBeat === 'number' ? rawPBeat : 0))
+    const oWith = Math.max(0, Math.min(totalCount, typeof rawOWith === 'number' ? rawOWith : 0))
+    const oBeat = Math.max(0, Math.min(oWith, typeof rawOBeat === 'number' ? rawOBeat : 0))
+
+    const isExplicitOtherSingle = Boolean(options && options.isExplicitOtherSingle)
+    const useOverallSota = Boolean(options && options.useOverallSota)
+    const rawWith = isExplicitOtherSingle ? safeKpi.withSota : useOverallSota ? oWith : pWith
+    const rawBeat = isExplicitOtherSingle ? safeKpi.surpassedSota : useOverallSota ? oBeat : pBeat
+
+    const comparableCount = Math.max(
+      0,
+      Math.min(totalCount, typeof rawWith === 'number' ? rawWith : 0)
+    )
+    const beatCount = Math.max(
+      0,
+      Math.min(comparableCount, typeof rawBeat === 'number' ? rawBeat : 0)
+    )
+    const nonComparableCount = Math.max(0, totalCount - comparableCount)
+
+    const top1 = typeof safeKpi.top1 === 'number' ? safeKpi.top1 : 0
+    const top5 = typeof safeKpi.top5 === 'number' ? safeKpi.top5 : 0
+    const top10 = typeof safeKpi.top10 === 'number' ? safeKpi.top10 : 0
+
+    const mainText = `${beatCount} / ${totalCount}`
+    const subText =
+      totalCount === 0
+        ? `Top10% ${top10}场`
+        : comparableCount < totalCount
+          ? `可比 ${comparableCount} · Top10% ${top10}场`
+          : `全可比 · Top10% ${top10}场`
+
+    const tooltip =
+      totalCount === 0
+        ? `当前筛选共 0 场：暂无可对比比赛｜Top1%: ${top1} · Top5%: ${top5} · Top10%: ${top10}`
+        : comparableCount < totalCount
+          ? `共 ${totalCount} 场：${beatCount} 场超 OpenSOTA · ${comparableCount} 场可对比（其余 ${nonComparableCount} 场缺我方提交或暂无 OpenSOTA 基准）｜主 ${pBeat}/${totalCount}(可比${pWith}) · 全 ${oBeat}/${totalCount}(可比${oWith})｜Top1%: ${top1} · Top5%: ${top5} · Top10%: ${top10}`
+          : `共 ${totalCount} 场：${beatCount} 场超 OpenSOTA · 全部 ${comparableCount} 场可对比｜主 ${pBeat}/${totalCount}(可比${pWith}) · 全 ${oBeat}/${totalCount}(可比${oWith})｜Top1%: ${top1} · Top5%: ${top5} · Top10%: ${top10}`
+
+    return {
+      beatCount,
+      comparableCount,
+      totalCount,
+      nonComparableCount,
+      primaryBeatCount: pBeat,
+      primaryComparableCount: pWith,
+      overallBeatCount: oBeat,
+      overallComparableCount: oWith,
+      mainText,
+      subText,
+      tooltip
+    }
+  }
+
   function renderKpiStrip(snap, kpi, activeAccountId, defaultRes, optIndex, optSummary, uiState) {
     const accounts = (snap && snap.accounts) || []
     const om = kpi.officialMedals
@@ -2524,20 +2598,14 @@
       `主账号官方 ${pm.gold}金 ${pm.silver}银 ${pm.bronze}铜（等值 ${pum.gold}金 ${pum.silver}银 ${pum.bronze}铜）` +
       `｜全账号官方 ${ovm.gold}金 ${ovm.silver}银 ${ovm.bronze}铜（等值 ${ovum.gold}金 ${ovum.silver}银 ${ovum.bronze}铜）`
 
-    const pWith = typeof kpi.primaryWithSota === 'number' ? kpi.primaryWithSota : kpi.withSota
-    const pBeat = typeof kpi.primarySurpassedSota === 'number' ? kpi.primarySurpassedSota : kpi.surpassedSota
-    const oWith = typeof kpi.overallWithSota === 'number' ? kpi.overallWithSota : kpi.withSota
-    const oBeat = typeof kpi.overallSurpassedSota === 'number' ? kpi.overallSurpassedSota : kpi.surpassedSota
-
     const useOverallSota = activeAccountId === 'all' || activeAccountId === 'non-test'
-    const sotaBeat = isExplicitOtherSingle ? kpi.surpassedSota : useOverallSota ? oBeat : pBeat
-    const sotaWith = isExplicitOtherSingle ? kpi.withSota : useOverallSota ? oWith : pWith
+    const sotaKpi = buildSotaKpiDisplay(kpi, { useOverallSota, isExplicitOtherSingle })
     const sotaValHtml =
-      sotaWith > 0
-        ? `<span class="${sotaBeat > 0 ? 'is-beat' : ''}">${sotaBeat}</span><span class="krb-kpi-slash"> / </span><span>${sotaWith}</span>`
-        : '<span class="is-dim">—</span>'
-    const sotaSubText = `Top10% ${kpi.top10}场`
-    const sotaTitle = `Top1%: ${kpi.top1} · Top5%: ${kpi.top5} · Top10%: ${kpi.top10}｜超 OpenSOTA 主 ${pBeat}/${pWith} · 全 ${oBeat}/${oWith}`
+      sotaKpi.totalCount > 0
+        ? `<span class="${sotaKpi.beatCount > 0 ? 'is-beat' : ''}">${sotaKpi.beatCount}</span><span class="krb-kpi-slash"> / </span><span>${sotaKpi.totalCount}</span>`
+        : '<span class="is-dim">0</span><span class="krb-kpi-slash"> / </span><span class="is-dim">0</span>'
+    const sotaSubText = sotaKpi.subText
+    const sotaTitle = sotaKpi.tooltip
 
     const opt = snap && snap.optimization
     const gpuPool = opt && opt.gpuPool
@@ -4157,7 +4225,7 @@
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.8.3</span>
+        <span class="mono">Kaggle Board v0.8.4</span>
       </footer>
     `
   }
@@ -4801,6 +4869,7 @@
       sortEvaluatedCompetitions,
       filterAndEvaluateCompetitions,
       computeKpiSummary,
+      buildSotaKpiDisplay,
       computeAccountSummaries,
       buildIterationSvgChart,
       compressGpuIndices,

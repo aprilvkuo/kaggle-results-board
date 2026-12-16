@@ -44,6 +44,7 @@ import type {
   ScoreDirection,
   SortKey,
   SotaComparison,
+  SotaKpiDisplay,
   SotaStatus,
   StatusBarMode,
   StatusBarSummary,
@@ -2762,4 +2763,79 @@ export function getDailyQuotaTone(
   // Low warning only when remaining <= 2 AND strictly below limit (so full 1/1 or 2/2 stays calm neutral)
   if (quota.remaining <= 2 && quota.remaining < quota.limit) return 'low'
   return 'full'
+}
+
+// ===== v0.8.4: OpenSOTA KPI Denominator Alignment (1:1 mirrored in panel/app.js) =====
+
+export function buildSotaKpiDisplay(
+  kpi: Pick<
+    KpiSummary,
+    | 'matchedCompetitions'
+    | 'surpassedSota'
+    | 'withSota'
+    | 'primarySurpassedSota'
+    | 'primaryWithSota'
+    | 'overallSurpassedSota'
+    | 'overallWithSota'
+    | 'top1'
+    | 'top5'
+    | 'top10'
+  >,
+  options?: {
+    useOverallSota?: boolean
+    isExplicitOtherSingle?: boolean
+  }
+): SotaKpiDisplay {
+  const totalCount = Math.max(0, typeof kpi.matchedCompetitions === 'number' ? kpi.matchedCompetitions : 0)
+  const rawPWith = typeof kpi.primaryWithSota === 'number' ? kpi.primaryWithSota : kpi.withSota
+  const rawPBeat = typeof kpi.primarySurpassedSota === 'number' ? kpi.primarySurpassedSota : kpi.surpassedSota
+  const rawOWith = typeof kpi.overallWithSota === 'number' ? kpi.overallWithSota : kpi.withSota
+  const rawOBeat = typeof kpi.overallSurpassedSota === 'number' ? kpi.overallSurpassedSota : kpi.surpassedSota
+
+  const pWith = Math.max(0, Math.min(totalCount, typeof rawPWith === 'number' ? rawPWith : 0))
+  const pBeat = Math.max(0, Math.min(pWith, typeof rawPBeat === 'number' ? rawPBeat : 0))
+  const oWith = Math.max(0, Math.min(totalCount, typeof rawOWith === 'number' ? rawOWith : 0))
+  const oBeat = Math.max(0, Math.min(oWith, typeof rawOBeat === 'number' ? rawOBeat : 0))
+
+  const isExplicitOtherSingle = Boolean(options?.isExplicitOtherSingle)
+  const useOverallSota = Boolean(options?.useOverallSota)
+  const rawWith = isExplicitOtherSingle ? kpi.withSota : useOverallSota ? oWith : pWith
+  const rawBeat = isExplicitOtherSingle ? kpi.surpassedSota : useOverallSota ? oBeat : pBeat
+
+  const comparableCount = Math.max(0, Math.min(totalCount, typeof rawWith === 'number' ? rawWith : 0))
+  const beatCount = Math.max(0, Math.min(comparableCount, typeof rawBeat === 'number' ? rawBeat : 0))
+  const nonComparableCount = Math.max(0, totalCount - comparableCount)
+
+  const top1 = typeof kpi.top1 === 'number' ? kpi.top1 : 0
+  const top5 = typeof kpi.top5 === 'number' ? kpi.top5 : 0
+  const top10 = typeof kpi.top10 === 'number' ? kpi.top10 : 0
+
+  const mainText = `${beatCount} / ${totalCount}`
+  const subText =
+    totalCount === 0
+      ? `Top10% ${top10}场`
+      : comparableCount < totalCount
+        ? `可比 ${comparableCount} · Top10% ${top10}场`
+        : `全可比 · Top10% ${top10}场`
+
+  const tooltip =
+    totalCount === 0
+      ? `当前筛选共 0 场：暂无可对比比赛｜Top1%: ${top1} · Top5%: ${top5} · Top10%: ${top10}`
+      : comparableCount < totalCount
+        ? `共 ${totalCount} 场：${beatCount} 场超 OpenSOTA · ${comparableCount} 场可对比（其余 ${nonComparableCount} 场缺我方提交或暂无 OpenSOTA 基准）｜主 ${pBeat}/${totalCount}(可比${pWith}) · 全 ${oBeat}/${totalCount}(可比${oWith})｜Top1%: ${top1} · Top5%: ${top5} · Top10%: ${top10}`
+        : `共 ${totalCount} 场：${beatCount} 场超 OpenSOTA · 全部 ${comparableCount} 场可对比｜主 ${pBeat}/${totalCount}(可比${pWith}) · 全 ${oBeat}/${totalCount}(可比${oWith})｜Top1%: ${top1} · Top5%: ${top5} · Top10%: ${top10}`
+
+  return {
+    beatCount,
+    comparableCount,
+    totalCount,
+    nonComparableCount,
+    primaryBeatCount: pBeat,
+    primaryComparableCount: pWith,
+    overallBeatCount: oBeat,
+    overallComparableCount: oWith,
+    mainText,
+    subText,
+    tooltip
+  }
 }

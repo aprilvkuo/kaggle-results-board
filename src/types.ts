@@ -643,6 +643,20 @@ export interface DefaultAccountResolution {
   scopeLabel: string
 }
 
+export interface SotaKpiDisplay {
+  beatCount: number
+  comparableCount: number
+  totalCount: number
+  nonComparableCount: number
+  primaryBeatCount: number
+  primaryComparableCount: number
+  overallBeatCount: number
+  overallComparableCount: number
+  mainText: string
+  subText: string
+  tooltip: string
+}
+
 export interface StatusBarSummary {
   visible: boolean
   text: string
