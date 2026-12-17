@@ -548,7 +548,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '0.8.4')
+    assert.equal(manifest.version, '0.8.5')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')

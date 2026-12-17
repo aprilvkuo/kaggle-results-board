@@ -2,6 +2,13 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.8.5`)
+
+- **Daily Quota UTC Rollover Guard (Stale Midnight Snapshot Fallback)**:
+  - Protects against host clock skew during the UTC `00:00:00Z–00:02:00Z` (`ROLLOVER_GUARD_SECONDS = 120`) boundary where an early official `account_quota_checks` probe captures yesterday's used quota before Kaggle resets.
+  - When a check inside `[day_start, day_start + 120s)` claims today's usage `> 0` (`num_today > 0` or `num_allowed_now < eff_limit`), has zero valid submissions in `[day_start, checked_dt + 5s]`, and is corroborated by either `account_sync.last_success > checked_dt` or yesterday's valid submissions (`[day_start - 1d, day_start)`), the collector discards that stale baseline and falls back to same-UTC-day `estimated` quota from `submissions` (preventing both stale unused deductions like `3/5` instead of `5/5` and over-counting when a real submission lands later in the day).
+  - Preserves existing `official` / `official+subs` behavior outside the rollover window, when `num_today == 0`, when real `[day_start, checked_dt + 5s]` submissions exist, or when uncorroborated; zero new permissions or settings (`capabilities: [{ "kind": "settings:own" }]`, seamless no-approval upgrade) and payload budget stays `< 216 KiB`.
+
 ## Highlights (`v0.8.4`)
 
 - **OpenSOTA KPI Denominator Alignment & Comparable Clarity**:

@@ -22,7 +22,7 @@ import {
   sanitizeOrcaBotName,
   type CommandExecFn
 } from './probe'
-import { DEFAULT_UI_FILTERS } from './scoring'
+import { DEFAULT_UI_FILTERS, resolveCompetitionDailyQuota } from './scoring'
 import type { KaggleBoardSnapshot } from './types'
 import {
   activateWithDeps,
@@ -1847,5 +1847,218 @@ describe('v0.8.3 daily submission quota probe (3-tier limit fallback, official+d
     // Primary official entry retained; redundant full-quota test-account entry trimmed
     assert.ok(trimmed.competitions[0].dailyQuota?.accounts?.[primary.id])
     assert.equal(trimmed.competitions[0].dailyQuota?.accounts?.[testAcc!.id], undefined)
+  })
+})
+
+describe('v0.8.5 daily quota UTC rollover guard (stale midnight snapshot fallback)', () => {
+  test('discards stale 00:00-00:02Z official checks while preserving legitimate official/official+subs checks', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-v085-rollover-'))
+    const dbPath = join(tmpDir, 'rollover.db')
+    try {
+      const setupPy = [
+        'import sqlite3, sys',
+        'conn = sqlite3.connect(sys.argv[1])',
+        'conn.execute("CREATE TABLE users (id TEXT, username TEXT, is_admin INT, disabled INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO users VALUES (\'u1\', \'demo_admin\', 1, 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE accounts (id TEXT, user_id TEXT, name TEXT, team_name TEXT, is_test INT, created_at TEXT)")',
+        'conn.execute("INSERT INTO accounts VALUES (\'a1\', \'u1\', \'hongjie\', \'\', 0, \'2026-01-01T00:00:00Z\')")',
+        'conn.execute("CREATE TABLE competition_groups (id TEXT, user_id TEXT, name TEXT, created_at TEXT)")',
+        'conn.execute("CREATE TABLE competition_group_items (group_id TEXT, slug TEXT)")',
+        'conn.execute("CREATE TABLE competitions (slug TEXT, title TEXT, metric TEXT, direction TEXT, deadline TEXT, team_count INT, status TEXT, awards_medals INT, has_leaderboard INT, max_daily_submissions INT)")',
+        'conn.execute("CREATE TABLE user_competitions (user_id TEXT, slug TEXT, direction TEXT)")',
+        'comps = [',
+        '    ("c-normal-0805", 5),',
+        '    ("c-normal-0805-plus", 5),',
+        '    ("c-stale-yday", 5),',
+        '    ("c-stale-sync", 10),',
+        '    ("c-stale-then-sub", 5),',
+        '    ("c-stale-null-nt", 5),',
+        '    ("c-zero-used", 5),',
+        '    ("c-zero-used-plus", 5),',
+        '    ("c-real-0003", 5),',
+        '    ("c-real-grace", 5),',
+        '    ("c-uncorroborated", 5),',
+        '    ("c-boundary-0002", 5),',
+        ']',
+        'for slug, lim in comps:',
+        '    conn.execute("INSERT INTO competitions VALUES (?, ?, \'auc\', \'higher\', \'2027-01-20T00:00:00Z\', 100, \'active\', 1, 1, ?)", (slug, slug, lim))',
+        '    conn.execute("INSERT INTO user_competitions VALUES (\'u1\', ?, \'higher\')", (slug,))',
+        'conn.execute("CREATE TABLE account_quota_checks (account_id TEXT, slug TEXT, checked_at TEXT, decision TEXT, reason TEXT, num_today INT, num_allowed_now INT, max_daily_submissions INT)")',
+        // 1a. Normal 00:05:00Z (08:05 BJT) check claiming 2 used -> keep official
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-normal-0805\', \'2026-12-17T00:05:00+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 2, 3, 5)")',
+        // 1b. Normal 00:05:00Z check + later 08:35Z sub -> keep official+subs (used=3, rem=2)
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-normal-0805-plus\', \'2026-12-17T00:05:00+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 2, 3, 5)")',
+        // 2a. Stale 00:00:07Z check (name-that-llm pattern) corroborated by yesterday submissions only
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-stale-yday\', \'2026-12-17T00:00:07.212798+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 2, 3, 5)")',
+        // 2b. Stale 00:00:07Z check (squares-in-squares pattern) corroborated by account_sync.last_success > checked_at only
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-stale-sync\', \'2026-12-17T00:00:07.212798+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 3, 7, 10)")',
+        // 3. Stale 00:00:07Z check (num_today=2, allowed=3) + real 08:35Z sub -> drop stale check, estimated used=1, rem=4
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-stale-then-sub\', \'2026-12-17T00:00:07.212798+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 2, 3, 5)")',
+        // 3b. Stale 00:00:07Z check where num_today is NULL but num_allowed_now (3) < eff_limit (5)
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-stale-null-nt\', \'2026-12-17T00:00:07.212798+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', NULL, 3, 5)")',
+        // 4a. 00:00:07Z check with num_today=0, allowed=5 (no subs today) -> keep official
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-zero-used\', \'2026-12-17T00:00:07.212798+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 0, 5, 5)")',
+        // 4b. 00:00:07Z check with num_today=0, allowed=5 + 08:35Z sub (quantum pattern) -> keep official+subs (rem=4, used=1)
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-zero-used-plus\', \'2026-12-17T00:00:07.212798+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 0, 5, 5)")',
+        // 5a. Real 00:00:03Z submission + 00:00:07Z check (num_today=1, allowed=4) -> keep official
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-real-0003\', \'2026-12-17T00:00:07.212798+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 1, 4, 5)")',
+        // 5b. Real 00:00:10Z submission (within checked_at + 5s grace) + 00:00:07Z check -> keep official
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-real-grace\', \'2026-12-17T00:00:07+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 1, 4, 5)")',
+        // 6. Uncorroborated 00:00:30Z check (no yesterday subs, last_success older than checked_at) -> keep official
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-uncorroborated\', \'2026-12-17T00:00:30+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 1, 4, 5)")',
+        // 7. Exact boundary 00:02:00Z (outside [00:00:00, 00:02:00)) -> keep official
+        'conn.execute("INSERT INTO account_quota_checks VALUES (\'a1\', \'c-boundary-0002\', \'2026-12-17T00:02:00+00:00\', \'admit\', \'SUBMISSION_QUOTA_AVAILABLE\', 2, 3, 5)")',
+        'conn.execute("CREATE TABLE submissions (slug TEXT, account_id TEXT, ref TEXT, board TEXT, score REAL, submitted_at TEXT, status TEXT)")',
+        // Yesterday submissions for corroboration
+        'conn.execute("INSERT INTO submissions VALUES (\'c-normal-0805\', \'a1\', \'y1\', \'public\', 0.5, \'2026-12-16T09:00:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-stale-yday\', \'a1\', \'y2\', \'public\', 0.5, \'2026-12-16T09:46:12Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-stale-yday\', \'a1\', \'y3\', \'public\', NULL, \'2026-12-16T01:43:05Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-stale-then-sub\', \'a1\', \'y4\', \'public\', 0.5, \'2026-12-16T10:00:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-zero-used\', \'a1\', \'y5\', \'public\', 0.5, \'2026-12-16T10:00:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-zero-used-plus\', \'a1\', \'y6\', \'public\', 0.5, \'2026-12-16T10:00:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-real-0003\', \'a1\', \'y7\', \'public\', 0.5, \'2026-12-16T10:00:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-boundary-0002\', \'a1\', \'y8\', \'public\', 0.5, \'2026-12-16T10:00:00Z\', \'COMPLETE\')")',
+        // Today submissions
+        'conn.execute("INSERT INTO submissions VALUES (\'c-normal-0805-plus\', \'a1\', \'t1\', \'public\', 0.6, \'2026-12-17T08:35:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-stale-then-sub\', \'a1\', \'t2\', \'public\', 0.6, \'2026-12-17T08:35:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-stale-then-sub\', \'a1\', \'t2\', \'private\', NULL, \'2026-12-17T08:35:00Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-zero-used-plus\', \'a1\', \'t3\', \'public\', 33.8, \'2026-12-17T08:35:18Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-real-0003\', \'a1\', \'t4\', \'public\', 0.6, \'2026-12-17T00:00:03Z\', \'COMPLETE\')")',
+        'conn.execute("INSERT INTO submissions VALUES (\'c-real-grace\', \'a1\', \'t5\', \'public\', 0.6, \'2026-12-17T00:00:10Z\', \'COMPLETE\')")',
+        'conn.execute("CREATE TABLE ranks (slug TEXT, account_id TEXT, board TEXT, rank INT, total INT, score REAL, ranked_at TEXT, source TEXT)")',
+        'conn.execute("CREATE TABLE account_sync (slug TEXT, account_id TEXT, last_success TEXT, error TEXT)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-normal-0805\', \'a1\', \'2026-12-17T11:45:00+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-stale-sync\', \'a1\', \'2026-12-17T11:45:59+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-stale-then-sub\', \'a1\', \'2026-12-17T11:45:36+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-stale-null-nt\', \'a1\', \'2026-12-17T11:45:36+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-zero-used\', \'a1\', \'2026-12-17T11:45:36+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-zero-used-plus\', \'a1\', \'2026-12-17T12:40:02+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-real-0003\', \'a1\', \'2026-12-17T11:45:36+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-real-grace\', \'a1\', \'2026-12-17T11:45:36+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-uncorroborated\', \'a1\', \'2026-12-16T23:55:00+00:00\', NULL)")',
+        'conn.execute("INSERT INTO account_sync VALUES (\'c-boundary-0002\', \'a1\', \'2026-12-17T11:45:36+00:00\', NULL)")',
+        'conn.execute("CREATE TABLE open_leaderboards (slug TEXT, board TEXT, captured_at TEXT, status TEXT, rows_json TEXT, total INT, error TEXT)")',
+        'conn.execute("CREATE TABLE candidates (slug TEXT, url TEXT, title TEXT, author TEXT, votes INT)")',
+        'conn.execute("CREATE TABLE candidate_scores (slug TEXT, url TEXT, board TEXT, score REAL, source TEXT, discovered_at TEXT)")',
+        'conn.execute("CREATE TABLE user_benchmarks (user_id TEXT, slug TEXT, board TEXT, score REAL, code_url TEXT, author TEXT, source TEXT, verified_at TEXT)")',
+        'conn.commit()',
+        'conn.close()'
+      ].join('\n')
+      execFileSync('python3', ['-c', setupPy, dbPath])
+
+      const script = buildRemoteReadOnlyPythonScript(dbPath, '', {
+        enableOptimizationTracking: false,
+        nowIso: '2026-12-17T12:00:00Z'
+      })
+      const out = JSON.parse(execFileSync('python3', ['-'], { input: script, encoding: 'utf8' })) as {
+        competitions: KaggleBoardSnapshot['competitions']
+      }
+      const bySlug = new Map(out.competitions.map((c) => [c.slug, c]))
+
+      // 1a. Normal 00:05Z check -> official (remaining=3, used=2)
+      assert.deepEqual(bySlug.get('c-normal-0805')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 3,
+        used: 2,
+        source: 'official',
+        checkedAt: '2026-12-17T00:05:00Z'
+      })
+
+      // 1b. Normal 00:05Z check + 08:35Z sub -> official+subs (remaining=2, used=3)
+      assert.deepEqual(bySlug.get('c-normal-0805-plus')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 2,
+        used: 3,
+        source: 'official+subs',
+        checkedAt: '2026-12-17T00:05:00Z'
+      })
+
+      // 2a. Stale 00:00:07Z check corroborated by yesterday subs -> dropped, sparse full quota (estimated 5/5)
+      assert.equal(bySlug.get('c-stale-yday')?.dailyQuota?.accounts?.['a1'], undefined)
+      assert.deepEqual(resolveCompetitionDailyQuota(bySlug.get('c-stale-yday'), 'a1'), {
+        remaining: 5,
+        used: 0,
+        limit: 5,
+        source: 'estimated',
+        checkedAt: null,
+        resetAt: '2026-12-18T00:00:00Z'
+      })
+
+      // 2b. Stale 00:00:07Z check corroborated by account_sync.last_success -> dropped, sparse full quota (estimated 10/10)
+      assert.equal(bySlug.get('c-stale-sync')?.dailyQuota?.accounts?.['a1'], undefined)
+      assert.deepEqual(resolveCompetitionDailyQuota(bySlug.get('c-stale-sync'), 'a1'), {
+        remaining: 10,
+        used: 0,
+        limit: 10,
+        source: 'estimated',
+        checkedAt: null,
+        resetAt: '2026-12-18T00:00:00Z'
+      })
+
+      // 3. Stale 00:00:07Z check (num_today=2) + real 08:35Z sub -> estimated used=1, remaining=4 (NOT used=3, remaining=2)
+      assert.deepEqual(bySlug.get('c-stale-then-sub')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 4,
+        used: 1,
+        source: 'estimated'
+      })
+
+      // 3b. Stale 00:00:07Z check with num_today=NULL and num_allowed_now=3 < limit=5 -> dropped, estimated 5/5
+      assert.equal(bySlug.get('c-stale-null-nt')?.dailyQuota?.accounts?.['a1'], undefined)
+      assert.deepEqual(resolveCompetitionDailyQuota(bySlug.get('c-stale-null-nt'), 'a1'), {
+        remaining: 5,
+        used: 0,
+        limit: 5,
+        source: 'estimated',
+        checkedAt: null,
+        resetAt: '2026-12-18T00:00:00Z'
+      })
+
+      // 4a. 00:00:07Z check with num_today=0 -> kept as official (remaining=5, used=0)
+      assert.deepEqual(bySlug.get('c-zero-used')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 5,
+        used: 0,
+        source: 'official',
+        checkedAt: '2026-12-17T00:00:07Z'
+      })
+
+      // 4b. 00:00:07Z check with num_today=0 + 08:35Z sub -> kept as official+subs (remaining=4, used=1)
+      assert.deepEqual(bySlug.get('c-zero-used-plus')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 4,
+        used: 1,
+        source: 'official+subs',
+        checkedAt: '2026-12-17T00:00:07Z'
+      })
+
+      // 5a. Real 00:00:03Z sub + 00:00:07Z check -> NOT discarded, kept as official (remaining=4, used=1)
+      assert.deepEqual(bySlug.get('c-real-0003')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 4,
+        used: 1,
+        source: 'official',
+        checkedAt: '2026-12-17T00:00:07Z'
+      })
+
+      // 5b. Real 00:00:10Z sub within checked_at + 5s grace -> NOT discarded (keeps official baseline)
+      assert.equal(bySlug.get('c-real-grace')?.dailyQuota?.accounts?.['a1']?.checkedAt, '2026-12-17T00:00:07Z')
+      assert.ok(
+        bySlug.get('c-real-grace')?.dailyQuota?.accounts?.['a1']?.source === 'official' ||
+          bySlug.get('c-real-grace')?.dailyQuota?.accounts?.['a1']?.source === 'official+subs'
+      )
+
+      // 6. Uncorroborated 00:00:30Z check -> NOT discarded (avoids false positive before sync)
+      assert.deepEqual(bySlug.get('c-uncorroborated')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 4,
+        used: 1,
+        source: 'official',
+        checkedAt: '2026-12-17T00:00:30Z'
+      })
+
+      // 7. Exact boundary 00:02:00Z -> outside [00:00:00, 00:02:00), kept as official
+      assert.deepEqual(bySlug.get('c-boundary-0002')?.dailyQuota?.accounts?.['a1'], {
+        remaining: 3,
+        used: 2,
+        source: 'official',
+        checkedAt: '2026-12-17T00:02:00Z'
+      })
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
   })
 })
