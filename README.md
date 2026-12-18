@@ -2,6 +2,13 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.8.7`)
+
+- **4PD 14-Competition Sync & Alias Coverage (`SiClink` / `MeDiTwin-MESOGEOS`)**:
+  - Adds built-in `COMPETITION_ALIAS_RULES` for the newly added 4PD competitions `siclink-mouse-visual-reconstruction-bci-challenge` (`siclink`, `mouse-visual-reconstruction`, `bci-challenge`, `bci-competition`) and `mesogeos-plus-one` (`mesogeos-plus-one`, `mesogeos`, `meditwin`), achieving full 14/14 non-colliding alias coverage across the updated `4pd 榜单 v0` group (11 active / 3 closed).
+  - Enhances multi-word alias matching in `hasTokenMatch` to accept hyphen, underscore, and whitespace separators interchangeably across competition titles, GPU lease task names, Docker containers, and Orca items.
+  - Zero new permissions or settings (`capabilities: [{ "kind": "settings:own" }]`, seamless no-approval upgrade).
+
 ## Highlights (`v0.8.6`)
 
 - **Worker `write EPIPE` Crash Fix & Resilient Multi-Route SSH Fallback**:

@@ -2112,6 +2112,20 @@ export const COMPETITION_ALIAS_RULES: readonly CompetitionAliasRule[] = [
     aliases: ['rogii-2-wellbore-curve-tracing', 'rogii', 'wellbore']
   },
   {
+    slug: 'siclink-mouse-visual-reconstruction-bci-challenge',
+    aliases: [
+      'siclink-mouse-visual-reconstruction-bci-challenge',
+      'siclink',
+      'mouse-visual-reconstruction',
+      'bci-challenge',
+      'bci-competition'
+    ]
+  },
+  {
+    slug: 'mesogeos-plus-one',
+    aliases: ['mesogeos-plus-one', 'mesogeos', 'meditwin']
+  },
+  {
     slug: 'one-dollar',
     aliases: ['one-dollar', 'one_dollar', 'onedollar']
   }
@@ -2280,7 +2294,14 @@ function hasTokenMatch(lowerText: string, alias: string): boolean {
     const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(token)}(?:$|[^a-z0-9])`, 'i')
     return re.test(lowerText)
   }
-  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(token)}(?:$|[^a-z0-9]|\\d)`, 'i')
+  const sepPattern = /[-_\s]/.test(token)
+    ? token
+        .split(/[-_\s]+/)
+        .filter(Boolean)
+        .map(escapeRegExp)
+        .join('[-_\\s]+')
+    : escapeRegExp(token)
+  const re = new RegExp(`(?:^|[^a-z0-9])${sepPattern}(?:$|[^a-z0-9]|\\d)`, 'i')
   return re.test(lowerText) || lowerText.includes(token)
 }
 

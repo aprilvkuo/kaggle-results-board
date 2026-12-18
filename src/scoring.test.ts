@@ -14,6 +14,7 @@ import {
   computeKpiSummary,
   computeMedalGap,
   computeOptimizationSummary,
+  COMPETITION_ALIAS_RULES,
   compareWithSota,
   computeDeadlineInfo,
   DEFAULT_FILTERS,
@@ -1619,5 +1620,184 @@ describe('v0.8.4 OpenSOTA KPI denominator alignment & comparable count breakdown
     assert.equal(emptyTotal.mainText, '0 / 0')
     assert.equal(emptyTotal.subText, 'Top10% 0场')
     assert.match(emptyTotal.tooltip, /当前筛选共 0 场：暂无可对比比赛/)
+  })
+})
+
+describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & non-collision)', () => {
+  const FOUR_PD_14_COMPETITIONS: ReadonlyArray<{ slug: string; title: string }> = [
+    // Closed (3)
+    { slug: 'one-dollar', title: 'One Dollar' },
+    {
+      slug: 'enveda-CASMI26-molecule-id-mass-spectra',
+      title: 'Enveda CASMI 2026 - Molecule ID From Mass Spectra'
+    },
+    {
+      slug: 'climx-main-track',
+      title: 'ClimX: Extreme-aware climate model emulation'
+    },
+    // Active (11)
+    { slug: 'name-that-llm', title: 'Name That LLM' },
+    { slug: 'neurips-2026-smart-buildings', title: 'Smart Buildings Competition' },
+    {
+      slug: 'google-verifiable-quantum-circuit-compilation',
+      title: 'Google Quantum AI - Verifiable Quantum Circuit Compilation'
+    },
+    {
+      slug: 'low-cost-motor-imagery-decoding-for-rehab',
+      title: 'Low Cost Motor Imagery Decoding for Rehab (Single Subject)'
+    },
+    {
+      slug: 'low-cost-motor-imagery-decoding-for-rehab-cross-subject',
+      title: 'Low Cost Motor Imagery Decoding for Rehab (Cross Subject)'
+    },
+    { slug: 'squares-in-squares', title: 'Squares in Squares' },
+    {
+      slug: 'rogii-2-wellbore-curve-tracing',
+      title: 'ROGII Wellbore curves recognition'
+    },
+    {
+      slug: 'siclink-mouse-visual-reconstruction-bci-challenge',
+      title: 'SiClink Mouse Visual Reconstruction BCI Competition'
+    },
+    {
+      slug: 'mesogeos-plus-one',
+      title: 'MeDiTwin: Extending the modalities of the MESOGEOS model'
+    },
+    { slug: 'santa-2026', title: 'Santa 2026 - The Elf Calculator' },
+    { slug: 'generalist-gaming-agent', title: 'Generalist Gaming Agent' }
+  ]
+
+  const FOUR_PD_14_SLUGS = FOUR_PD_14_COMPETITIONS.map((c) => c.slug)
+
+  test('matches siclink-mouse-visual-reconstruction-bci-challenge across case, separators & short aliases', () => {
+    const expected = 'siclink-mouse-visual-reconstruction-bci-challenge'
+    const samples = [
+      'siclink-mouse-visual-reconstruction-bci-challenge',
+      'SiClink-Mouse-Visual-Reconstruction-BCI-Challenge',
+      'siclink_mouse_visual_reconstruction_bci_challenge',
+      'SiClink Mouse Visual Reconstruction BCI Competition',
+      'siclink-v2-gpu0',
+      'SICLINK baseline a100',
+      'mouse-visual-reconstruction-exp3',
+      'mouse_visual_reconstruction_r1',
+      'Mouse Visual Reconstruction sprint',
+      'bci-challenge-fold5',
+      'bci_challenge_v1',
+      'BCI Challenge decoder',
+      'BCI Competition eval'
+    ]
+    for (const sample of samples) {
+      assert.equal(
+        matchCompetitionSlugFromText(sample, FOUR_PD_14_SLUGS),
+        expected,
+        `expected ${sample} to match ${expected}`
+      )
+    }
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'priority: P1 | track: rsi\nbody notes',
+        '[P1 · rsi] SiClink Mouse Visual Reconstruction BCI Competition',
+        FOUR_PD_14_SLUGS
+      ),
+      expected
+    )
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'priority: P1 | track: rsi | comp: siclink-mouse-visual-reconstruction-bci-challenge\nbody',
+        '[P1] Generic BCI run',
+        FOUR_PD_14_SLUGS
+      ),
+      expected
+    )
+  })
+
+  test('matches mesogeos-plus-one across case, separators & MeDiTwin/MESOGEOS aliases', () => {
+    const expected = 'mesogeos-plus-one'
+    const samples = [
+      'mesogeos-plus-one',
+      'MESOGEOS-PLUS-ONE',
+      'mesogeos_plus_one_r2',
+      'MESOGEOS Plus One',
+      'mesogeos-gpu2-a100',
+      'MESOGEOS wildfire baseline',
+      'meditwin-v3-gpu0',
+      'MeDiTwin: Extending the modalities of the MESOGEOS model',
+      'MeDiTwin multimodal fusion'
+    ]
+    for (const sample of samples) {
+      assert.equal(
+        matchCompetitionSlugFromText(sample, FOUR_PD_14_SLUGS),
+        expected,
+        `expected ${sample} to match ${expected}`
+      )
+    }
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'priority: P1 | track: rsi\nbody notes',
+        '[P1 · rsi] MeDiTwin multimodal sprint',
+        FOUR_PD_14_SLUGS
+      ),
+      expected
+    )
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'priority: P1 | track: rsi | comp: mesogeos-plus-one\nbody',
+        '[P1] Generic wildfire model',
+        FOUR_PD_14_SLUGS
+      ),
+      expected
+    )
+  })
+
+  test('covers all 14 4PD competitions without cross-competition alias collisions', () => {
+    const ruleSlugs = new Set(COMPETITION_ALIAS_RULES.map((r) => r.slug))
+    assert.equal(FOUR_PD_14_COMPETITIONS.length, 14)
+
+    // Every 4PD competition has a rule and matches itself cleanly by both slug and Kaggle title
+    for (const comp of FOUR_PD_14_COMPETITIONS) {
+      assert.equal(ruleSlugs.has(comp.slug), true, `missing alias rule for ${comp.slug}`)
+      assert.equal(
+        matchCompetitionSlugFromText(comp.slug, FOUR_PD_14_SLUGS),
+        comp.slug,
+        `slug mismatch for ${comp.slug}`
+      )
+      assert.equal(
+        matchCompetitionSlugFromText(comp.title, FOUR_PD_14_SLUGS),
+        comp.slug,
+        `title mismatch for ${comp.slug} (${comp.title})`
+      )
+    }
+
+    // Every alias of every rule maps back strictly to its own slug
+    for (const rule of COMPETITION_ALIAS_RULES) {
+      for (const alias of rule.aliases) {
+        const probeText = rule.requireAlso
+          ? `${alias} ${rule.requireAlso.join(' ')}`
+          : alias
+        assert.equal(
+          matchCompetitionSlugFromText(probeText, FOUR_PD_14_SLUGS),
+          rule.slug,
+          `alias "${alias}" (probe "${probeText}") collided instead of matching ${rule.slug}`
+        )
+      }
+    }
+
+    // Removed legacy 4PD competitions & unrelated strings do not falsely collide with any 4PD rule
+    const non4pdSamples = [
+      'gemma-4-developer-agent',
+      'memecoins-pump-or-dump',
+      'misconception-detection-in-k-12-student-math-workings',
+      'obscura',
+      'soil-grain-size-from-photos',
+      'the-3lc-low-light-detection-challenge',
+      'unrelated-cpu-benchmark-job'
+    ]
+    for (const sample of non4pdSamples) {
+      assert.equal(
+        matchCompetitionSlugFromText(sample, FOUR_PD_14_SLUGS),
+        null,
+        `unexpected false match for "${sample}"`
+      )
+    }
   })
 })
