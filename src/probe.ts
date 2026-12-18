@@ -1764,6 +1764,11 @@ export function defaultExecRunner(
       } catch {
         // ignore kill error
       }
+      try {
+        child.stdin?.destroy()
+      } catch {
+        // ignore stdin destroy error
+      }
       const err = new Error(`Command timed out after ${options.timeout}ms`) as Error & {
         killed?: boolean
         code?: string
@@ -1816,10 +1821,19 @@ export function defaultExecRunner(
     })
 
     if (child.stdin) {
-      if (options.input) {
-        child.stdin.write(options.input)
+      child.stdin.on('error', () => {
+        // Ignore EPIPE / ERR_STREAM_DESTROYED when child (e.g. ssh) exits before consuming stdin.
+        // Promise settlement stays owned by child close/error/timeout so stderr & exit code are preserved.
+      })
+      try {
+        if (options.input !== undefined) {
+          child.stdin.end(options.input, 'utf8')
+        } else {
+          child.stdin.end()
+        }
+      } catch {
+        // ignore sync EPIPE / destroyed stream error
       }
-      child.stdin.end()
     }
   })
 }

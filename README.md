@@ -2,6 +2,13 @@
 
 Standalone Orca sidebar & status-bar plugin (`ui: "html"`, `trusted-worker`) that reads Kaggle competition results, medals, medal cutoffs & gaps, real Kaggle account summaries, per-competition time-series iterations, and open-source SOTA comparisons **strictly read-only** from a remote `kaggle_dashboard` SQLite database over SSH.
 
+## Highlights (`v0.8.6`)
+
+- **Worker `write EPIPE` Crash Fix & Resilient Multi-Route SSH Fallback**:
+  - Registers an unconditional `child.stdin.on('error', ...)` guard in `defaultExecRunner`, switches to `try/catch`-wrapped `child.stdin.end(input, 'utf8')`, and safely destroys `child.stdin` on `SIGKILL` timeout.
+  - Prevents unhandled `Error: write EPIPE at WriteWrap.onWriteComplete` worker crashes when the `> 64 KiB` read-only Python probe script is piped to a fast-exiting primary SSH route (e.g., `ssh gpu3_ali` exiting `255`), preserving `stderr` and exit code so `collectKaggleSnapshot` falls back cleanly to the next configured host (`gpu3`).
+  - Zero new permissions or settings (`capabilities: [{ "kind": "settings:own" }]`, seamless no-approval upgrade).
+
 ## Highlights (`v0.8.5`)
 
 - **Daily Quota UTC Rollover Guard (Stale Midnight Snapshot Fallback)**:

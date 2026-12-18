@@ -9,6 +9,7 @@ import {
   buildSshArgs,
   collectKaggleSnapshot,
   collectOrcaBotItems,
+  defaultExecRunner,
   enforceSnapshotPayloadBudget,
   getSharedSshControlDir,
   isValidLoopbackHttpUrl,
@@ -2059,6 +2060,151 @@ describe('v0.8.5 daily quota UTC rollover guard (stale midnight snapshot fallbac
       })
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('v0.8.6 defaultExecRunner stdin EPIPE guard & fallback resilience', () => {
+  test('swallows stdin EPIPE when child exits 255 before reading >64 KiB input and preserves stderr & exit code', async () => {
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error) => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+    try {
+      const realScript = buildRemoteReadOnlyPythonScript(DEFAULT_SETTINGS.dbPath, DEFAULT_SETTINGS.dbUsername, {
+        enableOptimizationTracking: DEFAULT_SETTINGS.enableOptimizationTracking,
+        gpuPoolOwner: DEFAULT_SETTINGS.gpuPoolOwner,
+        gpuPoolApiUrl: DEFAULT_SETTINGS.gpuPoolApiUrl,
+        experimentLedgerPath: DEFAULT_SETTINGS.experimentLedgerPath
+      })
+      assert.ok(Buffer.byteLength(realScript, 'utf8') > 65536)
+
+      for (const payload of ['x'.repeat(128 * 1024), realScript]) {
+        let caught: (Error & { code?: number | string | null; stderr?: string }) | null = null
+        try {
+          await defaultExecRunner('/bin/sh', ['-c', 'echo "Connection closed" >&2; exit 255'], {
+            timeout: 5000,
+            maxBuffer: 1024 * 1024,
+            input: payload
+          })
+        } catch (err) {
+          caught = err as Error & { code?: number | string | null; stderr?: string }
+        }
+        assert.ok(caught, 'expected defaultExecRunner to reject on exit 255')
+        assert.equal(caught?.code, 255)
+        assert.ok((caught?.stderr || '').includes('Connection closed'))
+        assert.ok((caught?.message || '').includes('Connection closed'))
+      }
+
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(uncaught.length, 0)
+    } finally {
+      process.removeListener('uncaughtException', onUncaught)
+    }
+  })
+
+  test('collectKaggleSnapshot falls back to secondary route gpu3 when primary gpu3_ali exits 255 with >64 KiB script', async () => {
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error) => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+    const calls: string[][] = []
+    try {
+      const runner: CommandExecFn = async (_file, args, options) => {
+        calls.push(args)
+        if (calls.length === 1) {
+          assert.ok(Buffer.byteLength(options.input || '', 'utf8') > 65536)
+          return defaultExecRunner(
+            '/bin/sh',
+            ['-c', 'echo "kex_exchange_identification: Connection closed by remote host" >&2; exit 255'],
+            {
+              timeout: options.timeout,
+              maxBuffer: options.maxBuffer,
+              input: options.input
+            }
+          )
+        }
+        return {
+          stdout: JSON.stringify({
+            workspaceUser: 'demo-admin',
+            dbLastRefreshAt: SYNTHETIC_SNAPSHOT.dbLastRefreshAt,
+            privateAvailable: false,
+            accounts: SYNTHETIC_SNAPSHOT.accounts,
+            groups: SYNTHETIC_SNAPSHOT.groups,
+            competitions: []
+          }),
+          stderr: ''
+        }
+      }
+
+      const snap = await collectKaggleSnapshot(
+        { ...DEFAULT_SETTINGS, sshHosts: 'gpu3_ali,gpu3' },
+        runner,
+        () => 1_765_000_000_000
+      )
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(uncaught.length, 0)
+      assert.equal(calls.length, 2)
+      assert.equal(snap.ok, true)
+      assert.equal(snap.connectedVia, 'gpu3')
+      assert.deepEqual(snap.attemptedTargets, ['gpu3_ali', 'gpu3'])
+    } finally {
+      process.removeListener('uncaughtException', onUncaught)
+    }
+  })
+
+  test('defaultExecRunner handles >64 KiB normal stdin, ENOENT spawn failure, and SIGKILL timeout without uncaught EPIPE', async () => {
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error) => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+    try {
+      const largePayload = 'a'.repeat(128 * 1024)
+
+      // 1. Normal >64 KiB consumption without truncation
+      const okRes = await defaultExecRunner('python3', ['-c', 'import sys; print(len(sys.stdin.read()))'], {
+        timeout: 5000,
+        maxBuffer: 1024 * 1024,
+        input: largePayload
+      })
+      assert.equal(okRes.stdout.trim(), String(128 * 1024))
+
+      // 2. ENOENT with >64 KiB input rejects cleanly with no uncaught EPIPE
+      let enoentErr: (Error & { code?: string | number | null }) | null = null
+      try {
+        await defaultExecRunner('/nonexistent-orca-kaggle-binary-v086', [], {
+          timeout: 5000,
+          maxBuffer: 1024 * 1024,
+          input: largePayload
+        })
+      } catch (err) {
+        enoentErr = err as Error & { code?: string | number | null }
+      }
+      assert.ok(enoentErr)
+      assert.equal(enoentErr?.code, 'ENOENT')
+
+      // 3. Timeout SIGKILL with >64 KiB unconsumed input rejects cleanly with ETIMEDOUT & no uncaught EPIPE
+      let timeoutErr: (Error & { code?: string | number | null; killed?: boolean }) | null = null
+      try {
+        await defaultExecRunner('python3', ['-c', 'import time; time.sleep(30)'], {
+          timeout: 1000,
+          maxBuffer: 1024 * 1024,
+          input: largePayload
+        })
+      } catch (err) {
+        timeoutErr = err as Error & { code?: string | number | null; killed?: boolean }
+      }
+      assert.ok(timeoutErr)
+      assert.equal(timeoutErr?.killed, true)
+      assert.equal(timeoutErr?.code, 'ETIMEDOUT')
+
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(uncaught.length, 0)
+    } finally {
+      process.removeListener('uncaughtException', onUncaught)
     }
   })
 })
