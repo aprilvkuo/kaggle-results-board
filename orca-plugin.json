@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
   "id": "kaggle-results-board",
-  "name": "Kaggle Results Board",
-  "version": "0.8.7",
-  "description": "High-density HTML sidebar dashboard for read-only Kaggle competition results over SSH SQLite snapshots, featuring Primary / Overall SOTA / OpenSOTA three-way comparison across KPIs, collapsible Compute × Leaderboard overview table & cards, running tasks/workers + 24h cloud-scoring collaboration, unbound framework/evolution tracker, filter-synced Orca status bar, and SVG iteration curves.",
+  "name": "Kaggle · RSI Board",
+  "version": "1.0.0",
+  "description": "Unified HTML sidebar dashboard combining Kaggle leaderboard standings (official/non-medal split, real prize, tie-aware rank_min medals, nonlinear SVG rank bars, daily quota, GPU & Orca item tracking) and RSI experiment runs (same-CV auto-grouping, empty-record hiding, live Docker & detail drawer) over dual-sharded read-only SSH caches.",
   "author": {
     "name": "aprilvkuo",
     "url": "https://github.com/aprilvkuo"
@@ -26,7 +26,7 @@
     "panels": [
       {
         "id": "board",
-        "title": "Kaggle 成绩看板",
+        "title": "Kaggle · RSI 看板",
         "icon": "bar-chart-3",
         "entry": "panel/index.html",
         "ui": "html"
@@ -38,7 +38,7 @@
         "text": "Kaggle…",
         "icon": "star",
         "tone": "neutral",
-        "tooltip": "Kaggle 成绩看板：点击打开侧边栏",
+        "tooltip": "Kaggle · RSI 看板：点击打开侧边栏",
         "command": "kaggle-results-board.open"
       }
     ],

@@ -202,6 +202,12 @@ export interface RankRecord {
   score: number | null
   rankedAt: string | null
   source: string | null
+  /** Original sequential rank preserved before same-score normalization (e.g. Novartis #692). */
+  rawRank?: number | null
+  /** Fair tie-aware rank (strictly better teams + 1, same rule as OpenSOTA projected rank). */
+  rankMin?: number | null
+  /** Fair tie-aware top percentage based on rankMin. */
+  percentMin?: number | null
 }
 
 export interface IterationPointRaw {
@@ -359,6 +365,9 @@ export interface CompetitionRecord {
   lastUpdatedAt: string | null
   roundInfo?: CompetitionRoundInfo | null
   dailyQuota?: CompetitionDailyQuota | null
+  prize?: string | null
+  rewardText?: string | null
+  prizeUsd?: number | null
 }
 
 export interface KaggleBoardSnapshot {
@@ -550,8 +559,11 @@ export interface CompetitionAccountView {
   bestAt: string | null
   submissionCount: number
   rank: number | null
+  rawRank?: number | null
+  rankMin?: number | null
   total: number | null
   percent: number | null
+  percentMin?: number | null
   rankSource: string | null
   rankedAt: string | null
   medal: MedalTier | null
@@ -662,4 +674,253 @@ export interface StatusBarSummary {
   text: string
   tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
   tooltip: string
+}
+
+// ===== v1.0.0 Unified Board (Tab 1 Compact Outcomes + Tab 2 Experiments Shard) =====
+
+export type ActiveBoardTab = 'results' | 'experiments'
+export type PrizeKind = 'money' | 'swag' | 'none' | 'unknown'
+export type BaselineOutcomeKind = 'win' | 'tie' | 'close' | 'gap' | 'pending' | 'none'
+export type PersonalMedalKind = 'gold' | 'silver' | 'bronze' | 'tie' | 'none' | 'no-official'
+export type CvBadgeTone = 'exact' | 'v4' | 'proxy' | 'old' | 'none'
+export type ExperimentViewMode = 'grouped' | 'timeline'
+
+export interface PrizeDisplay {
+  kind: PrizeKind
+  text: string
+  usd: number | null
+}
+
+export interface BaselineOutcome {
+  kind: BaselineOutcomeKind
+  tileMain: string
+  tileSub: string
+  gapPct: number | null
+  /** Direction-aligned advantage (> 0 means ahead of baseline, < 0 means behind). */
+  advantageDelta: number | null
+}
+
+export interface FairRankInfo {
+  /** Fair rank used for baseline comparison (tie-first rankMin when valid, else rawRank). */
+  rankMin: number | null
+  /** Original sequential Kaggle leaderboard rank (rawRank). */
+  rawRank: number | null
+  total: number | null
+  percentMin: number | null
+  rawPercent: number | null
+  /** True only when rawRank > rankMin on the same authoritative score (real tie cluster). */
+  isTiedCluster: boolean
+}
+
+export interface TieClusterInfo {
+  score: number
+  scoreText: string
+  startRank: number | null
+  endRank: number | null
+  startPct: number | null
+  endPct: number | null
+  breakNeedText: string
+  label: string
+}
+
+export interface PersonalMedalStatus {
+  kind: PersonalMedalKind
+  text: string
+}
+
+export interface CompetitionBoardPartition {
+  officialActive: EvaluatedCompetition[]
+  nonMedalActive: EvaluatedCompetition[]
+  closed: EvaluatedCompetition[]
+}
+
+export interface CvSchemeClassification {
+  key: string
+  badge: string
+  tone: CvBadgeTone
+  groupTitle: string
+  hint: string
+  comparable: boolean
+  order: number
+}
+
+export interface CvSchemeBucket extends CvSchemeClassification {
+  experiments: RsiExperiment[]
+}
+
+export interface RsiCompetitionAccountBest {
+  account: string
+  account_role: 'main' | 'test' | 'other' | string
+  account_label?: string | null
+  best_public_score?: number | null
+  best_private_score?: number | null
+  best_cv_score?: number | null
+  public_rank?: number | null
+  private_rank?: number | null
+  submitted_count?: number
+  total_count?: number
+}
+
+export interface RsiCompetitionZhSummary {
+  overview?: string | null
+  key_routes?: string[]
+  next_focus?: string | null
+  generated_at?: string | null
+}
+
+export interface RsiMedalCutoffTier {
+  rank: number
+  score: number | null
+  total?: number | null
+  percent?: number | null
+}
+
+export interface RsiMedalCutoffsBoard {
+  total?: number | null
+  gold?: RsiMedalCutoffTier | null
+  silver?: RsiMedalCutoffTier | null
+  bronze?: RsiMedalCutoffTier | null
+}
+
+export interface RsiCompetition {
+  slug: string
+  title: string
+  metric?: string | null
+  direction: 'maximize' | 'minimize' | string
+  prize?: string | null
+  reward_text?: string | null
+  prize_usd?: number | null
+  open_sota_score?: number | null
+  open_sota_projected_rank?: number | null
+  open_sota_projected_percent?: number | null
+  medal_cutoffs?: RsiMedalCutoffsBoard | null
+  private_medal_cutoffs?: RsiMedalCutoffsBoard | null
+  main_best_score?: number | null
+  main_best_public_rank?: number | null
+  main_best_public_rank_min?: number | null
+  main_best_public_percent_min?: number | null
+  main_best_private_score?: number | null
+  main_best_private_rank?: number | null
+  main_best_private_rank_min?: number | null
+  main_best_private_percent_min?: number | null
+  all_own_best_score?: number | null
+  all_own_best_account?: string | null
+  all_own_best_private_score?: number | null
+  all_own_best_private_account?: string | null
+  all_own_best_private_rank?: number | null
+  deadline?: string | null
+  competition_status?: 'active' | 'closed' | string
+  is_expired?: boolean
+  team_count?: number | null
+  awards_medals?: boolean | null
+  has_private_lb?: boolean
+  count: number
+  submitted_count?: number
+  pending_count?: number
+  running_docker_count?: number
+  running_docker_names?: string[]
+  account_bests?: RsiCompetitionAccountBest[]
+  zh_summary?: RsiCompetitionZhSummary | null
+}
+
+export interface RsiExperimentZhSummary {
+  headline?: string | null
+  takeaway?: string | null
+  strategy_summary?: string | null
+  key_changes?: string[]
+  risk_or_next?: string | null
+}
+
+export interface RsiExperimentDetails {
+  description?: string | null
+  notes?: string | null
+  hypothesis?: string | null
+  ensemble_weights?: Record<string, number> | null
+  extra?: Record<string, string | number | boolean | null> | null
+}
+
+export interface RsiExperiment {
+  id: string
+  run_id?: string | null
+  competition: string
+  competition_title?: string | null
+  title: string
+  status: string
+  sota_verdict?: string | null
+  source_type?: string | null
+  account?: string | null
+  account_role?: string | null
+  account_label?: string | null
+  cv_score?: number | null
+  cv_scheme?: string | null
+  public_score?: number | null
+  private_score?: number | null
+  public_rank?: number | null
+  private_rank?: number | null
+  rank?: number | null
+  total_teams?: number | null
+  open_sota_score?: number | null
+  delta_open_sota?: number | null
+  direction?: string | null
+  metric?: string | null
+  timestamp?: string | null
+  method_summary?: string | null
+  model_families?: string[]
+  optimization_tags?: string[]
+  submission_ref?: string | null
+  harness_id?: string | null
+  brain_model?: string | null
+  worker_model?: string | null
+  is_opensota_derived?: boolean
+  zh_summary?: RsiExperimentZhSummary | null
+  details?: RsiExperimentDetails | null
+}
+
+export interface LiveDockerContainer {
+  container_name: string
+  competition?: string | null
+  status?: string | null
+  image?: string | null
+  stage?: string | null
+  round?: number | string | null
+  brain_model?: string | null
+  worker_model?: string | null
+  started_at?: string | null
+}
+
+export interface RsiExperimentsBudget {
+  bytes: number
+  maxBytes: number
+  truncated: boolean
+  returnedCount: number
+  totalCount: number
+}
+
+export interface RsiExperimentsSnapshot {
+  ok: boolean
+  stale: boolean
+  error: string | null
+  collectedAt: number
+  lastAttemptAt: number
+  durationMs: number
+  connectedVia: string | null
+  attemptedTargets: string[]
+  generatedAt: string | null
+  liveDockerAvailable: boolean
+  liveDockerContainers: LiveDockerContainer[]
+  competitions: RsiCompetition[]
+  experiments: RsiExperiment[]
+  accounts: string[]
+  budget: RsiExperimentsBudget
+}
+
+export interface ExperimentFilterState {
+  competition: string
+  status: string
+  source: string
+  lifecycle: 'active' | 'expired' | 'all'
+  account: string
+  search: string
+  viewMode: ExperimentViewMode
+  hideEmpty: boolean
 }

@@ -2,33 +2,47 @@ import type { KaggleBoardSnapshot } from './types'
 import { assert, describe, test } from 'orca/testing'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
+  buildKaggleCompetitionUrl,
   buildOptimizationIndex,
   buildSotaKpiDisplay,
   buildSparkline,
   buildStatusBarSummary,
+  classifyExperimentCvScheme,
   compactGpuModel,
   compressGpuIndices,
   compressIterationPoints,
   computeAccountSummaries,
+  computeBaselineOutcome,
   computeIterationSummary,
   computeKpiSummary,
   computeMedalGap,
   computeOptimizationSummary,
+  computePersonalMedalStatus,
   COMPETITION_ALIAS_RULES,
   compareWithSota,
   computeDeadlineInfo,
+  DEFAULT_EXPERIMENT_FILTERS,
   DEFAULT_FILTERS,
   DEFAULT_UI_FILTERS,
+  detectTieCluster,
   evaluateCompetition,
   evaluateFilteredBoardSummary,
+  filterExperiments,
   formatAccountShortName,
   formatCompactScore,
   formatCompactSignedDelta,
+  groupExperimentsByCvScheme,
   isActiveOrcaItemStatus,
+  isEmptyScoreExperiment,
   isRunningOrcaItem,
   matchCompetitionSlugForItem,
   matchCompetitionSlugFromText,
   normalizeOrcaItemStatus,
+  normalizePrizeDisplay,
+  partitionCompetitionsForBoard,
+  pctToBarPos,
+  resolveFairRank,
+  resolveRsiCompetitionFairRank,
   normalizeServerName,
   normalizeUiFilterState,
   sortEvaluatedCompetitions,
@@ -1799,5 +1813,254 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
         `unexpected false match for "${sample}"`
       )
     }
+  })
+})
+
+describe('v1.0.0 unified board pure scoring: rank_min, Novartis tie, enveda guard, prize, baseline win/loss, URL safety & CV grouping', () => {
+  test('buildKaggleCompetitionUrl validates safe Kaggle slugs (including mixed-case) and rejects injection', () => {
+    assert.equal(
+      buildKaggleCompetitionUrl('novartis-breastcancer'),
+      'https://www.kaggle.com/competitions/novartis-breastcancer'
+    )
+    assert.equal(
+      buildKaggleCompetitionUrl('enveda-CASMI26-molecule-id-mass-spectra'),
+      'https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra'
+    )
+    assert.equal(buildKaggleCompetitionUrl('../evil'), null)
+    assert.equal(buildKaggleCompetitionUrl('slug?x=1'), null)
+    assert.equal(buildKaggleCompetitionUrl('javascript:alert(1)'), null)
+    assert.equal(buildKaggleCompetitionUrl('slug" onclick="x'), null)
+    assert.equal(buildKaggleCompetitionUrl(''), null)
+  })
+
+  test('normalizePrizeDisplay reads native prize fields cleanly and never fabricates missing prizes', () => {
+    assert.deepEqual(normalizePrizeDisplay({ prize: '$150,000', prizeUsd: 150000 }), {
+      kind: 'money',
+      text: '$150K',
+      usd: 150000
+    })
+    assert.deepEqual(normalizePrizeDisplay({ prize: '$2,100' }), {
+      kind: 'money',
+      text: '$2.1K',
+      usd: 2100
+    })
+    assert.deepEqual(normalizePrizeDisplay({ reward_text: '$650' }), {
+      kind: 'money',
+      text: '$650',
+      usd: 650
+    })
+    assert.equal(normalizePrizeDisplay({ prize: 'Knowledge' }), null)
+    assert.equal(normalizePrizeDisplay({}), null)
+  })
+
+  test('computeBaselineOutcome enforces plain win/loss semantics and never emits + on minimize loss', () => {
+    const santaLoss = computeBaselineOutcome(124177, 124161, 'lower')
+    assert.equal(santaLoss.kind, 'close')
+    assert.equal(santaLoss.tileMain, '差 16')
+    assert.equal(santaLoss.tileMain.includes('+'), false)
+
+    const santaWin = computeBaselineOutcome(124100, 124161, 'lower')
+    assert.equal(santaWin.kind, 'win')
+    assert.match(santaWin.tileMain, /^超 \+/)
+
+    const tie = computeBaselineOutcome(0.71, 0.71, 'higher')
+    assert.equal(tie.kind, 'tie')
+    assert.equal(tie.tileMain, '打平')
+
+    const pending = computeBaselineOutcome(null, 0.71, 'higher', { pendingCount: 2 })
+    assert.equal(pending.kind, 'pending')
+    assert.equal(pending.tileMain, '计分中')
+  })
+
+  test('Novartis tie-cluster aligns rank_min=#7 with baseline while preserving rawRank=#692, and enveda unselected private is NOT mislabeled as tie', () => {
+    const novartisFair = resolveFairRank(
+      { rank: 692, rankMin: 7, total: 2489, percent: 27.8, percentMin: 0.2812, bestScore: 0.71 },
+      { score: 0.71, projectedRankMin: 7, projectedTotal: 2489, projectedPercent: 0.2811 },
+      2489
+    )
+    assert.equal(novartisFair.rankMin, 7)
+    assert.equal(novartisFair.rawRank, 692)
+    assert.equal(novartisFair.isTiedCluster, true)
+
+    const cutoffs = {
+      board: 'public' as const,
+      total: 2489,
+      capturedAt: null,
+      gold: { tier: 'gold' as const, rank: 14, score: 0.71, displayScore: '0.71' },
+      silver: { tier: 'silver' as const, rank: 124, score: 0.71, displayScore: '0.71' },
+      bronze: { tier: 'bronze' as const, rank: 248, score: 0.71, displayScore: '0.71' }
+    }
+    const tie = detectTieCluster({
+      isOfficialMedal: true,
+      direction: 'higher',
+      bestScore: 0.71,
+      fairRank: novartisFair,
+      cutoffs
+    })
+    assert.ok(tie)
+    assert.equal(tie?.startRank, 7)
+    assert.equal(tie?.endRank, 692)
+
+    const medal = computePersonalMedalStatus({
+      isOfficialMedal: true,
+      isClosed: false,
+      direction: 'higher',
+      bestScore: 0.71,
+      fairRank: novartisFair,
+      cutoffs,
+      tieCluster: tie
+    })
+    assert.equal(medal.kind, 'tie')
+    assert.equal(medal.text, '并列#7 · 顺位#692 (需>0.71)')
+
+    const nonMedal = computePersonalMedalStatus({
+      isOfficialMedal: false,
+      isClosed: false,
+      direction: 'higher',
+      bestScore: 0.8978,
+      fairRank: { rankMin: 78, rawRank: 78, total: 165, percentMin: 47.27, rawPercent: 47.27, isTiedCluster: false },
+      cutoffs: null,
+      tieCluster: null
+    })
+    assert.equal(nonMedal.kind, 'no-official')
+    assert.equal(nonMedal.text, '⚪ 无官方牌 · Top 47.3%')
+
+    const envedaFair = resolveRsiCompetitionFairRank(
+      {
+        slug: 'enveda-CASMI26-molecule-id-mass-spectra',
+        title: 'Enveda CASMI 2026',
+        direction: 'maximize',
+        competition_status: 'closed',
+        is_expired: true,
+        team_count: 7275,
+        count: 10,
+        main_best_private_score: 0.4,
+        main_best_private_rank: 2740,
+        main_best_private_rank_min: 101,
+        main_best_private_percent_min: 1.3883
+      },
+      'private'
+    )
+    assert.equal(envedaFair.isTiedCluster, false)
+    assert.equal(envedaFair.rankMin, 2740)
+    assert.equal(pctToBarPos(0), 100)
+    assert.equal(pctToBarPos(25), 50)
+    assert.equal(pctToBarPos(100), 0)
+  })
+
+  test('CV-scheme auto-grouping, empty-score hiding (preserving running/pending), and competition partition work cleanly', () => {
+    const exps = [
+      { id: '1', competition: 'santa-2026', title: 'r1', status: 'submitted', cv_score: 124177, cv_scheme: '1000/1000 exact', public_score: 124177, account_role: 'main' },
+      { id: '2', competition: 'santa-2026', title: 'r2', status: 'completed', cv_score: 124190, cv_scheme: '1000/1000 exact', account_role: 'unknown' },
+      { id: '3', competition: 'santa-2026', title: 'r3', status: 'completed', cv_score: 124250, cv_scheme: 'projected proxy', account_role: 'unknown' },
+      { id: '4', competition: 'santa-2026', title: 'r4', status: 'local', account_role: 'unknown' },
+      { id: '5', competition: 'santa-2026', title: 'r5', status: 'running', account_role: 'unknown' },
+      { id: '6', competition: 'santa-2026', title: 'r6-test', status: 'submitted', cv_score: 124000, public_score: 124000, account_role: 'test', account: 'maqiancheng93' }
+    ]
+    assert.equal(isEmptyScoreExperiment(exps[3]), true)
+    assert.equal(isEmptyScoreExperiment(exps[4]), false)
+    assert.equal(classifyExperimentCvScheme(exps[0]).key, 'exact_1000')
+    assert.equal(classifyExperimentCvScheme(exps[2]).key, 'projected')
+
+    const compMap = new Map([
+      ['santa-2026', { slug: 'santa-2026', title: 'Santa 2026', direction: 'minimize', competition_status: 'active', is_expired: false, count: 5 }]
+    ])
+    const hidden = filterExperiments(exps, { ...DEFAULT_EXPERIMENT_FILTERS, hideEmpty: true }, compMap)
+    assert.equal(hidden.hiddenEmptyCount, 1)
+    assert.equal(hidden.visible.length, 4)
+
+    const shown = filterExperiments(exps, { ...DEFAULT_EXPERIMENT_FILTERS, hideEmpty: false }, compMap)
+    assert.equal(shown.hiddenEmptyCount, 0)
+    assert.equal(shown.visible.length, 5)
+
+    const buckets = groupExperimentsByCvScheme(hidden.visible.slice(0, 3))
+    assert.equal(buckets.length, 2)
+    assert.equal(buckets[0].key, 'exact_1000')
+    assert.equal(buckets[0].experiments.length, 2)
+    assert.equal(buckets[1].key, 'projected')
+
+    const evals = SYNTHETIC_SNAPSHOT.competitions.map((c) => evaluateCompetition(c, 'all', 'auto', Date.parse('2026-12-09T00:00:00Z')))
+    const parts = partitionCompetitionsForBoard(evals)
+    assert.ok(parts.officialActive.length >= 1)
+    assert.ok(parts.closed.length >= 1)
+    assert.equal(parts.officialActive.length + parts.nonMedalActive.length + parts.closed.length, evals.length)
+  })
+
+  test('Codex blind-review regressions: gold/silver tie boundaries, closed public vs final private awards, Unicode CV schemes, token-delimited live Docker & unknown direction', () => {
+    // P1 #4 & #5: closed competition on public board NEVER claims 终榜金牌; final private uses official rawRank (#15 silver, NOT 终榜金牌)
+    const cutoffs2489 = {
+      board: 'private' as const,
+      total: 2489,
+      capturedAt: null,
+      gold: { tier: 'gold' as const, rank: 14, score: 0.90, displayScore: '0.90' },
+      silver: { tier: 'silver' as const, rank: 124, score: 0.85, displayScore: '0.85' },
+      bronze: { tier: 'bronze' as const, rank: 248, score: 0.80, displayScore: '0.80' }
+    }
+    const tiedGoldBoundary = resolveFairRank(
+      { rank: 14, rawRank: 15, rankMin: 14, total: 2489, percent: 0.6, percentMin: 0.56, bestScore: 0.90 },
+      null,
+      2489
+    )
+    assert.equal(tiedGoldBoundary.isTiedCluster, true)
+    assert.equal(tiedGoldBoundary.rawRank, 15)
+    assert.equal(tiedGoldBoundary.rankMin, 14)
+
+    const goldTie = detectTieCluster({
+      isOfficialMedal: true,
+      direction: 'higher',
+      bestScore: 0.90,
+      fairRank: tiedGoldBoundary,
+      cutoffs: cutoffs2489
+    })
+    assert.ok(goldTie, 'gold boundary crossing (#14 vs #15) must be detected as tie cluster')
+
+    const finalPrivateMedal = computePersonalMedalStatus({
+      isOfficialMedal: true,
+      isClosed: true,
+      activeBoard: 'private',
+      direction: 'higher',
+      bestScore: 0.90,
+      fairRank: tiedGoldBoundary,
+      cutoffs: cutoffs2489,
+      tieCluster: goldTie
+    })
+    assert.equal(finalPrivateMedal.kind, 'silver')
+    assert.match(finalPrivateMedal.text, /终榜银牌/)
+    assert.equal(finalPrivateMedal.text.includes('终榜金牌'), false)
+
+    const closedPublicFallback = computePersonalMedalStatus({
+      isOfficialMedal: true,
+      isClosed: true,
+      activeBoard: 'public',
+      direction: 'higher',
+      bestScore: 0.95,
+      fairRank: { rankMin: 5, rawRank: 5, total: 2489, percentMin: 0.2, rawPercent: 0.2, isTiedCluster: false },
+      cutoffs: cutoffs2489,
+      tieCluster: null
+    })
+    assert.equal(closedPublicFallback.text, '🥇 公榜金牌位')
+    assert.equal(closedPublicFallback.text.includes('终榜'), false)
+
+    // P1 #6: Unicode CV schemes do not collapse to custom__, and explicit cv_scheme beats title narrative
+    const c1 = classifyExperimentCvScheme({ competition: 'demo', cv_score: 0.8, cv_scheme: '随机留出', title: 'run 1' })
+    const c2 = classifyExperimentCvScheme({ competition: 'demo', cv_score: 0.81, cv_scheme: '时间切分', title: 'run 2' })
+    assert.notEqual(c1.key, c2.key)
+    const v2MentioningV4 = classifyExperimentCvScheme({
+      competition: 'name-that-llm',
+      cv_score: 0.72,
+      cv_scheme: 'v2 frozen pointwise',
+      title: 'compare with v4-sparse baseline'
+    })
+    assert.equal(v2MentioningV4.key, 'v2_old')
+
+    // P1 #7: failed empty alpha/r1 must NOT match Docker rsi-beta-r10
+    const dockers = [{ container_name: 'rsi-beta-r10', competition: 'beta', status: 'Up 5m' }]
+    const failedEmpty = { id: 'f1', run_id: 'r1', competition: 'alpha', title: 'bad', status: 'failed' }
+    assert.equal(isEmptyScoreExperiment(failedEmpty, dockers, true), true)
+
+    // P2 #14: unknown direction must NOT assume higher-is-better
+    const unknownDirOut = computeBaselineOutcome(0.95, 0.90, null)
+    assert.equal(unknownDirOut.kind, 'none')
+    assert.equal(unknownDirOut.tileSub, '方向未知')
   })
 })

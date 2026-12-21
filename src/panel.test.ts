@@ -20,6 +20,7 @@ const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
   SNAPSHOT_CACHE_STORAGE_KEY: string
   SNAPSHOT_CACHE_MAX_CHARS: number
   DEFAULT_PREFS: Record<string, unknown>
+  DEFAULT_EXP_FILTERS: Record<string, unknown>
   escapeHtml: (v: unknown) => string
   safeHttpUrl: (v: unknown) => string | null
   shortMonthDay: (iso: unknown) => string | null
@@ -161,43 +162,42 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     // Strict CSP: zero inline style="" attributes
     assert.equal(/\bstyle="/i.test(collapsedHtml), false)
 
-    // Layer 1: Single-line title bar + green status dot with SSH tooltip + faint external link + 筛选 button + refresh
-    assert.match(collapsedHtml, /Kaggle 成绩/)
+    // Unified v1.0.0 Chrome: title + live green status dot + dual tabs + 筛选 + refresh
+    assert.match(collapsedHtml, /Kaggle · RSI 看板/)
     assert.match(collapsedHtml, /class="krb-conn-dot is-ok"/)
     assert.match(collapsedHtml, /SSH · gpu3_ali/)
     assert.match(collapsedHtml, /data-action="toggle-advanced"/)
     assert.match(collapsedHtml, /class="krb-top-ext-btn"/)
+    assert.match(collapsedHtml, /data-action="switch-tab"[\s\S]*?data-tab="results"/)
+    assert.match(collapsedHtml, /data-action="switch-tab"[\s\S]*?data-tab="experiments"/)
     assert.equal(collapsedHtml.includes('krb-filter-drawer'), false)
     assert.equal(collapsedHtml.includes('krb-filter-dot'), false)
 
-    // Layer 2a: Borderless 3-cell KPI strip (官方奖牌 | 超 OpenSOTA | 算力 · 计分)
-    assert.match(collapsedHtml, /class="krb-kpi-strip"/)
-    assert.match(collapsedHtml, /官方奖牌/)
+    // Single-line slim summary strip (replaces old 3 giant KPI cards)
+    assert.match(collapsedHtml, /class="krb-summary-strip krb-kpi-strip"/)
+    assert.match(collapsedHtml, /🏅 有牌/)
     assert.match(collapsedHtml, /主账号 demo-pri/)
-    assert.match(collapsedHtml, /超 OpenSOTA/)
+    assert.match(collapsedHtml, /超 baseline/)
     assert.match(collapsedHtml, /Top10% \d+场/)
-    assert.match(collapsedHtml, /算力 · 计分/)
     assert.match(collapsedHtml, /0卡/)
     assert.match(collapsedHtml, /0单/)
 
-    // Layer 2b: Lightweight scope tabs (进行中 / 在跑 / 全部) + subtle hint
-    assert.match(collapsedHtml, /data-action="scope-tab"[\s\S]*?data-scope="active"/)
-    assert.match(collapsedHtml, /进行中/)
-    assert.match(collapsedHtml, /在跑/)
-    assert.match(collapsedHtml, /全部/)
-    assert.match(collapsedHtml, /点行展开详情/)
+    // Two-section partition + collapsed closed section by default
+    assert.match(collapsedHtml, /🏅 官方奖牌赛（重点冲牌）/)
+    assert.match(collapsedHtml, /⚪ 非奖牌赛 \/ 社区赛/)
+    assert.match(collapsedHtml, /已结束赛题 \(1\)/)
 
-    // Default state: all accordion rows collapsed (zero inline detail panels, zero redundant cards/overview tables)
+    // Default state: all accordion rows collapsed (zero inline detail panels)
     assert.equal(collapsedHtml.includes('krb-row-detail'), false)
     assert.equal(collapsedHtml.includes('krb-ov-table'), false)
     assert.equal(collapsedHtml.includes('krb-focus-bar'), false)
     assert.equal(collapsedHtml.includes('krb-opt-bar'), false)
 
-    // Collapsed rows carry quantized Plausible progress wash classes (zero inline style) & clean 2-line structure
-    assert.match(collapsedHtml, /krb-row krb-row-has-bar is-zone-gold krb-row-p-\d+/)
-    assert.match(collapsedHtml, /krb-medal-dot is-gold/)
+    // Compact Plan A cards with pure SVG rank bar & v1.0.0 footer
+    assert.match(collapsedHtml, /krb-plan-card/)
+    assert.match(collapsedHtml, /<svg class="krb-rank-svg"/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle Board v0\.8\.4/)
+    assert.match(collapsedHtml, /Kaggle · RSI v1\.0\.0/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -224,7 +224,11 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
         }
       ]
     }
-    const xssHtml = panelApp.renderBoardHtml(xssSnap, panelApp.DEFAULT_PREFS, nowMs)
+    const xssHtml = panelApp.renderBoardHtml(
+      xssSnap,
+      { ...panelApp.DEFAULT_PREFS, closedSectionOpen: true },
+      nowMs
+    )
     assert.equal(xssHtml.includes('<script>'), false)
     assert.match(xssHtml, /&lt;script&gt;alert/)
   })
@@ -265,11 +269,12 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(expandedHtml, /stroke-dasharray="3 2\.5"/)
     assert.match(expandedHtml, /viewBox="0 0 376 72"/)
 
-    // Collapsible sub-drawers
+    // Collapsible sub-drawers & jump-to-experiments / Kaggle CTA
     assert.match(expandedHtml, /drawer-iter:demo-gold-tabular/)
     assert.match(expandedHtml, /drawer-acc:demo-active-nlp/)
     assert.match(expandedHtml, /仅新高 ★/)
-    assert.match(expandedHtml, /Kaggle ↗/)
+    assert.match(expandedHtml, /查看该赛实验 →/)
+    assert.match(expandedHtml, /前往 Kaggle 比赛页 ↗/)
   })
 
   test('renders live GPU/Docker/cloud signals, idle blank right side, compute drawer, unbound dashed footer & filter parity', () => {
@@ -469,11 +474,10 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.equal(html.includes('<script>x</script>'), false)
     assert.match(html, /evil_&lt;script&gt;x&lt;\/script&gt;/)
 
-    // Collapsed rows show compact GPU/Docker/cloud signals & peer-only score note
+    // Collapsed rows show compact GPU/Docker/cloud signals & primary focus without leaking peer score
     assert.match(html, /2×A100/)
     assert.match(html, /🐳<\/span><span>1/)
     assert.match(html, /☁<\/span><span>3/)
-    assert.match(html, /全 0\.812/)
 
     // Unbound footer renders #217 (XSS escaped) + unmatched GPU lease and excludes waiting #202
     assert.match(html, /krb-unbound-footer/)
@@ -548,7 +552,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '0.8.7')
+    assert.equal(manifest.version, '1.0.0')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -654,7 +658,8 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
 
     // Mount path fires filters sync & snapshot fetch in parallel (not serially)
     const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf-8')
-    assert.match(appJs, /Promise\.allSettled\(\[pushFiltersNow\(true\), fetchSnapshot\(false\)\]\)/)
+    assert.match(appJs, /const bootTasks = \[pushFiltersNow\(true\), fetchSnapshot\(false\)\]/)
+    assert.match(appJs, /Promise\.allSettled\(bootTasks\)/)
   })
 
   test('renders v0.8.2 Round / 清榜 badge in row and expanded detail with URL whitelist, XSS escaping, stopPropagation & CSP', () => {
@@ -878,7 +883,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(htmlAll, /UTC 00:00 \/ 北京时间 08:00 重置/)
     assert.match(htmlAll, /官方实测\+今日提交/)
     assert.match(htmlAll, /08:00 重置/)
-    assert.match(htmlAll, /Kaggle Board v0\.8\.4/)
+    assert.match(htmlAll, /Kaggle · RSI v1\.0\.0/)
     // XSS escaping on account name in tooltip and detail bar
     assert.equal(htmlAll.includes('demo_primary<b>'), false)
     assert.match(htmlAll, /demo_primary&lt;b&gt;/)
@@ -1043,13 +1048,13 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       competitions: fourteenComps
     }
 
-    // Case 1: total=14, comparable=9, beat=4 -> aligns 1:1 with 进行中 (14)
+    // Case 1: total=14, comparable=9, beat=4 -> aligns 1:1 with active 14 competitions
     const html14 = panelApp.renderBoardHtml(
       snap14,
       { ...panelApp.DEFAULT_PREFS, phase: 'active', groupId: 'all', accountId: primaryAcc.id },
       nowMs
     )
-    assert.match(html14, /进行中 <span class="krb-tab-cnt mono">\(14\)<\/span>/)
+    assert.match(html14, /14 场 · 点标题 ↗ 直达/)
     assert.match(
       html14,
       /data-morph-key="kpi-sota"[^>]*title="共 14 场：4 场超 OpenSOTA · 9 场可对比（其余 5 场缺我方提交或暂无 OpenSOTA 基准）/
@@ -1058,8 +1063,8 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       html14,
       /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">4<\/span><span class="krb-kpi-slash"> \/ <\/span><span>14<\/span>/
     )
-    assert.match(html14, /<span class="krb-kpi-sub mono">可比 9 · Top10% 4场<\/span>/)
-    assert.match(html14, /Kaggle Board v0\.8\.4/)
+    assert.match(html14, /<span class="krb-sum-sub mono">可比 9 · Top10% 4场<\/span>/)
+    assert.match(html14, /Kaggle · RSI v1\.0\.0/)
 
     // Case 2: comparable === total (4 active, all 4 have OpenSOTA, 2 beat)
     const snapAllComparable: KaggleBoardSnapshot = {
@@ -1085,7 +1090,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       htmlAllComp,
       /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">2<\/span><span class="krb-kpi-slash"> \/ <\/span><span>4<\/span>/
     )
-    assert.match(htmlAllComp, /<span class="krb-kpi-sub mono">全可比 · Top10% 2场<\/span>/)
+    assert.match(htmlAllComp, /<span class="krb-sum-sub mono">全可比 · Top10% 2场<\/span>/)
 
     // Case 3: total === 0 (empty filtered result)
     const htmlEmpty = panelApp.renderBoardHtml(
@@ -1107,7 +1112,266 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       htmlEmpty,
       /data-morph-key="kpi-sota"[\s\S]*?<span class="is-dim">0<\/span><span class="krb-kpi-slash"> \/ <\/span><span class="is-dim">0<\/span>/
     )
-    assert.match(htmlEmpty, /<span class="krb-kpi-sub mono">Top10% 0场<\/span>/)
+    assert.match(htmlEmpty, /<span class="krb-sum-sub mono">Top10% 0场<\/span>/)
+  })
+
+  test('v1.0.0 Plan A: Novartis tie-cluster (#7 / #692), non-medal zero medal zones, prize, minimize win/loss, external link & Tab 2 CV grouping', () => {
+    const nowMs = Date.parse('2026-12-21T13:00:00Z')
+    const primaryAcc = SYNTHETIC_SNAPSHOT.accounts.find((a) => !a.isTest)!
+    const v1Snap: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      competitions: [
+        {
+          ...SYNTHETIC_SNAPSHOT.competitions[1],
+          slug: 'novartis-breastcancer',
+          title: 'Novartis Breast Cancer',
+          url: 'https://www.kaggle.com/competitions/novartis-breastcancer',
+          direction: 'higher',
+          status: 'active',
+          awardsMedals: true,
+          prize: '$50,000',
+          prizeUsd: 50000,
+          teamCount: 2489,
+          accounts: {
+            [primaryAcc.id]: {
+              ...SYNTHETIC_SNAPSHOT.competitions[1].accounts[primaryAcc.id],
+              public: {
+                bestScore: 0.71,
+                bestAt: '2026-12-20T12:00:00Z',
+                submissionCount: 1,
+                rank: { rank: 692, rankMin: 7, percentMin: 0.2812, total: 2489, score: 0.71, rankedAt: '2026-12-21T12:00:00Z', source: 'kaggle_leaderboard' },
+                medal: null,
+                unofficialMedal: null
+              },
+              private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null }
+            }
+          },
+          openSota: {
+            public: {
+              board: 'public',
+              score: 0.71,
+              title: 'Day 99',
+              url: 'https://www.kaggle.com/code/demo/nb',
+              author: 'demo',
+              source: 'kaggle_code_list_score',
+              discoveredAt: '2026-12-21T00:00:00Z',
+              projectedRankMin: 7,
+              projectedTotal: 2489,
+              projectedPercent: 0.2811
+            },
+            private: null
+          },
+          medalCutoffs: {
+            public: {
+              board: 'public',
+              total: 2489,
+              capturedAt: '2026-12-21T00:00:00Z',
+              gold: { tier: 'gold', rank: 14, score: 0.71, displayScore: '0.71' },
+              silver: { tier: 'silver', rank: 124, score: 0.71, displayScore: '0.71' },
+              bronze: { tier: 'bronze', rank: 248, score: 0.71, displayScore: '0.71' }
+            },
+            private: null
+          }
+        },
+        {
+          ...SYNTHETIC_SNAPSHOT.competitions[1],
+          slug: 'santa-2026',
+          title: 'Santa 2026 - Elf Calc',
+          url: 'https://www.kaggle.com/competitions/santa-2026',
+          direction: 'lower',
+          status: 'active',
+          awardsMedals: true,
+          prize: '$50,000',
+          prizeUsd: 50000,
+          teamCount: 6911,
+          accounts: {
+            [primaryAcc.id]: {
+              ...SYNTHETIC_SNAPSHOT.competitions[1].accounts[primaryAcc.id],
+              public: {
+                bestScore: 124177,
+                bestAt: '2026-12-20T12:00:00Z',
+                submissionCount: 3,
+                rank: { rank: 1430, rankMin: 1430, percentMin: 20.69, total: 6911, score: 124177, rankedAt: '2026-12-21T12:00:00Z', source: 'kaggle_leaderboard' },
+                medal: null,
+                unofficialMedal: null
+              },
+              private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null }
+            }
+          },
+          openSota: {
+            public: {
+              board: 'public',
+              score: 124161,
+              title: 'Rudolph',
+              url: 'https://www.kaggle.com/code/demo/santa',
+              author: 'demo',
+              source: 'kaggle_code_list_score',
+              discoveredAt: '2026-12-21T00:00:00Z',
+              projectedRankMin: 644,
+              projectedTotal: 6911,
+              projectedPercent: 9.32
+            },
+            private: null
+          },
+          medalCutoffs: {
+            public: {
+              board: 'public',
+              total: 6911,
+              capturedAt: '2026-12-21T00:00:00Z',
+              gold: { tier: 'gold', rank: 23, score: 121860, displayScore: '121860' },
+              silver: { tier: 'silver', rank: 345, score: 124089, displayScore: '124089' },
+              bronze: { tier: 'bronze', rank: 691, score: 124161, displayScore: '124161' }
+            },
+            private: null
+          }
+        },
+        {
+          ...SYNTHETIC_SNAPSHOT.competitions[1],
+          slug: 'mesogeos-plus-one',
+          title: 'MeDiTwin (MESOGEOS)',
+          url: 'https://www.kaggle.com/competitions/mesogeos-plus-one',
+          direction: 'higher',
+          status: 'active',
+          awardsMedals: false,
+          prize: '$2,100',
+          prizeUsd: 2100,
+          teamCount: 165,
+          accounts: {
+            [primaryAcc.id]: {
+              ...SYNTHETIC_SNAPSHOT.competitions[1].accounts[primaryAcc.id],
+              public: {
+                bestScore: 0.8978,
+                bestAt: '2026-12-20T12:00:00Z',
+                submissionCount: 1,
+                rank: { rank: 78, rankMin: 78, percentMin: 47.27, total: 165, score: 0.8978, rankedAt: '2026-12-21T12:00:00Z', source: 'kaggle_leaderboard' },
+                medal: null,
+                unofficialMedal: null
+              },
+              private: { bestScore: null, bestAt: null, submissionCount: 0, rank: null, medal: null, unofficialMedal: null }
+            }
+          },
+          openSota: {
+            public: {
+              board: 'public',
+              score: 0.8581,
+              title: 'Baseline',
+              url: null,
+              author: 'demo',
+              source: 'kaggle_code_list_score',
+              discoveredAt: '2026-12-21T00:00:00Z',
+              projectedRankMin: 145,
+              projectedTotal: 165,
+              projectedPercent: 87.35
+            },
+            private: null
+          },
+          medalCutoffs: { public: null, private: null }
+        }
+      ]
+    }
+
+    const htmlTab1 = panelApp.renderBoardHtml(
+      v1Snap,
+      { ...panelApp.DEFAULT_PREFS, expandedSlug: 'novartis-breastcancer' },
+      nowMs
+    )
+    assert.equal(/\bstyle="/i.test(htmlTab1), false)
+    // Novartis fair rank_min=#7 + raw=#692 + diagonal stripe pattern + tie explanation
+    assert.match(htmlTab1, /并列#7 · 顺位#692 \(需&gt;0\.71\)/)
+    assert.match(htmlTab1, /Top 0\.28% \(并列#7 · 顺位#692 \/ 2489\)/)
+    assert.match(htmlTab1, /krb-svg-tie-band/)
+    assert.match(htmlTab1, /💰 \$50K/)
+    assert.match(htmlTab1, /💰 \$2\.1K/)
+    // Santa minimize competition: NEVER shows red '+' on loss; shows 差 16 / 越低越好
+    assert.match(htmlTab1, /krb-tile-sm is-close[\s\S]*?差 16/)
+    assert.equal(/krb-tile-sm is-(?:close|gap)[\s\S]{0,80}\+16/.test(htmlTab1), false)
+    // Non-medal competition: shows ⚪ 无官方牌 and NEVER renders gold/silver/bronze SVG zones inside its card
+    const nonMedalBlock = htmlTab1.split('data-comp-slug="mesogeos-plus-one"')[1] || ''
+    assert.match(nonMedalBlock, /⚪ 无官方牌 · Top 47\.3%/)
+    assert.equal(nonMedalBlock.includes('krb-svg-z-gold'), false)
+    assert.equal(nonMedalBlock.includes('krb-svg-z-silver'), false)
+    assert.equal(nonMedalBlock.includes('krb-svg-z-bronze'), false)
+    // Clickable competition title external link + jump-to-experiments button
+    assert.match(htmlTab1, /href="https:\/\/www\.kaggle\.com\/competitions\/novartis-breastcancer"/)
+    assert.match(htmlTab1, /data-action="jump-experiments" data-slug="novartis-breastcancer"/)
+
+    // Tab 2 rendering: CV-scheme auto-grouping + default hiding of empty-score experiments + detail drawer
+    const expSnap = {
+      ok: true,
+      stale: false,
+      error: null,
+      collectedAt: nowMs,
+      lastAttemptAt: nowMs,
+      durationMs: 120,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali'],
+      generatedAt: '2026-12-21T13:00:00Z',
+      liveDockerAvailable: true,
+      liveDockerContainers: [{ container_name: 'rsi-santa-r1', competition: 'santa-2026', status: 'Up 10m' }],
+      competitions: [
+        {
+          slug: 'santa-2026',
+          title: 'Santa 2026 - Elf Calc',
+          direction: 'minimize',
+          main_best_score: 124177,
+          open_sota_score: 124161,
+          competition_status: 'active',
+          is_expired: false,
+          count: 4,
+          zh_summary: { overview: '精确 1000 题校验持续逼近 baseline' }
+        }
+      ],
+      experiments: [
+        { id: 'e1', competition: 'santa-2026', title: 'Exact 1000 run A', status: 'submitted', cv_score: 124177, cv_scheme: '1000/1000 exact', public_score: 124177, account: 'ghjhit', account_role: 'main', timestamp: '2026-12-21T12:00:00Z', zh_summary: { headline: '全量1000精确验证优化', takeaway: '下降 12 分' } },
+        { id: 'e2', competition: 'santa-2026', title: 'Projected smoke', status: 'completed', cv_score: 124200, cv_scheme: 'projected proxy', account: 'ghjhit', account_role: 'main', timestamp: '2026-12-21T11:00:00Z' },
+        { id: 'e3', competition: 'santa-2026', title: 'Empty failed stub', status: 'failed', account: 'ghjhit', account_role: 'main', timestamp: '2026-12-21T10:00:00Z' }
+      ],
+      accounts: ['ghjhit'],
+      budget: { bytes: 1200, maxBytes: 159744, truncated: false, returnedCount: 3, totalCount: 3 }
+    }
+    const htmlTab2 = panelApp.renderBoardHtml(
+      v1Snap,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS, hideEmpty: true },
+        expandedExpId: 'e1'
+      },
+      nowMs
+    )
+    assert.equal(/\bstyle="/i.test(htmlTab2), false)
+    assert.match(htmlTab2, /全量1000/)
+    assert.match(htmlTab2, /投影分/)
+    assert.match(htmlTab2, /已隐藏 1 条无分空记录 · 显示/)
+    assert.equal(htmlTab2.includes('Empty failed stub'), false)
+    assert.match(htmlTab2, /exp-drawer:e1/)
+    assert.match(htmlTab2, /下降 12 分/)
+
+    // Verify shell.openExternal is preferred in panel/app.js
+    const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf-8')
+    assert.match(appJs, /window\.orca\.shell\.openExternal\(safe\)/)
+
+    // Codex P1 #8 & P2 #13: failed experiments refresh shows stale banner on existing cache; null results snapshot preserves dual-tab chrome
+    const htmlTab2Err = panelApp.renderBoardHtml(
+      v1Snap,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expError: 'SSH timeout',
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS, hideEmpty: true }
+      },
+      nowMs
+    )
+    assert.match(htmlTab2Err, /实验分片刷新失败，展示缓存：SSH timeout/)
+    const htmlBootNull = panelApp.renderBoardHtml(
+      null as unknown as KaggleBoardSnapshot,
+      { ...panelApp.DEFAULT_PREFS, activeTab: 'results', error: 'Connection refused' },
+      nowMs
+    )
+    assert.match(htmlBootNull, /data-action="switch-tab"[\s\S]*?data-tab="experiments"/)
+    assert.match(htmlBootNull, /Connection refused/)
   })
 })
 

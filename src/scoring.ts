@@ -2,14 +2,19 @@ import type {
   AccountBoardResult,
   AccountCompetitionEntry,
   AccountSummaryRow,
+  BaselineOutcome,
   BoardKind,
+  BoardMedalCutoffs,
   BoardMode,
   CloudScoringEntry,
   CompetitionAccountView,
+  CompetitionBoardPartition,
   CompetitionGpuSummary,
   CompetitionOptimizationView,
   CompetitionPhase,
   CompetitionRecord,
+  CvSchemeBucket,
+  CvSchemeClassification,
   DailyQuotaSource,
   DailyQuotaTone,
   DeadlineInfo,
@@ -18,7 +23,9 @@ import type {
   DefaultAccountScope,
   EvaluatedCompetition,
   EvaluatedIterationPoint,
+  ExperimentFilterState,
   ExperimentLedgerEntry,
+  FairRankInfo,
   FilteredBoardSummary,
   FilteredOptimizationSummary,
   FilterState,
@@ -29,18 +36,24 @@ import type {
   KaggleAccount,
   KaggleBoardSnapshot,
   KpiSummary,
+  LiveDockerContainer,
   MedalCounts,
   MedalCutoffLine,
   MedalGapSummary,
   MedalTier,
   MedalTierGap,
+  OpenSotaRecord,
   OptimizationSummarySnapshot,
   OptimizationTrackingSnapshot,
   OrcaItemStatus,
   OrcaItemSummary,
+  PersonalMedalStatus,
   PhaseFilter,
+  PrizeDisplay,
   ResolvedDailyQuota,
+  RsiCompetition,
   RsiDockerContainer,
+  RsiExperiment,
   ScoreDirection,
   SortKey,
   SotaComparison,
@@ -48,6 +61,7 @@ import type {
   SotaStatus,
   StatusBarMode,
   StatusBarSummary,
+  TieClusterInfo,
   TriFilter,
   UiFilterState
 } from './types'
@@ -777,8 +791,22 @@ export function buildAccountView(
   const active = entry[activeBoard]
   const other = entry[otherBoard]
   const rank = active.rank ? active.rank.rank : null
+  const rawRank =
+    active.rank && typeof active.rank.rawRank === 'number' && Number.isFinite(active.rank.rawRank)
+      ? active.rank.rawRank
+      : rank
+  const rankMin =
+    active.rank && typeof active.rank.rankMin === 'number' && Number.isFinite(active.rank.rankMin)
+      ? active.rank.rankMin
+      : null
   const total = active.rank ? active.rank.total : null
   const percent = computePercent(rank, total)
+  const percentMin =
+    active.rank &&
+    typeof active.rank.percentMin === 'number' &&
+    Number.isFinite(active.rank.percentMin)
+      ? active.rank.percentMin
+      : computePercent(rankMin, total)
 
   const tier = active.rank ? medalForRank(active.rank.rank, active.rank.total) : null
   const medal = comp.awardsMedals === true ? (active.medal ?? tier) : null
@@ -798,8 +826,11 @@ export function buildAccountView(
     bestAt: active.bestAt,
     submissionCount: active.submissionCount,
     rank,
+    ...(rawRank !== null && rawRank !== rank ? { rawRank } : {}),
+    ...(rankMin !== null ? { rankMin } : {}),
     total,
     percent,
+    ...(percentMin !== null ? { percentMin } : {}),
     rankSource: active.rank?.source ?? null,
     rankedAt: active.rank?.rankedAt ?? null,
     medal,
@@ -2858,5 +2889,1059 @@ export function buildSotaKpiDisplay(
     mainText,
     subText,
     tooltip
+  }
+}
+
+// ===== v1.0.0 Unified Board Scoring & Presentation Helpers =====
+
+const KAGGLE_SLUG_SAFE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
+
+export const DEFAULT_EXPERIMENT_FILTERS: ExperimentFilterState = {
+  competition: 'all',
+  status: 'all',
+  source: 'all',
+  lifecycle: 'active',
+  account: 'main',
+  search: '',
+  viewMode: 'grouped',
+  hideEmpty: true
+}
+
+export function buildKaggleCompetitionUrl(rawSlug: unknown): string | null {
+  if (typeof rawSlug !== 'string') return null
+  const slug = rawSlug.trim()
+  if (!slug || !KAGGLE_SLUG_SAFE_RE.test(slug)) return null
+  return `https://www.kaggle.com/competitions/${slug}`
+}
+
+export function formatUsdCompact(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return ''
+  if (amount >= 1_000_000) {
+    const m = amount / 1_000_000
+    const s = Number.isInteger(m) ? String(m) : m.toFixed(1).replace(/\.0$/, '')
+    return `$${s}M`
+  }
+  if (amount >= 1_000) {
+    const k = amount / 1_000
+    const s = Number.isInteger(k) ? String(k) : k.toFixed(1).replace(/\.0$/, '')
+    return `$${s}K`
+  }
+  return `$${Math.round(amount)}`
+}
+
+export function normalizePrizeDisplay(comp: {
+  prize?: string | null
+  rewardText?: string | null
+  reward_text?: string | null
+  prizeUsd?: number | null
+  prize_usd?: number | null
+}): PrizeDisplay | null {
+  const usdRaw =
+    typeof comp.prizeUsd === 'number' && Number.isFinite(comp.prizeUsd)
+      ? comp.prizeUsd
+      : typeof comp.prize_usd === 'number' && Number.isFinite(comp.prize_usd)
+        ? comp.prize_usd
+        : null
+  if (usdRaw !== null && usdRaw > 0) {
+    return {
+      kind: 'money',
+      text: formatUsdCompact(usdRaw),
+      usd: usdRaw
+    }
+  }
+  const rawText = (comp.prize || comp.rewardText || comp.reward_text || '').trim()
+  if (!rawText) return null
+  const lower = rawText.toLowerCase()
+  if (lower === 'knowledge' || lower === 'kudos' || lower === 'none' || lower === '0' || lower === '$0') {
+    return null
+  }
+  if (lower === 'swag' || lower.includes('swag')) {
+    return { kind: 'swag', text: 'Swag', usd: null }
+  }
+  const m = rawText.match(/\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kKmM])?/)
+  if (m) {
+    const base = Number(m[1].replace(/,/g, ''))
+    if (Number.isFinite(base) && base > 0) {
+      const unit = (m[2] || '').toLowerCase()
+      const mult = unit === 'm' ? 1_000_000 : unit === 'k' ? 1_000 : 1
+      const usd = base * mult
+      return {
+        kind: 'money',
+        text: formatUsdCompact(usd),
+        usd
+      }
+    }
+  }
+  return null
+}
+
+/** Nonlinear rank progress position: 0% (bottom) -> 100% (top #1). */
+export function pctToBarPos(pct: number | null | undefined): number | null {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return null
+  const clamped = Math.max(0, Math.min(100, pct))
+  return Number((100 * (1 - Math.sqrt(clamped / 100))).toFixed(1))
+}
+
+export function formatTopPctCompact(pct: number | null | undefined): string {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return '—'
+  const c = Math.max(0, Math.min(100, pct))
+  if (c < 1) return `${c.toFixed(2).replace(/0$/, '')}%`
+  if (c < 10) return `${c.toFixed(1)}%`
+  return `${c.toFixed(1).replace(/\.0$/, '')}%`
+}
+
+function formatOutcomeGapPct(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%'
+  if (pct < 0.1) return `${pct.toFixed(2)}%`
+  if (pct < 10) return `${pct.toFixed(1).replace(/\.0$/, '')}%`
+  return `${Math.round(pct)}%`
+}
+
+function normalizeScoreDirection(
+  direction: ScoreDirection | string | null | undefined
+): 'higher' | 'lower' | null {
+  const d = String(direction || '').trim().toLowerCase()
+  if (d === 'lower' || d === 'minimize') return 'lower'
+  if (d === 'higher' || d === 'maximize') return 'higher'
+  return null
+}
+
+function isMinimizeDirection(direction: ScoreDirection | string | null | undefined): boolean {
+  return normalizeScoreDirection(direction) === 'lower'
+}
+
+/**
+ * Plain win/loss baseline outcome for Tab 1 right tile.
+ * Handles unknown direction explicitly (never assumes higher-is-better) and
+ * never shows a red `+` on minimize competitions.
+ */
+export function computeBaselineOutcome(
+  score: number | null | undefined,
+  baseline: number | null | undefined,
+  direction: ScoreDirection | string | null | undefined,
+  opts?: { pendingCount?: number }
+): BaselineOutcome {
+  const pendingCount = Math.max(0, Number(opts?.pendingCount || 0))
+  const hasScore = typeof score === 'number' && Number.isFinite(score)
+  const hasBase = typeof baseline === 'number' && Number.isFinite(baseline)
+
+  if (!hasScore) {
+    if (pendingCount > 0) {
+      return { kind: 'pending', tileMain: '计分中', tileSub: `${pendingCount}单`, gapPct: null, advantageDelta: null }
+    }
+    return { kind: 'none', tileMain: '未出分', tileSub: '暂无提交', gapPct: null, advantageDelta: null }
+  }
+  if (!hasBase) {
+    return { kind: 'none', tileMain: '已出分', tileSub: '无baseline', gapPct: null, advantageDelta: null }
+  }
+
+  const normDir = normalizeScoreDirection(direction)
+  if (!normDir) {
+    return { kind: 'none', tileMain: '已出分', tileSub: '方向未知', gapPct: null, advantageDelta: null }
+  }
+
+  const isLower = normDir === 'lower'
+  const advantage = isLower ? baseline - score : score - baseline
+  const absDiff = Math.abs(advantage)
+
+  if (absDiff <= 1e-12) {
+    return { kind: 'tie', tileMain: '打平', tileSub: '±0', gapPct: 0, advantageDelta: 0 }
+  }
+
+  const denom = Math.abs(baseline)
+  const pct = denom > 1e-12 ? (absDiff / denom) * 100 : null
+  const absDeltaText = formatCompactScore(absDiff)
+
+  if (advantage > 0) {
+    const main = pct !== null && pct >= 0.01 ? `超 +${formatOutcomeGapPct(pct)}` : `超 +${absDeltaText}`
+    const sub = isLower ? `低 ${absDeltaText}` : `+${absDeltaText}`
+    return { kind: 'win', tileMain: main, tileSub: sub, gapPct: pct, advantageDelta: advantage }
+  }
+
+  const isClose = pct !== null ? pct <= 3.0 : false
+  const main =
+    pct !== null && pct >= 0.05
+      ? `差 ${formatOutcomeGapPct(pct)}`
+      : `差 ${absDeltaText}`
+  const sub =
+    pct !== null && pct >= 0.05
+      ? `差 ${absDeltaText}`
+      : isLower
+        ? '越低越好'
+        : `差 ${absDeltaText}`
+  return {
+    kind: isClose ? 'close' : 'gap',
+    tileMain: main,
+    tileSub: sub,
+    gapPct: pct,
+    advantageDelta: advantage
+  }
+}
+
+export function resolveFairRank(
+  account: Pick<
+    CompetitionAccountView,
+    'rank' | 'rawRank' | 'rankMin' | 'total' | 'percent' | 'percentMin' | 'bestScore'
+  > | null | undefined,
+  openSota?: Pick<OpenSotaRecord, 'score' | 'projectedRankMin' | 'projectedTotal' | 'projectedPercent'> | null,
+  fallbackTotal?: number | null
+): FairRankInfo {
+  const normRank =
+    account && typeof account.rank === 'number' && Number.isFinite(account.rank) && account.rank >= 1
+      ? Math.floor(account.rank)
+      : null
+  const rawRank =
+    account && typeof account.rawRank === 'number' && Number.isFinite(account.rawRank) && account.rawRank >= 1
+      ? Math.floor(account.rawRank)
+      : normRank
+  const total =
+    (account && typeof account.total === 'number' && Number.isFinite(account.total) && account.total >= 1
+      ? Math.floor(account.total)
+      : null) ??
+    (openSota && typeof openSota.projectedTotal === 'number' && openSota.projectedTotal >= 1
+      ? Math.floor(openSota.projectedTotal)
+      : null) ??
+    (typeof fallbackTotal === 'number' && Number.isFinite(fallbackTotal) && fallbackTotal >= 1
+      ? Math.floor(fallbackTotal)
+      : null)
+
+  let rankMin: number | null = null
+  if (
+    account &&
+    typeof account.rankMin === 'number' &&
+    Number.isFinite(account.rankMin) &&
+    account.rankMin >= 1 &&
+    (rawRank === null || account.rankMin <= rawRank)
+  ) {
+    rankMin = Math.floor(account.rankMin)
+  } else if (normRank !== null && rawRank !== null && normRank < rawRank) {
+    rankMin = normRank
+  } else if (
+    account &&
+    typeof account.bestScore === 'number' &&
+    Number.isFinite(account.bestScore) &&
+    openSota &&
+    typeof openSota.score === 'number' &&
+    Number.isFinite(openSota.score) &&
+    Math.abs(account.bestScore - openSota.score) <= 1e-6 &&
+    typeof openSota.projectedRankMin === 'number' &&
+    openSota.projectedRankMin >= 1 &&
+    (rawRank === null || openSota.projectedRankMin <= rawRank)
+  ) {
+    rankMin = Math.floor(openSota.projectedRankMin)
+  } else {
+    rankMin = rawRank
+  }
+
+  const rawPercent = computePercent(rawRank, total)
+  const percentMin =
+    account &&
+    typeof account.percentMin === 'number' &&
+    Number.isFinite(account.percentMin) &&
+    rankMin !== null &&
+    account.rankMin === rankMin
+      ? account.percentMin
+      : computePercent(rankMin, total)
+
+  const isTiedCluster = Boolean(rawRank !== null && rankMin !== null && rawRank > rankMin)
+  return {
+    rankMin,
+    rawRank,
+    total,
+    percentMin,
+    rawPercent,
+    isTiedCluster
+  }
+}
+
+/**
+ * Safely resolves fair rank_min from bot:ops native fields on RsiCompetition,
+ * guarding against closed-competition unselected-private mismatch (e.g. enveda 0.4 vs selected 0.364).
+ */
+export function resolveRsiCompetitionFairRank(
+  comp: RsiCompetition,
+  board: 'public' | 'private' = 'public'
+): FairRankInfo {
+  const total =
+    (board === 'private' ? comp.private_medal_cutoffs?.total : comp.medal_cutoffs?.total) ??
+    comp.team_count ??
+    null
+  const rawRank =
+    board === 'private'
+      ? (comp.main_best_private_rank ?? null)
+      : (comp.main_best_public_rank ?? null)
+  const nativeMin =
+    board === 'private'
+      ? (comp.main_best_private_rank_min ?? null)
+      : (comp.main_best_public_rank_min ?? null)
+  const nativePctMin =
+    board === 'private'
+      ? (comp.main_best_private_percent_min ?? null)
+      : (comp.main_best_public_percent_min ?? null)
+
+  // Guard: on closed private board, main_best_private_rank_min may reflect an unselected best private submission
+  // while main_best_private_rank reflects the official selected submission score.
+  let safeRankMin = nativeMin ?? rawRank
+  let isTiedCluster = Boolean(rawRank !== null && nativeMin !== null && rawRank > nativeMin)
+  if (board === 'private' && isTiedCluster) {
+    const privCutoffs = comp.private_medal_cutoffs
+    const mainPriv = comp.main_best_private_score ?? null
+    const cutoffsTiedAtMain =
+      privCutoffs &&
+      mainPriv !== null &&
+      [privCutoffs.gold, privCutoffs.silver, privCutoffs.bronze].filter(
+        (t) => t && t.score !== null && Math.abs(t.score - mainPriv) <= 1e-6
+      ).length >= 2
+    const mainAcct = comp.account_bests?.find((a) => a.account_role === 'main')
+    const scoreMismatch =
+      mainAcct &&
+      typeof mainAcct.best_private_score === 'number' &&
+      mainPriv !== null &&
+      Math.abs(mainAcct.best_private_score - mainPriv) > 1e-6
+    // If rawRank is dramatically worse than nativeMin and cutoffs aren't tied at that score, treat as unselected mismatch rather than a tie cluster.
+    if (scoreMismatch || (!cutoffsTiedAtMain && rawRank !== null && nativeMin !== null && rawRank - nativeMin > 50)) {
+      isTiedCluster = false
+      safeRankMin = rawRank
+    }
+  }
+
+  const rawPercent = computePercent(rawRank, total)
+  const percentMin =
+    safeRankMin === nativeMin && nativePctMin !== null
+      ? nativePctMin
+      : computePercent(safeRankMin, total)
+
+  return {
+    rankMin: safeRankMin,
+    rawRank,
+    total,
+    percentMin,
+    rawPercent,
+    isTiedCluster
+  }
+}
+
+function scoresEqualForTie(a: number, b: number): boolean {
+  const diff = Math.abs(a - b)
+  if (diff <= 1e-6) return true
+  return formatCompactScore(a) === formatCompactScore(b) && diff <= 5e-4 * Math.max(1, Math.abs(b))
+}
+
+export function detectTieCluster(opts: {
+  isOfficialMedal: boolean
+  direction: ScoreDirection | string | null | undefined
+  bestScore: number | null
+  fairRank: FairRankInfo
+  cutoffs: BoardMedalCutoffs | null | undefined
+  openSota?: OpenSotaRecord | null
+}): TieClusterInfo | null {
+  if (!opts.isOfficialMedal || !opts.cutoffs) return null
+  const { cutoffs, bestScore, fairRank } = opts
+  const isLower = isMinimizeDirection(opts.direction)
+  const gScore = cutoffs.gold?.score ?? null
+  const sScore = cutoffs.silver?.score ?? null
+  const bScore = cutoffs.bronze?.score ?? null
+
+  // Case 1: Multiple medal cutoffs share the exact same score (e.g. Novartis 0.71 for Gold/Silver/Bronze)
+  let clusterScore: number | null = null
+  let crossedBoundaryRank: number | null = null
+  if (gScore !== null && sScore !== null && scoresEqualForTie(gScore, sScore)) {
+    clusterScore = sScore
+  } else if (sScore !== null && bScore !== null && scoresEqualForTie(sScore, bScore)) {
+    clusterScore = bScore
+  } else if (
+    fairRank.isTiedCluster &&
+    bestScore !== null &&
+    fairRank.rankMin !== null &&
+    fairRank.rawRank !== null
+  ) {
+    // Case 2: Tie cluster crosses ANY medal boundary (Gold, Silver, or Bronze)
+    for (const tierLine of [cutoffs.gold, cutoffs.silver, cutoffs.bronze]) {
+      if (tierLine && fairRank.rankMin <= tierLine.rank && fairRank.rawRank > tierLine.rank) {
+        clusterScore = bestScore
+        crossedBoundaryRank = tierLine.rank
+        break
+      }
+    }
+  }
+
+  if (clusterScore === null) return null
+
+  const total = fairRank.total ?? cutoffs.total ?? null
+  const startRank =
+    bestScore !== null && scoresEqualForTie(bestScore, clusterScore) && fairRank.rankMin !== null
+      ? fairRank.rankMin
+      : opts.openSota &&
+          scoresEqualForTie(opts.openSota.score, clusterScore) &&
+          opts.openSota.projectedRankMin !== null
+        ? opts.openSota.projectedRankMin
+        : cutoffs.gold && scoresEqualForTie(cutoffs.gold.score, clusterScore)
+          ? cutoffs.gold.rank
+          : cutoffs.silver && scoresEqualForTie(cutoffs.silver.score, clusterScore)
+            ? cutoffs.silver.rank
+            : cutoffs.bronze?.rank ?? null
+
+  const endRank =
+    bestScore !== null && scoresEqualForTie(bestScore, clusterScore) && fairRank.rawRank !== null
+      ? Math.max(fairRank.rawRank, crossedBoundaryRank ?? cutoffs.bronze?.rank ?? fairRank.rawRank)
+      : cutoffs.bronze?.rank ?? startRank
+
+  const startPct = computePercent(startRank, total)
+  const endPct = computePercent(endRank, total)
+  const scoreText = formatCompactScore(clusterScore)
+  const breakNeedText = isLower ? `需<${scoreText}` : `需>${scoreText}`
+  const label =
+    startRank !== null && endRank !== null && endRank > startRank
+      ? `${scoreText} 同分扎堆 #${startRank}~#${endRank}+`
+      : `${scoreText} 同分扎堆`
+
+  return {
+    score: clusterScore,
+    scoreText,
+    startRank,
+    endRank,
+    startPct,
+    endPct,
+    breakNeedText,
+    label
+  }
+}
+
+export function computePersonalMedalStatus(opts: {
+  isOfficialMedal: boolean
+  isClosed: boolean
+  activeBoard?: BoardKind
+  direction: ScoreDirection | string | null | undefined
+  bestScore: number | null
+  fairRank: FairRankInfo
+  cutoffs: BoardMedalCutoffs | null | undefined
+  tieCluster: TieClusterInfo | null
+  pendingCount?: number
+}): PersonalMedalStatus {
+  const { isOfficialMedal, isClosed, bestScore, fairRank, cutoffs, tieCluster } = opts
+  const isFinalPrivate = Boolean(isClosed && opts.activeBoard === 'private')
+  const isClosedPublicFallback = Boolean(isClosed && opts.activeBoard !== 'private')
+  const pendingCount = Math.max(0, Number(opts.pendingCount || 0))
+  const isLower = isMinimizeDirection(opts.direction)
+
+  if (!isOfficialMedal) {
+    if (fairRank.percentMin !== null) {
+      return { kind: 'no-official', text: `⚪ 无官方牌 · Top ${formatTopPctCompact(fairRank.percentMin)}` }
+    }
+    if (bestScore !== null) {
+      return { kind: 'no-official', text: '⚪ 无官方牌 · 已出分' }
+    }
+    return {
+      kind: 'no-official',
+      text: pendingCount > 0 ? '⚪ 无官方牌 · 计分中' : '⚪ 无官方牌 · 未出分'
+    }
+  }
+
+  if (bestScore === null && fairRank.rankMin === null) {
+    return { kind: 'none', text: pendingCount > 0 ? '计分中' : '未出分' }
+  }
+
+  // On closed authoritative Private LB, official award strictly follows rawRank (never upgrade tied #15 into 终榜金牌).
+  if (isFinalPrivate) {
+    const officialRank = fairRank.rawRank ?? fairRank.rankMin
+    const officialTier =
+      officialRank !== null && fairRank.total !== null
+        ? medalForRank(officialRank, fairRank.total)
+        : null
+    const tieInfo =
+      fairRank.isTiedCluster && fairRank.rankMin !== null
+        ? ` (并列#${fairRank.rankMin}·顺位#${officialRank})`
+        : ''
+    if (officialTier === 'gold') return { kind: 'gold', text: `🥇 终榜金牌${tieInfo}` }
+    if (officialTier === 'silver') return { kind: 'silver', text: `🥈 终榜银牌${tieInfo}` }
+    if (officialTier === 'bronze') return { kind: 'bronze', text: `🥉 终榜铜牌${tieInfo}` }
+    return {
+      kind: 'none',
+      text: officialRank !== null ? `终榜无牌 · #${officialRank}` : '终榜无牌'
+    }
+  }
+
+  // Active or public-fallback medal-crossing tie cluster (e.g. Novartis 0.71 or rankMin<=gold<rawRank)
+  if (
+    tieCluster &&
+    bestScore !== null &&
+    scoresEqualForTie(bestScore, tieCluster.score) &&
+    fairRank.isTiedCluster
+  ) {
+    return {
+      kind: 'tie',
+      text: `并列#${fairRank.rankMin} · 顺位#${fairRank.rawRank} (${tieCluster.breakNeedText})`
+    }
+  }
+
+  const effectiveRank = fairRank.rankMin ?? fairRank.rawRank
+  const tier =
+    effectiveRank !== null && fairRank.total !== null
+      ? medalForRank(effectiveRank, fairRank.total)
+      : null
+  const tieSuffix = fairRank.isTiedCluster ? ' (并列)' : ''
+  const pubPrefix = isClosedPublicFallback ? '公榜' : ''
+
+  if (tier === 'gold') {
+    return { kind: 'gold', text: `🥇 ${pubPrefix}金牌位${tieSuffix}` }
+  }
+  if (tier === 'silver') {
+    const gScore = cutoffs?.gold?.score ?? null
+    if (!isClosed && bestScore !== null && gScore !== null) {
+      const gap = isLower ? bestScore - gScore : gScore - bestScore
+      if (gap > 1e-9) {
+        return { kind: 'silver', text: `🥈 银牌位${tieSuffix} · 距🥇差 ${formatCompactScore(gap)}` }
+      }
+    }
+    return { kind: 'silver', text: `🥈 ${pubPrefix}银牌位${tieSuffix}` }
+  }
+  if (tier === 'bronze') {
+    const sScore = cutoffs?.silver?.score ?? null
+    if (!isClosed && bestScore !== null && sScore !== null) {
+      const gap = isLower ? bestScore - sScore : sScore - bestScore
+      if (gap > 1e-9) {
+        return { kind: 'bronze', text: `🥉 铜牌位${tieSuffix} · 距🥈差 ${formatCompactScore(gap)}` }
+      }
+    }
+    return { kind: 'bronze', text: `🥉 ${pubPrefix}铜牌位${tieSuffix}` }
+  }
+
+  // Unmedaled on official medal competition
+  const bLine = cutoffs?.bronze ?? null
+  if (!isClosed && bestScore !== null && bLine) {
+    const gap = isLower ? bestScore - bLine.score : bLine.score - bestScore
+    if (gap > 1e-9) {
+      return { kind: 'none', text: `无牌 · 距🥉差 ${formatCompactScore(gap)}` }
+    }
+  }
+  if (bLine && effectiveRank !== null && effectiveRank > bLine.rank) {
+    return {
+      kind: 'none',
+      text: isClosedPublicFallback
+        ? `公榜无牌 · #${effectiveRank}`
+        : `无牌 · 距🥉差 ${effectiveRank - bLine.rank}名`
+    }
+  }
+  return { kind: 'none', text: isClosedPublicFallback ? '公榜无牌' : '无牌' }
+}
+
+export function partitionCompetitionsForBoard(
+  evaluated: EvaluatedCompetition[]
+): CompetitionBoardPartition {
+  const officialActive: EvaluatedCompetition[] = []
+  const nonMedalActive: EvaluatedCompetition[] = []
+  const closed: EvaluatedCompetition[] = []
+  for (const item of evaluated) {
+    if (item.comp.status === 'closed') {
+      closed.push(item)
+    } else if (item.comp.awardsMedals === true) {
+      officialActive.push(item)
+    } else {
+      nonMedalActive.push(item)
+    }
+  }
+  return { officialActive, nonMedalActive, closed }
+}
+
+// ===== Tab 2 (Experiments): Empty-Score Filtering & CV-Scheme Auto-Grouping =====
+
+function escapeRegExpToken(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function isLiveRunningExperiment(
+  exp: Pick<RsiExperiment, 'status' | 'run_id' | 'competition'>,
+  liveDockers?: LiveDockerContainer[],
+  liveDockerAvailable = false
+): boolean {
+  const st = String(exp.status || '').trim().toLowerCase()
+  if (st === 'failed' || st === 'error' || st === 'canceled' || st === 'cancelled') {
+    return false
+  }
+  if (st === 'running') {
+    if (!liveDockerAvailable) return true
+    if (!liveDockers || liveDockers.length === 0) return false
+  }
+  if (liveDockers && liveDockers.length > 0 && exp.run_id) {
+    const rid = exp.run_id.trim().toLowerCase()
+    if (!rid) return false
+    const tokenRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExpToken(rid)}(?:[^a-z0-9]|$)`)
+    for (const d of liveDockers) {
+      if (d.competition && exp.competition && d.competition !== exp.competition) continue
+      const cname = (d.container_name || '').trim().toLowerCase()
+      if (!cname) continue
+      if (cname === rid || tokenRe.test(cname)) return true
+    }
+  }
+  return false
+}
+
+export function isEmptyScoreExperiment(
+  exp: Pick<
+    RsiExperiment,
+    'status' | 'sota_verdict' | 'cv_score' | 'public_score' | 'private_score' | 'run_id' | 'competition'
+  >,
+  liveDockers?: LiveDockerContainer[],
+  liveDockerAvailable = false
+): boolean {
+  const st = String(exp.status || '').trim().toLowerCase()
+  if (st === 'running' || st === 'pending' || st === 'scoring') return false
+  if (exp.sota_verdict === 'pending') return false
+  if (isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)) return false
+  const hasCv = typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+  const hasPub = typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
+  const hasPriv = typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)
+  return !(hasCv || hasPub || hasPriv)
+}
+
+export function classifyExperimentCvScheme(
+  exp: Pick<
+    RsiExperiment,
+    'competition' | 'cv_score' | 'cv_scheme' | 'public_score' | 'private_score' | 'title' | 'method_summary' | 'details'
+  >
+): CvSchemeClassification {
+  const hasCv = typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+  const hasLb =
+    (typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) ||
+    (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score))
+
+  if (!hasCv) {
+    if (hasLb) {
+      return {
+        key: 'lb_only',
+        badge: '仅LB/无CV',
+        tone: 'none',
+        groupTitle: '仅官方 LB（无 CV）',
+        hint: '以 LB 为准',
+        comparable: true,
+        order: 80
+      }
+    }
+    return {
+      key: 'no_score',
+      badge: '',
+      tone: 'none',
+      groupTitle: '无 CV 且无 LB 空记录',
+      hint: '无分记录',
+      comparable: false,
+      order: 99
+    }
+  }
+
+  const scheme = String(exp.cv_scheme || '').trim()
+  const schemeLow = scheme.toLowerCase()
+  const compLow = String(exp.competition || '').trim().toLowerCase()
+  const useNarrativeFallback = !scheme || schemeLow === 'frozen_eval_metric'
+  const allLow = useNarrativeFallback
+    ? [
+        scheme,
+        exp.title || '',
+        exp.method_summary || '',
+        exp.details?.description || '',
+        exp.details?.notes || ''
+      ]
+        .join(' ')
+        .toLowerCase()
+    : schemeLow
+
+  if (schemeLow.includes('v4-sparse') || (useNarrativeFallback && allLow.includes('v4-sparse'))) {
+    return {
+      key: 'v4_sparse',
+      badge: 'v4-sparse',
+      tone: 'v4',
+      groupTitle: 'v4-sparse-multi',
+      hint: '可互比',
+      comparable: true,
+      order: 10
+    }
+  }
+  if (
+    schemeLow.includes('v2 frozen') ||
+    /\bv2\b.*pointwise/.test(schemeLow) ||
+    (compLow === 'name-that-llm' && /\bv2\b/.test(schemeLow))
+  ) {
+    return {
+      key: 'v2_old',
+      badge: 'v2旧版',
+      tone: 'old',
+      groupTitle: 'v2 旧版考卷',
+      hint: '旧版勿混比',
+      comparable: false,
+      order: 55
+    }
+  }
+  if (
+    schemeLow.includes('selection 540') ||
+    /\b540\b/.test(schemeLow) ||
+    (compLow === 'name-that-llm' && /\b540\b/.test(allLow))
+  ) {
+    return {
+      key: '540_old',
+      badge: '540旧版',
+      tone: 'old',
+      groupTitle: '540 旧版考卷',
+      hint: '旧版勿混比',
+      comparable: false,
+      order: 56
+    }
+  }
+  if (schemeLow.includes('groupkfold')) {
+    return {
+      key: 'groupkfold',
+      badge: 'GroupKFold',
+      tone: 'old',
+      groupTitle: '5-fold GroupKFold',
+      hint: '旧版勿混比',
+      comparable: false,
+      order: 57
+    }
+  }
+  if (schemeLow.includes('3-salt') || schemeLow.includes('3salt') || allLow.includes('3-salt') || allLow.includes('3salt')) {
+    return {
+      key: '3-salt',
+      badge: '3-salt',
+      tone: 'exact',
+      groupTitle: '3-salt 官方校验',
+      hint: '可互比',
+      comparable: true,
+      order: 10
+    }
+  }
+  if (
+    schemeLow.includes('peak_ops') ||
+    schemeLow.includes('e2_q') ||
+    /\be2_q\b/.test(allLow) ||
+    (compLow.includes('quantum') &&
+      typeof exp.cv_score === 'number' &&
+      exp.cv_score > 0 &&
+      exp.cv_score < 5 &&
+      (schemeLow.includes('femoco') || allLow.includes('harvest') || allLow.includes('局部误差')))
+  ) {
+    return {
+      key: 'local_err',
+      badge: '局部误差',
+      tone: 'old',
+      groupTitle: '局部误差（非总分）',
+      hint: '旧版勿混比',
+      comparable: false,
+      order: 60
+    }
+  }
+  if (
+    schemeLow.includes('femoco') ||
+    schemeLow.includes('projected') ||
+    allLow.includes('投影分') ||
+    allLow.includes('stop-loss gate') ||
+    (compLow.includes('quantum') && schemeLow.includes('frozen_eval_metric'))
+  ) {
+    return {
+      key: 'projected',
+      badge: '投影分',
+      tone: 'proxy',
+      groupTitle: '投影估算分',
+      hint: '仅组内互比',
+      comparable: true,
+      order: 30
+    }
+  }
+  if (
+    schemeLow.includes('1000/1000') ||
+    schemeLow.includes('n=1..1000') ||
+    schemeLow.includes('official_1000') ||
+    schemeLow.includes('verify_exact') ||
+    (compLow === 'santa-2026' && (schemeLow.includes('frozen_eval_metric') || allLow.includes('exact=')))
+  ) {
+    return {
+      key: 'exact_1000',
+      badge: '全量1000',
+      tone: 'exact',
+      groupTitle: '全量 1000 题精确校验',
+      hint: '可互比',
+      comparable: true,
+      order: 10
+    }
+  }
+  if (
+    schemeLow.includes('midpoint40') ||
+    allLow.includes('midpoint40') ||
+    allLow.includes('40题') ||
+    (compLow === 'squares-in-squares' && allLow.includes('cv374'))
+  ) {
+    return {
+      key: 'midpoint40',
+      badge: '40题抽样',
+      tone: 'proxy',
+      groupTitle: '40 题抽样代理',
+      hint: '仅组内互比',
+      comparable: true,
+      order: 30
+    }
+  }
+  if (schemeLow.includes('5-scenario') || schemeLow.includes('5 scenario') || allLow.includes('5-scenario')) {
+    return {
+      key: '5-scenario',
+      badge: '5场景',
+      tone: 'exact',
+      groupTitle: '5 场景训练模拟器',
+      hint: '可互比',
+      comparable: true,
+      order: 10
+    }
+  }
+  if (schemeLow.includes('10x30d')) {
+    return {
+      key: 'heldout_10x30d',
+      badge: '10×30d',
+      tone: 'proxy',
+      groupTitle: '10×30d 留出模拟',
+      hint: '仅组内互比',
+      comparable: true,
+      order: 25
+    }
+  }
+  if (schemeLow.includes('v1 selection')) {
+    return {
+      key: 'v1_selection',
+      badge: 'v1 Selection',
+      tone: 'exact',
+      groupTitle: 'v1 Selection',
+      hint: '可互比',
+      comparable: true,
+      order: 15
+    }
+  }
+  if (schemeLow.includes('official selection')) {
+    return {
+      key: 'official_selection',
+      badge: 'official selection',
+      tone: 'exact',
+      groupTitle: 'official selection',
+      hint: '可互比',
+      comparable: true,
+      order: 15
+    }
+  }
+  if (
+    schemeLow.includes('v9_selection') ||
+    schemeLow.includes('v9 holdout') ||
+    allLow.includes('v9_selection_holdout')
+  ) {
+    return {
+      key: 'v9_holdout',
+      badge: 'v9留出',
+      tone: 'v4',
+      groupTitle: 'v9 骨架留出',
+      hint: '仅组内互比',
+      comparable: true,
+      order: 15
+    }
+  }
+  if (schemeLow.includes('np_panel') || allLow.includes('np_panel')) {
+    return {
+      key: 'np_panel',
+      badge: 'np_panel',
+      tone: 'proxy',
+      groupTitle: 'np_panel 面板验证',
+      hint: '仅组内互比',
+      comparable: true,
+      order: 30
+    }
+  }
+  if (schemeLow.includes('explicit_taskpack') || schemeLow.includes('taskpack')) {
+    return {
+      key: 'explicit_taskpack',
+      badge: 'explicit_taskpack',
+      tone: 'exact',
+      groupTitle: 'explicit_taskpack',
+      hint: '可互比',
+      comparable: true,
+      order: 15
+    }
+  }
+  if (scheme) {
+    if (schemeLow.includes('mesa egl')) {
+      return {
+        key: 'mesa_egl',
+        badge: 'Mesa EGL',
+        tone: 'exact',
+        groupTitle: 'Mesa EGL 离线评测',
+        hint: '可互比',
+        comparable: true,
+        order: 15
+      }
+    }
+    if (schemeLow.includes('cross-subject')) {
+      return {
+        key: 'cross_subject',
+        badge: '跨被试CV',
+        tone: 'exact',
+        groupTitle: '跨被试 CV',
+        hint: '可互比',
+        comparable: true,
+        order: 15
+      }
+    }
+    if (schemeLow.includes('10-fold')) {
+      return {
+        key: '10fold',
+        badge: '10-fold',
+        tone: 'exact',
+        groupTitle: '10-fold CV',
+        hint: '可互比',
+        comparable: true,
+        order: 15
+      }
+    }
+    if (schemeLow.includes('smoke') || schemeLow.includes('reject') || schemeLow.includes('audit')) {
+      return {
+        key: 'smoke_audit',
+        badge: '抽样/审计',
+        tone: 'old',
+        groupTitle: '抽样 / 审计口径',
+        hint: '旧版勿混比',
+        comparable: false,
+        order: 65
+      }
+    }
+    const normalizedKey = scheme
+      .toLowerCase()
+      .normalize('NFKC')
+      .replace(/\s+/g, '_')
+      .replace(/[^\p{L}\p{N}_-]+/gu, '')
+      .slice(0, 48)
+    const shortLabel = scheme.replace(/…+$/, '').trim().slice(0, 18) || '其他口径'
+    const key = `custom_${normalizedKey || 'other'}`
+    return {
+      key,
+      badge: shortLabel,
+      tone: 'proxy',
+      groupTitle: shortLabel,
+      hint: '仅组内互比',
+      comparable: true,
+      order: 40
+    }
+  }
+
+  return {
+    key: 'unlabeled',
+    badge: '未标',
+    tone: 'none',
+    groupTitle: '未标口径',
+    hint: '未标口径，请看 LB',
+    comparable: false,
+    order: 70
+  }
+}
+
+export function groupExperimentsByCvScheme(experiments: RsiExperiment[]): CvSchemeBucket[] {
+  const byKey = new Map<string, CvSchemeBucket>()
+  for (const exp of experiments) {
+    const cls = classifyExperimentCvScheme(exp)
+    let bucket = byKey.get(cls.key)
+    if (!bucket) {
+      bucket = { ...cls, experiments: [] }
+      byKey.set(cls.key, bucket)
+    }
+    bucket.experiments.push(exp)
+  }
+  const list = Array.from(byKey.values())
+  list.sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order
+    if (a.experiments.length !== b.experiments.length) {
+      return b.experiments.length - a.experiments.length
+    }
+    return a.key.localeCompare(b.key)
+  })
+  return list
+}
+
+export function filterExperiments(
+  experiments: RsiExperiment[],
+  filters: ExperimentFilterState,
+  compBySlug: Map<string, RsiCompetition>,
+  liveDockers?: LiveDockerContainer[],
+  liveDockerAvailable = false
+): { visible: RsiExperiment[]; hiddenEmptyCount: number; matchedBeforeEmptyHide: number } {
+  const q = (filters.search || '').trim().toLowerCase()
+  const matched: RsiExperiment[] = []
+
+  for (const exp of experiments) {
+    if (filters.competition && filters.competition !== 'all' && exp.competition !== filters.competition) {
+      continue
+    }
+    const comp = compBySlug.get(exp.competition)
+    const isExpired = Boolean(comp?.is_expired || comp?.competition_status === 'closed')
+    if (filters.lifecycle === 'active' && isExpired) continue
+    if (filters.lifecycle === 'expired' && !isExpired) continue
+
+    if (filters.account && filters.account !== 'all') {
+      if (filters.account === 'main') {
+        const role = String(exp.account_role || '').toLowerCase()
+        // Keep main-account submissions AND local unsubmitted runs (account_role='unknown'/empty); exclude test/other accounts.
+        if (role && role !== 'main' && role !== 'unknown') continue
+      } else if (exp.account !== filters.account) {
+        continue
+      }
+    }
+
+    const st = String(exp.status || '').toLowerCase()
+    const isRunning = isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)
+    const isPending = st === 'pending' || st === 'scoring' || exp.sota_verdict === 'pending'
+    const hasLb =
+      (typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) ||
+      (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score))
+
+    if (filters.status && filters.status !== 'all') {
+      if (filters.status === 'running' && !isRunning) continue
+      if (filters.status === 'pending' && !isPending) continue
+      if (filters.status === 'submitted' && !hasLb && st !== 'submitted') continue
+      if (filters.status === 'local' && (hasLb || isRunning || isPending || st === 'failed')) continue
+      if (filters.status === 'failed' && st !== 'failed' && st !== 'error') continue
+    }
+
+    if (filters.source && filters.source !== 'all') {
+      const src = String(exp.source_type || '').toLowerCase()
+      const isAuto = src.includes('rsi') || src.includes('auto') || src.includes('harness') || src.includes('pipeline')
+      if (filters.source === 'auto' && !isAuto) continue
+      if (filters.source === 'manual' && isAuto) continue
+    }
+
+    if (q) {
+      const hay = [
+        exp.competition,
+        comp?.title || exp.competition_title || '',
+        exp.title,
+        exp.run_id || '',
+        exp.cv_scheme || '',
+        exp.method_summary || '',
+        exp.zh_summary?.headline || '',
+        exp.zh_summary?.takeaway || '',
+        exp.account || ''
+      ]
+        .join(' ')
+        .toLowerCase()
+      if (!hay.includes(q)) continue
+    }
+
+    matched.push(exp)
+  }
+
+  let hiddenEmptyCount = 0
+  const visible: RsiExperiment[] = []
+  for (const exp of matched) {
+    const empty = isEmptyScoreExperiment(exp, liveDockers, liveDockerAvailable)
+    if (empty) {
+      if (filters.hideEmpty) {
+        hiddenEmptyCount += 1
+        continue
+      }
+    }
+    visible.push(exp)
+  }
+
+  return {
+    visible,
+    hiddenEmptyCount,
+    matchedBeforeEmptyHide: matched.length
   }
 }

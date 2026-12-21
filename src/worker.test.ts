@@ -26,8 +26,15 @@ import {
 import { DEFAULT_UI_FILTERS, resolveCompetitionDailyQuota } from './scoring'
 import type { KaggleBoardSnapshot } from './types'
 import {
+  enforceExperimentsPayloadBudget,
+  MAX_EXPERIMENTS_SNAPSHOT_BYTES,
+  normalizeRsiExperimentsPayload
+} from './experiments-probe'
+import {
   activateWithDeps,
   BOOT_REFRESH_DELAY_MS,
+  loadPersistedExperimentsSnapshot,
+  savePersistedExperimentsSnapshot,
   DEFAULT_SETTINGS,
   loadPersistedSnapshot,
   loadPersistedUiFilters,
@@ -2206,5 +2213,193 @@ describe('v0.8.6 defaultExecRunner stdin EPIPE guard & fallback resilience', () 
     } finally {
       process.removeListener('uncaughtException', onUncaught)
     }
+  })
+})
+
+describe('v1.0.0 dual-shard caching, <180 KiB payload budgets & kaggle.experimentsSnapshot RPC', () => {
+  test('enforces strict <180 KiB (<=156 KiB) budget on Tab 2 experiments shard while preserving running/pending rows & native rank_min', () => {
+    const rawExps = Array.from({ length: 180 }, (_, i) => ({
+      id: `exp-${i}`,
+      run_id: `run-${i}`,
+      competition: i % 2 === 0 ? 'novartis-breastcancer' : 'santa-2026',
+      competition_title: i % 2 === 0 ? 'Novartis Breast Cancer' : 'Santa 2026',
+      title: `Long experiment title ${i} ${'x'.repeat(80)}`,
+      status: i === 0 ? 'running' : 'submitted',
+      cv_score: 0.7 + i * 0.0001,
+      cv_scheme: '1000/1000 exact',
+      public_score: 0.71,
+      account: 'ghjhit',
+      account_role: 'main',
+      timestamp: `2026-12-21T10:${String(i % 60).padStart(2, '0')}:00Z`,
+      method_summary: `Detailed strategy summary ${'y'.repeat(160)}`,
+      details: { description: 'd'.repeat(200), notes: 'n'.repeat(200) },
+      zh_summary: { headline: `第 ${i} 轮实验`, takeaway: '摘要'.repeat(60), strategy_summary: '策略'.repeat(60) }
+    }))
+    const rawPayload = {
+      generated_at: '2026-12-21T12:00:00Z',
+      live_docker_containers: [{ container_name: 'rsi-santa-r1', competition: 'santa-2026', status: 'Up 5m' }],
+      competitions: [
+        {
+          slug: 'novartis-breastcancer',
+          title: 'Novartis Breast Cancer',
+          direction: 'maximize',
+          prize: '$50,000',
+          prize_usd: 50000,
+          awards_medals: true,
+          main_best_score: 0.71,
+          main_best_public_rank: 692,
+          main_best_public_rank_min: 7,
+          main_best_public_percent_min: 0.2812,
+          count: 90
+        }
+      ],
+      experiments: rawExps,
+      accounts: ['ghjhit']
+    }
+
+    const budgeted = normalizeRsiExperimentsPayload(
+      rawPayload,
+      { collectedAt: 1000, lastAttemptAt: 1000, durationMs: 50, connectedVia: 'gpu3_ali', attemptedTargets: ['gpu3_ali'] },
+      48 * 1024
+    )
+    const bytes = Buffer.byteLength(JSON.stringify(budgeted), 'utf8')
+    assert.ok(bytes <= 48 * 1024, `expected <= 48 KiB, got ${bytes}`)
+    assert.ok(bytes < 180 * 1024)
+    assert.equal(budgeted.liveDockerContainers.length, 1)
+    assert.equal(budgeted.competitions[0].main_best_public_rank_min, 7)
+    assert.equal(budgeted.competitions[0].prize_usd, 50000)
+    assert.ok(budgeted.experiments.some((e) => e.id === 'exp-0'), 'priority running row must be preserved')
+    assert.equal(MAX_EXPERIMENTS_SNAPSHOT_BYTES < 180 * 1024, true)
+  })
+
+  test('persists experiments-v1.json independently and serves kaggle.experimentsSnapshot without bloating kaggle.snapshot', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-v1-dual-'))
+    try {
+      const resultsCachePath = join(tmpDir, 'results-v1.json')
+      const expCachePath = join(tmpDir, 'experiments-v1.json')
+      const filterCachePath = join(tmpDir, 'ui-filters.json')
+
+      const sampleExpSnap = enforceExperimentsPayloadBudget(
+        normalizeRsiExperimentsPayload(
+          {
+            generated_at: '2026-12-21T12:00:00Z',
+            live_docker_containers: [],
+            competitions: [
+              {
+                slug: 'novartis-breastcancer',
+                title: 'Novartis Breast Cancer',
+                direction: 'maximize',
+                prize: '$50,000',
+                prize_usd: 50000,
+                main_best_public_rank: 692,
+                main_best_public_rank_min: 7,
+                count: 1
+              }
+            ],
+            experiments: [
+              { id: 'exp-nv-1', competition: 'novartis-breastcancer', title: 'Cox blend', status: 'submitted', cv_score: 0.651, public_score: 0.71, account: 'ghjhit', account_role: 'main' }
+            ],
+            accounts: ['ghjhit']
+          },
+          { collectedAt: 1700000000000, lastAttemptAt: 1700000000000, durationMs: 42, connectedVia: 'gpu3_ali', attemptedTargets: ['gpu3_ali'] }
+        )
+      )
+      assert.equal(savePersistedExperimentsSnapshot(sampleExpSnap, expCachePath), true)
+      const reloaded = loadPersistedExperimentsSnapshot(expCachePath)
+      assert.ok(reloaded)
+      assert.equal(reloaded?.experiments[0].id, 'exp-nv-1')
+      assert.equal(existsSync(expCachePath), true)
+
+      const runner: CommandExecFn = async () => ({
+        stdout: JSON.stringify({
+          generated_at: '2026-12-21T12:05:00Z',
+          live_docker_containers: [],
+          competitions: [
+            { slug: 'novartis-breastcancer', title: 'Novartis Breast Cancer', direction: 'maximize', main_best_public_rank_min: 7, count: 1 }
+          ],
+          experiments: [
+            { id: 'exp-nv-fresh', competition: 'novartis-breastcancer', title: 'Fresh run', status: 'submitted', cv_score: 0.66, public_score: 0.71, account: 'ghjhit', account_role: 'main' }
+          ],
+          accounts: ['ghjhit']
+        }),
+        stderr: ''
+      })
+
+      const host = mockHost({
+        capabilities: [{ kind: 'settings:own' }],
+        settings: { sshHosts: 'gpu3_ali' }
+      })
+      const worker = await mountWorker(
+        {
+          default: (orca) =>
+            activateWithDeps(orca, {
+              runner,
+              now: () => 1700000001000,
+              disableBackgroundPolling: true,
+              filterCachePath,
+              snapshotCachePath: resultsCachePath,
+              experimentsCachePath: expCachePath
+            })
+        },
+        { host }
+      )
+      try {
+        const cachedResp = (await worker.request('kaggle.experimentsSnapshot', { force: false })) as {
+          experiments: Array<{ id: string }>
+        }
+        assert.equal(cachedResp.experiments[0].id, 'exp-nv-1')
+
+        const freshResp = (await worker.request('kaggle.experimentsSnapshot', { force: true })) as {
+          ok: boolean
+          experiments: Array<{ id: string }>
+          budget: { bytes: number }
+        }
+        assert.equal(freshResp.ok, true)
+        assert.equal(freshResp.experiments[0].id, 'exp-nv-fresh')
+        assert.ok(freshResp.budget.bytes < 180 * 1024)
+        assert.ok(worker.posts.some((p) => p.event === 'kaggle.experimentsUpdated'))
+      } finally {
+        await worker.deactivate()
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  test('Codex P1 #1 & P2 #9: fail-closed IPC budget bounds oversized Docker metadata and preserves truncation counts across reloads', () => {
+    const bloatedPayload = {
+      generated_at: '2026-12-21T12:00:00Z',
+      live_docker_containers: [
+        { container_name: 'rsi-giant', competition: 'santa-2026', status: 'Up 1m', round: 'R'.repeat(220_000) }
+      ],
+      competitions: Array.from({ length: 10 }, (_, i) => ({
+        slug: `comp-${i}`,
+        title: `Comp ${i}`,
+        direction: 'maximize',
+        count: 5
+      })),
+      experiments: Array.from({ length: 30 }, (_, i) => ({
+        id: `exp-${i}`,
+        competition: 'comp-0',
+        title: `Exp ${i} ${'z'.repeat(120)}`,
+        status: 'submitted',
+        cv_score: 0.8
+      })),
+      accounts: ['ghjhit']
+    }
+    const first = normalizeRsiExperimentsPayload(
+      bloatedPayload,
+      { collectedAt: 1000, lastAttemptAt: 1000, durationMs: 20, connectedVia: 'gpu3_ali', attemptedTargets: ['gpu3_ali'] },
+      6 * 1024
+    )
+    const firstBytes = Buffer.byteLength(JSON.stringify(first), 'utf8')
+    assert.ok(firstBytes <= 6 * 1024, `expected fail-closed <= 6 KiB, got ${firstBytes}`)
+    assert.equal(first.budget.truncated, true)
+    assert.equal(first.budget.totalCount, 30)
+
+    // Reapplying budget (as on disk reload) MUST preserve truncated=true and original totalCount=30
+    const reloaded = enforceExperimentsPayloadBudget(first, MAX_EXPERIMENTS_SNAPSHOT_BYTES)
+    assert.equal(reloaded.budget.truncated, true)
+    assert.equal(reloaded.budget.totalCount, 30)
   })
 })

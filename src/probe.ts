@@ -61,7 +61,7 @@ const INACTIVE_DISPATCH_STATES = new Set([
   'done'
 ])
 
-export const MAX_SNAPSHOT_BYTES = 216 * 1024
+export const MAX_SNAPSHOT_BYTES = 160 * 1024
 export const PRIMARY_SSH_CONNECT_TIMEOUT_MAX_SEC = 6
 export const FALLBACK_SSH_CONNECT_TIMEOUT_MAX_SEC = 4
 
@@ -372,13 +372,18 @@ export function buildRemoteReadOnlyPythonScript(
     '        best = max((r for r in pool if r["rank"] == best_rank),',
     '                   key=lambda r: (snap_time(r), r["total"]))',
     '        for cell in cells:',
-    '            cell["rank"] = {',
+    '            orig_rk = cell.get("rank")',
+    '            orig_raw = orig_rk.get("rawRank") if (orig_rk and type(orig_rk.get("rawRank")) is int) else (orig_rk["rank"] if (orig_rk and type(orig_rk.get("rank")) is int) else None)',
+    '            next_rk = {',
     '                "rank": best["rank"],',
     '                "total": best["total"],',
     '                "score": best.get("score"),',
     '                "rankedAt": best.get("rankedAt"),',
     '                "source": "same_score_best"',
     '            }',
+    '            if orig_raw is not None and orig_raw > best["rank"]:',
+    '                next_rk["rawRank"] = orig_raw',
+    '            cell["rank"] = next_rk',
     '',
     'def compute_leader(lb_row, rows):',
     '    if not lb_row or lb_row.get("status") not in ("complete", "incomplete"):',
@@ -866,16 +871,48 @@ export function buildRemoteReadOnlyPythonScript(
     '        info["resetEvidenceUrl"] = url',
     '    return info',
     '',
-    'def project_score(score, direction, lb_row, sorted_scores):',
-    '    if not lb_row or lb_row.get("status") != "complete" or direction not in ("higher", "lower") or not sorted_scores:',
+    'def project_score(score, direction, lb_row, sorted_scores, lb_rows=None):',
+    '    if not lb_row or direction not in ("higher", "lower"):',
     '        return None',
-    '    val = decimal.Decimal(str(score))',
-    '    left = bisect.bisect_left(sorted_scores, val)',
-    '    right = bisect.bisect_right(sorted_scores, val)',
-    '    better = (len(sorted_scores) - right) if direction == "higher" else left',
-    '    rank_min = better + 1',
-    '    total = len(sorted_scores)',
-    '    return (rank_min, total, (rank_min / (total + 1)) * 100.0)',
+    '    lb_status = lb_row.get("status")',
+    '    if lb_status == "complete" and sorted_scores:',
+    '        val = decimal.Decimal(str(score))',
+    '        left = bisect.bisect_left(sorted_scores, val)',
+    '        right = bisect.bisect_right(sorted_scores, val)',
+    '        better = (len(sorted_scores) - right) if direction == "higher" else left',
+    '        rank_min = better + 1',
+    '        total = len(sorted_scores)',
+    '        return (rank_min, total, (rank_min / (total + 1)) * 100.0)',
+    '    if lb_status == "incomplete" and lb_rows:',
+    '        total = lb_row.get("total")',
+    '        if type(total) is not int or total < 1:',
+    '            return None',
+    '        parsed = []',
+    '        for row in lb_rows:',
+    '            rk = row.get("rank")',
+    '            if type(rk) is not int or rk < 1:',
+    '                continue',
+    '            try:',
+    '                sc_d = decimal.Decimal(str(row.get("score", "")).strip())',
+    '                if sc_d.is_finite():',
+    '                    parsed.append((rk, sc_d))',
+    '            except Exception:',
+    '                continue',
+    '        if not parsed:',
+    '            return None',
+    '        parsed.sort(key=lambda x: x[0])',
+    '        val = decimal.Decimal(str(score))',
+    '        tail = parsed[-1][1]',
+    '        if (direction == "lower" and val > tail) or (direction == "higher" and val < tail):',
+    '            return None',
+    '        better = 0',
+    '        for r_rk, r_sc in parsed:',
+    '            if (r_sc < val) if direction == "lower" else (r_sc > val):',
+    '                better += 1',
+    '            else:',
+    '                rank_min = min(total, max(r_rk, better + 1))',
+    '                return (rank_min, total, (rank_min / (total + 1)) * 100.0)',
+    '    return None',
     '',
     'def build_board_iterations(scored_subs, direction, rk_obj, effective_score, lb_row, sorted_scores, boundary_best=None, max_points=MAX_ITERATION_POINTS):',
     '    ordered = sorted(',
@@ -1575,7 +1612,7 @@ export function buildRemoteReadOnlyPythonScript(
     '        normalize_tied_ranks(pub_cells)',
     '        for b_name, bucket in (("public", pub_cells), ("private", priv_cells)):',
     '            lb_entry = lb_map.get((slug, b_name))',
-    '            lb_row, _, sorted_scores = lb_entry if lb_entry else (None, [], [])',
+    '            lb_row, lb_rows, sorted_scores = lb_entry if lb_entry else (None, [], [])',
     '            lb_for_proj = lb_row',
     '            if b_name == "private" and status == "closed" and lb_row:',
     '                if not is_final_snapshot(lb_row.get("captured_at"), deadline_dt, as_of):',
@@ -1583,6 +1620,13 @@ export function buildRemoteReadOnlyPythonScript(
     '            b_boundary = pub_boundary if b_name == "public" else None',
     '            for aid, cell in bucket.items():',
     '                rk = cell.get("rank")',
+    '                # Strictly require verified official rank.score (never project unselected private submissions when ranks.score is absent)',
+    '                if rk and is_finite_num(rk.get("score")) and direction in ("higher", "lower"):',
+    '                    rk_sc = float(rk["score"])',
+    '                    proj_rk = project_score(rk_sc, direction, lb_for_proj, sorted_scores, lb_rows)',
+    '                    if proj_rk and proj_rk[0] <= rk["rank"]:',
+    '                        rk["rankMin"] = proj_rk[0]',
+    '                        rk["percentMin"] = round(proj_rk[2], 4)',
     '                tier = medal_for_rank(rk["rank"], rk["total"]) if rk else None',
     '                cell["medal"] = tier if awards_medals is True else None',
     '                cell["unofficialMedal"] = tier if awards_medals is False else None',
@@ -1630,11 +1674,13 @@ export function buildRemoteReadOnlyPythonScript(
     '        for b_name in ("public", "private"):',
     '            lb_entry = lb_map.get((slug, b_name))',
     '            lb_row, lb_rows, sorted_scores = lb_entry if lb_entry else (None, [], [])',
+    '            lb_for_sota = None',
     '            if lb_row:',
     '                allow_lb = True',
     '                if b_name == "private" and status == "closed":',
     '                    allow_lb = is_final_snapshot(lb_row.get("captured_at"), deadline_dt, as_of)',
     '                if allow_lb:',
+    '                    lb_for_sota = lb_row',
     '                    leaders[b_name] = compute_leader(lb_row, lb_rows)',
     '                    medal_cutoffs[b_name] = compute_medal_cutoffs(lb_row, lb_rows)',
     '            boundary_best = pub_boundary if b_name == "public" else None',
@@ -1657,7 +1703,7 @@ export function buildRemoteReadOnlyPythonScript(
     '                    details = json.loads(best_c.get("details_json") or "{}")',
     '                except Exception:',
     '                    details = {}',
-    '                proj = project_score(best_c["score"], direction, lb_row, sorted_scores)',
+    '                proj = project_score(best_c["score"], direction, lb_for_sota, sorted_scores, lb_rows)',
     '                open_sota[b_name] = {',
     '                    "board": b_name,',
     '                    "score": float(best_c["score"]),',
@@ -1673,7 +1719,7 @@ export function buildRemoteReadOnlyPythonScript(
     '            else:',
     '                ub = ubench_map.get((slug, b_name))',
     '                if ub and is_finite_num(ub.get("score")):',
-    '                    proj = project_score(ub["score"], direction, lb_row, sorted_scores)',
+    '                    proj = project_score(ub["score"], direction, lb_for_sota, sorted_scores, lb_rows)',
     '                    open_sota[b_name] = {',
     '                        "board": b_name,',
     '                        "score": float(ub["score"]),',
@@ -1688,7 +1734,18 @@ export function buildRemoteReadOnlyPythonScript(
     '                    }',
     '',
     '        g_pairs = slug_groups.get(slug, [])',
-    '        competitions.append({',
+    '        for b_name, bucket in (("public", pub_cells), ("private", priv_cells)):',
+    '            os_rec = open_sota.get(b_name)',
+    '            if os_rec and is_finite_num(os_rec.get("score")) and type(os_rec.get("projectedRankMin")) is int:',
+    '                os_sk = score_key(os_rec["score"])',
+    '                for cell in bucket.values():',
+    '                    rk = cell.get("rank")',
+    '                    if rk and rk.get("rankMin") is None and is_finite_num(rk.get("score")):',
+    '                        if score_key(rk["score"]) == os_sk and os_rec["projectedRankMin"] <= rk["rank"]:',
+    '                            rk["rankMin"] = os_rec["projectedRankMin"]',
+    '                            if is_finite_num(os_rec.get("projectedPercent")):',
+    '                                rk["percentMin"] = round(float(os_rec["projectedPercent"]), 4)',
+    '        comp_obj = {',
     '            "slug": slug,',
     '            "title": item.get("title") or slug,',
     '            "url": f"https://www.kaggle.com/competitions/{slug}",',
@@ -1706,7 +1763,17 @@ export function buildRemoteReadOnlyPythonScript(
     '            "leader": leaders,',
     '            "medalCutoffs": medal_cutoffs,',
     '            "lastUpdatedAt": latest_ts',
-    '        })',
+    '        }',
+    '        raw_prize = compact_text(item.get("prize"), 48)',
+    '        raw_reward = compact_text(item.get("reward_text"), 48)',
+    '        raw_prize_usd = item.get("prize_usd")',
+    '        if raw_prize:',
+    '            comp_obj["prize"] = raw_prize',
+    '        if raw_reward and raw_reward != raw_prize:',
+    '            comp_obj["rewardText"] = raw_reward',
+    '        if is_finite_num(raw_prize_usd) and float(raw_prize_usd) >= 0:',
+    '            comp_obj["prizeUsd"] = float(raw_prize_usd)',
+    '        competitions.append(comp_obj)',
     '        if round_info:',
     '            competitions[-1]["roundInfo"] = round_info',
     '        daily_quota = build_daily_quota(',
@@ -2440,7 +2507,7 @@ export function enforceSnapshotPayloadBudget(
   }
   if (byteSize(clone) <= maxBytes) return clone
 
-  // Stage 6: Last resort — drop closed-competition iteration arrays while preserving all active data & dailyQuota
+  // Stage 6: Drop closed-competition iteration arrays while preserving all active data & dailyQuota
   for (const comp of clone.competitions) {
     if (comp.status !== 'closed') continue
     for (const acc of Object.values(comp.accounts)) {
@@ -2448,7 +2515,97 @@ export function enforceSnapshotPayloadBudget(
       delete acc.private.iterations
     }
   }
-  return clone
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 7: Drop active test-account iteration arrays & trim non-primary active iterations
+  for (const comp of clone.competitions) {
+    if (comp.status === 'closed') continue
+    for (const acc of Object.values(comp.accounts)) {
+      if (acc.isTest) {
+        delete acc.public.iterations
+        delete acc.private.iterations
+      }
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 8: Compact closed-competition secondary metadata (test accounts without medals/ranks, closed non-medal cutoffs)
+  for (const comp of clone.competitions) {
+    if (comp.status !== 'closed') continue
+    for (const [aid, acc] of Object.entries(comp.accounts)) {
+      if (acc.isTest && !acc.public.medal && !acc.private.medal) {
+        delete comp.accounts[aid]
+      }
+    }
+    if (comp.awardsMedals !== true && comp.medalCutoffs) {
+      comp.medalCutoffs = { public: null, private: null }
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Stage 9: Trim active iteration series to first + recent 6 (then 3, then 0)
+  for (const maxKeep of [6, 3, 0]) {
+    for (const comp of clone.competitions) {
+      for (const acc of Object.values(comp.accounts)) {
+        for (const board of [acc.public, acc.private]) {
+          if (!board.iterations) continue
+          if (maxKeep === 0) {
+            delete board.iterations
+          } else if (board.iterations.length > maxKeep + 1) {
+            board.iterations = [board.iterations[0], ...board.iterations.slice(-maxKeep)]
+          }
+        }
+      }
+    }
+    if (byteSize(clone) <= maxBytes) return clone
+  }
+
+  // Stage 10 (fail-closed ceiling): drop closed competitions & secondary optimization fields if still oversized
+  if (clone.error && clone.error.length > 512) {
+    clone.error = truncateText(clone.error, 512)
+  }
+  clone.competitions = clone.competitions.filter((c) => c.status !== 'closed')
+  if (byteSize(clone) <= maxBytes) return clone
+
+  if (clone.optimization) {
+    if (clone.optimization.ledger) clone.optimization.ledger = { ok: true, bySlug: {} }
+    if (clone.optimization.rsiDockerContainers) {
+      clone.optimization.rsiDockerContainers = clone.optimization.rsiDockerContainers.slice(0, 8)
+    }
+    if (clone.optimization.gpuPool) {
+      clone.optimization.gpuPool.leases = clone.optimization.gpuPool.leases.slice(0, 16)
+      clone.optimization.gpuPool.unmatchedLeases = clone.optimization.gpuPool.unmatchedLeases.slice(0, 8)
+    }
+    if (clone.optimization.orcaItems) {
+      clone.optimization.orcaItems.items = clone.optimization.orcaItems.items.slice(0, 16)
+    }
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  while (clone.competitions.length > 0 && byteSize(clone) > maxBytes) {
+    clone.competitions.pop()
+  }
+  if (byteSize(clone) <= maxBytes) return clone
+
+  // Absolute fail-closed fallback: minimal bounded error snapshot (strictly <= maxBytes)
+  return {
+    ok: false,
+    stale: false,
+    error: `Snapshot exceeded strict IPC budget (${maxBytes} bytes).`,
+    collectedAt: clone.collectedAt,
+    lastAttemptAt: clone.lastAttemptAt,
+    durationMs: clone.durationMs,
+    connectedVia: clone.connectedVia,
+    attemptedTargets: clone.attemptedTargets.slice(0, 4),
+    dashboardUrl: clone.dashboardUrl,
+    refreshIntervalSec: clone.refreshIntervalSec,
+    dbLastRefreshAt: clone.dbLastRefreshAt,
+    workspaceUser: clone.workspaceUser,
+    privateAvailable: false,
+    accounts: [],
+    groups: [],
+    competitions: []
+  }
 }
 
 export async function collectKaggleSnapshot(

@@ -6,9 +6,24 @@
   const CARD_FLASH_DURATION_MS = 1600
   const PREFS_STORAGE_KEY = 'krb_ui_prefs_v4'
   const LEGACY_V3_PREFS_KEY = 'krb_ui_prefs_v3'
+  const ACTIVE_TAB_STORAGE_KEY = 'krb_active_tab_v1'
+  const EXP_FILTERS_STORAGE_KEY = 'krb_exp_filters_v1'
   const SNAPSHOT_CACHE_STORAGE_KEY = 'krb_snapshot_cache_v1'
+  const EXPERIMENTS_CACHE_STORAGE_KEY = 'krb_experiments_cache_v1'
   const SNAPSHOT_CACHE_MAX_CHARS = 280000
   const SCORE_EPS = 1e-12
+  const KAGGLE_SLUG_SAFE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
+
+  const DEFAULT_EXP_FILTERS = {
+    competition: 'all',
+    status: 'all',
+    source: 'all',
+    lifecycle: 'active',
+    account: 'main',
+    search: '',
+    viewMode: 'grouped',
+    hideEmpty: true
+  }
 
   const MEDAL_PRIORITY = { gold: 0, silver: 1, bronze: 2 }
   const MEDAL_EMOJI = { gold: '🥇', silver: '🥈', bronze: '🥉' }
@@ -56,6 +71,109 @@
     const trimmed = raw.trim()
     if (!/^https?:\/\/[^\s<>"']+$/i.test(trimmed)) return null
     return trimmed
+  }
+
+  function buildKaggleCompetitionUrl(rawSlug) {
+    if (typeof rawSlug !== 'string') return null
+    const slug = rawSlug.trim()
+    if (!slug || !KAGGLE_SLUG_SAFE_RE.test(slug)) return null
+    return `https://www.kaggle.com/competitions/${slug}`
+  }
+
+  function loadActiveTab(storage) {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return 'results'
+    try {
+      const raw = store.getItem(ACTIVE_TAB_STORAGE_KEY)
+      return raw === 'experiments' ? 'experiments' : 'results'
+    } catch {
+      return 'results'
+    }
+  }
+
+  function saveActiveTab(tab, storage) {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return
+    try {
+      store.setItem(ACTIVE_TAB_STORAGE_KEY, tab === 'experiments' ? 'experiments' : 'results')
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function normalizeExpFilters(raw) {
+    if (!raw || typeof raw !== 'object') return { ...DEFAULT_EXP_FILTERS }
+    const lifecycle =
+      raw.lifecycle === 'active' || raw.lifecycle === 'expired' || raw.lifecycle === 'all'
+        ? raw.lifecycle
+        : DEFAULT_EXP_FILTERS.lifecycle
+    const viewMode = raw.viewMode === 'timeline' ? 'timeline' : 'grouped'
+    return {
+      competition: typeof raw.competition === 'string' && raw.competition ? raw.competition : 'all',
+      status: typeof raw.status === 'string' && raw.status ? raw.status : 'all',
+      source: typeof raw.source === 'string' && raw.source ? raw.source : 'all',
+      lifecycle,
+      account: typeof raw.account === 'string' && raw.account ? raw.account : 'main',
+      search: typeof raw.search === 'string' ? raw.search.slice(0, 128) : '',
+      viewMode,
+      hideEmpty: raw.hideEmpty === undefined ? true : Boolean(raw.hideEmpty)
+    }
+  }
+
+  function loadExpFilters(storage) {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return { ...DEFAULT_EXP_FILTERS }
+    try {
+      const raw = store.getItem(EXP_FILTERS_STORAGE_KEY)
+      if (!raw) return { ...DEFAULT_EXP_FILTERS }
+      return normalizeExpFilters(JSON.parse(raw))
+    } catch {
+      return { ...DEFAULT_EXP_FILTERS }
+    }
+  }
+
+  function saveExpFilters(filters, storage) {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return
+    try {
+      store.setItem(EXP_FILTERS_STORAGE_KEY, JSON.stringify(normalizeExpFilters(filters)))
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function isUsableExperimentsSnapshot(raw) {
+    if (!raw || typeof raw !== 'object') return false
+    if (typeof raw.collectedAt !== 'number' || !Number.isFinite(raw.collectedAt)) return false
+    if (!Array.isArray(raw.competitions) || !Array.isArray(raw.experiments)) return false
+    return raw.ok === true || raw.experiments.length > 0 || raw.competitions.length > 0
+  }
+
+  function loadCachedExperimentsSnapshot(storage) {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return null
+    try {
+      const raw = store.getItem(EXPERIMENTS_CACHE_STORAGE_KEY)
+      if (!raw || raw.length > SNAPSHOT_CACHE_MAX_CHARS) return null
+      const parsed = JSON.parse(raw)
+      return isUsableExperimentsSnapshot(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
+  function saveCachedExperimentsSnapshot(snapshot, storage) {
+    if (!isUsableExperimentsSnapshot(snapshot)) return false
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return false
+    try {
+      const serialized = JSON.stringify(snapshot)
+      if (serialized.length > SNAPSHOT_CACHE_MAX_CHARS) return false
+      store.setItem(EXPERIMENTS_CACHE_STORAGE_KEY, serialized)
+      return true
+    } catch {
+      return false
+    }
   }
 
   // v0.8.2: round / leaderboard-reset badge (1:1 with kaggle_dashboard RoundResetUI.roundBadgeLabel)
@@ -1040,8 +1158,22 @@
       rank: null
     }
     const rank = active.rank ? active.rank.rank : null
+    const rawRank =
+      active.rank && typeof active.rank.rawRank === 'number' && Number.isFinite(active.rank.rawRank)
+        ? active.rank.rawRank
+        : rank
+    const rankMin =
+      active.rank && typeof active.rank.rankMin === 'number' && Number.isFinite(active.rank.rankMin)
+        ? active.rank.rankMin
+        : null
     const total = active.rank ? active.rank.total : null
     const percent = computePercent(rank, total)
+    const percentMin =
+      active.rank &&
+      typeof active.rank.percentMin === 'number' &&
+      Number.isFinite(active.rank.percentMin)
+        ? active.rank.percentMin
+        : computePercent(rankMin, total)
     const tier = active.rank ? medalForRank(active.rank.rank, active.rank.total) : null
     const medal = comp.awardsMedals === true ? active.medal || tier : null
     const unofficialMedal = comp.awardsMedals === false ? active.unofficialMedal || tier : null
@@ -1058,8 +1190,11 @@
       bestAt: active.bestAt,
       submissionCount: active.submissionCount || 0,
       rank,
+      rawRank,
+      rankMin,
       total,
       percent,
+      percentMin,
       rankSource: (active.rank && active.rank.source) || null,
       rankedAt: (active.rank && active.rank.rankedAt) || null,
       medal,
@@ -2266,9 +2401,610 @@
     return false
   }
 
-  function renderTopbar(snap, uiState, hasFilterDot) {
-    const loading = Boolean(uiState && uiState.loading)
-    const advOpen = Boolean(uiState && uiState.advancedOpen)
+  // ===== v1.0.0 Unified Board Helpers (1:1 parity with src/scoring.ts) =====
+
+  function formatUsdCompact(amount) {
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return ''
+    if (amount >= 1000000) {
+      const m = amount / 1000000
+      const s = Number.isInteger(m) ? String(m) : m.toFixed(1).replace(/\.0$/, '')
+      return `$${s}M`
+    }
+    if (amount >= 1000) {
+      const k = amount / 1000
+      const s = Number.isInteger(k) ? String(k) : k.toFixed(1).replace(/\.0$/, '')
+      return `$${s}K`
+    }
+    return `$${Math.round(amount)}`
+  }
+
+  function normalizePrizeDisplay(comp) {
+    if (!comp || typeof comp !== 'object') return null
+    const usdRaw =
+      typeof comp.prizeUsd === 'number' && Number.isFinite(comp.prizeUsd)
+        ? comp.prizeUsd
+        : typeof comp.prize_usd === 'number' && Number.isFinite(comp.prize_usd)
+          ? comp.prize_usd
+          : null
+    if (usdRaw !== null && usdRaw > 0) {
+      return { kind: 'money', text: formatUsdCompact(usdRaw), usd: usdRaw }
+    }
+    const rawText = String(comp.prize || comp.rewardText || comp.reward_text || '').trim()
+    if (!rawText) return null
+    const lower = rawText.toLowerCase()
+    if (lower === 'knowledge' || lower === 'kudos' || lower === 'none' || lower === '0' || lower === '$0') {
+      return null
+    }
+    if (lower === 'swag' || lower.includes('swag')) {
+      return { kind: 'swag', text: 'Swag', usd: null }
+    }
+    const m = rawText.match(/\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kKmM])?/)
+    if (m) {
+      const base = Number(m[1].replace(/,/g, ''))
+      if (Number.isFinite(base) && base > 0) {
+        const unit = (m[2] || '').toLowerCase()
+        const mult = unit === 'm' ? 1000000 : unit === 'k' ? 1000 : 1
+        const usd = base * mult
+        return { kind: 'money', text: formatUsdCompact(usd), usd }
+      }
+    }
+    return null
+  }
+
+  function pctToBarPos(pct) {
+    if (typeof pct !== 'number' || !Number.isFinite(pct)) return null
+    const c = Math.max(0, Math.min(100, pct))
+    return Number((100 * (1 - Math.sqrt(c / 100))).toFixed(1))
+  }
+
+  function formatTopPctCompact(pct) {
+    if (typeof pct !== 'number' || !Number.isFinite(pct)) return '—'
+    const c = Math.max(0, Math.min(100, pct))
+    if (c < 1) return `${c.toFixed(2).replace(/0$/, '')}%`
+    if (c < 10) return `${c.toFixed(1)}%`
+    return `${c.toFixed(1).replace(/\.0$/, '')}%`
+  }
+
+  function formatOutcomeGapPct(pct) {
+    if (!Number.isFinite(pct) || pct <= 0) return '0%'
+    if (pct < 0.1) return `${pct.toFixed(2)}%`
+    if (pct < 10) return `${pct.toFixed(1).replace(/\.0$/, '')}%`
+    return `${Math.round(pct)}%`
+  }
+
+  function normalizeScoreDirection(direction) {
+    const d = String(direction || '').trim().toLowerCase()
+    if (d === 'lower' || d === 'minimize') return 'lower'
+    if (d === 'higher' || d === 'maximize') return 'higher'
+    return null
+  }
+
+  function isMinimizeDirection(direction) {
+    return normalizeScoreDirection(direction) === 'lower'
+  }
+
+  function computeBaselineOutcome(score, baseline, direction, opts) {
+    const pendingCount = Math.max(0, Number((opts && opts.pendingCount) || 0))
+    const hasScore = typeof score === 'number' && Number.isFinite(score)
+    const hasBase = typeof baseline === 'number' && Number.isFinite(baseline)
+    if (!hasScore) {
+      if (pendingCount > 0) {
+        return { kind: 'pending', tileMain: '计分中', tileSub: `${pendingCount}单`, gapPct: null, advantageDelta: null }
+      }
+      return { kind: 'none', tileMain: '未出分', tileSub: '暂无提交', gapPct: null, advantageDelta: null }
+    }
+    if (!hasBase) {
+      return { kind: 'none', tileMain: '已出分', tileSub: '无baseline', gapPct: null, advantageDelta: null }
+    }
+    const normDir = normalizeScoreDirection(direction)
+    if (!normDir) {
+      return { kind: 'none', tileMain: '已出分', tileSub: '方向未知', gapPct: null, advantageDelta: null }
+    }
+    const isLower = normDir === 'lower'
+    const advantage = isLower ? baseline - score : score - baseline
+    const absDiff = Math.abs(advantage)
+    if (absDiff <= SCORE_EPS) {
+      return { kind: 'tie', tileMain: '打平', tileSub: '±0', gapPct: 0, advantageDelta: 0 }
+    }
+    const denom = Math.abs(baseline)
+    const pct = denom > 1e-12 ? (absDiff / denom) * 100 : null
+    const absDeltaText = formatCompactScore(absDiff)
+    if (advantage > 0) {
+      const main = pct !== null && pct >= 0.01 ? `超 +${formatOutcomeGapPct(pct)}` : `超 +${absDeltaText}`
+      const sub = isLower ? `低 ${absDeltaText}` : `+${absDeltaText}`
+      return { kind: 'win', tileMain: main, tileSub: sub, gapPct: pct, advantageDelta: advantage }
+    }
+    const isClose = pct !== null ? pct <= 3.0 : false
+    const main = pct !== null && pct >= 0.05 ? `差 ${formatOutcomeGapPct(pct)}` : `差 ${absDeltaText}`
+    const sub = pct !== null && pct >= 0.05 ? `差 ${absDeltaText}` : isLower ? '越低越好' : `差 ${absDeltaText}`
+    return {
+      kind: isClose ? 'close' : 'gap',
+      tileMain: main,
+      tileSub: sub,
+      gapPct: pct,
+      advantageDelta: advantage
+    }
+  }
+
+  function resolveFairRank(account, openSota, fallbackTotal) {
+    const normRank =
+      account && typeof account.rank === 'number' && Number.isFinite(account.rank) && account.rank >= 1
+        ? Math.floor(account.rank)
+        : null
+    const rawRank =
+      account && typeof account.rawRank === 'number' && Number.isFinite(account.rawRank) && account.rawRank >= 1
+        ? Math.floor(account.rawRank)
+        : normRank
+    const total =
+      (account && typeof account.total === 'number' && Number.isFinite(account.total) && account.total >= 1
+        ? Math.floor(account.total)
+        : null) ??
+      (openSota && typeof openSota.projectedTotal === 'number' && openSota.projectedTotal >= 1
+        ? Math.floor(openSota.projectedTotal)
+        : null) ??
+      (typeof fallbackTotal === 'number' && Number.isFinite(fallbackTotal) && fallbackTotal >= 1
+        ? Math.floor(fallbackTotal)
+        : null)
+    let rankMin = null
+    if (
+      account &&
+      typeof account.rankMin === 'number' &&
+      Number.isFinite(account.rankMin) &&
+      account.rankMin >= 1 &&
+      (rawRank === null || account.rankMin <= rawRank)
+    ) {
+      rankMin = Math.floor(account.rankMin)
+    } else if (normRank !== null && rawRank !== null && normRank < rawRank) {
+      rankMin = normRank
+    } else if (
+      account &&
+      typeof account.bestScore === 'number' &&
+      Number.isFinite(account.bestScore) &&
+      openSota &&
+      typeof openSota.score === 'number' &&
+      Number.isFinite(openSota.score) &&
+      Math.abs(account.bestScore - openSota.score) <= 1e-6 &&
+      typeof openSota.projectedRankMin === 'number' &&
+      openSota.projectedRankMin >= 1 &&
+      (rawRank === null || openSota.projectedRankMin <= rawRank)
+    ) {
+      rankMin = Math.floor(openSota.projectedRankMin)
+    } else {
+      rankMin = rawRank
+    }
+    const rawPercent = computePercent(rawRank, total)
+    const percentMin =
+      account &&
+      typeof account.percentMin === 'number' &&
+      Number.isFinite(account.percentMin) &&
+      rankMin !== null &&
+      account.rankMin === rankMin
+        ? account.percentMin
+        : computePercent(rankMin, total)
+    const isTiedCluster = Boolean(rawRank !== null && rankMin !== null && rawRank > rankMin)
+    return { rankMin, rawRank, total, percentMin, rawPercent, isTiedCluster }
+  }
+
+  function scoresEqualForTie(a, b) {
+    const diff = Math.abs(a - b)
+    if (diff <= 1e-6) return true
+    return formatCompactScore(a) === formatCompactScore(b) && diff <= 5e-4 * Math.max(1, Math.abs(b))
+  }
+
+  function detectTieCluster(opts) {
+    if (!opts || !opts.isOfficialMedal || !opts.cutoffs) return null
+    const { cutoffs, bestScore, fairRank } = opts
+    const isLower = isMinimizeDirection(opts.direction)
+    const gScore = cutoffs.gold && typeof cutoffs.gold.score === 'number' ? cutoffs.gold.score : null
+    const sScore = cutoffs.silver && typeof cutoffs.silver.score === 'number' ? cutoffs.silver.score : null
+    const bScore = cutoffs.bronze && typeof cutoffs.bronze.score === 'number' ? cutoffs.bronze.score : null
+    let clusterScore = null
+    let crossedBoundaryRank = null
+    if (gScore !== null && sScore !== null && scoresEqualForTie(gScore, sScore)) {
+      clusterScore = sScore
+    } else if (sScore !== null && bScore !== null && scoresEqualForTie(sScore, bScore)) {
+      clusterScore = bScore
+    } else if (
+      fairRank &&
+      fairRank.isTiedCluster &&
+      bestScore !== null &&
+      fairRank.rankMin !== null &&
+      fairRank.rawRank !== null
+    ) {
+      for (const tierLine of [cutoffs.gold, cutoffs.silver, cutoffs.bronze]) {
+        if (tierLine && fairRank.rankMin <= tierLine.rank && fairRank.rawRank > tierLine.rank) {
+          clusterScore = bestScore
+          crossedBoundaryRank = tierLine.rank
+          break
+        }
+      }
+    }
+    if (clusterScore === null) return null
+    const total = (fairRank && fairRank.total) || cutoffs.total || null
+    const startRank =
+      bestScore !== null && scoresEqualForTie(bestScore, clusterScore) && fairRank && fairRank.rankMin !== null
+        ? fairRank.rankMin
+        : opts.openSota &&
+            scoresEqualForTie(opts.openSota.score, clusterScore) &&
+            opts.openSota.projectedRankMin != null
+          ? opts.openSota.projectedRankMin
+          : cutoffs.gold && scoresEqualForTie(cutoffs.gold.score, clusterScore)
+            ? cutoffs.gold.rank
+            : cutoffs.silver && scoresEqualForTie(cutoffs.silver.score, clusterScore)
+              ? cutoffs.silver.rank
+              : cutoffs.bronze
+                ? cutoffs.bronze.rank
+                : null
+    const endRank =
+      bestScore !== null && scoresEqualForTie(bestScore, clusterScore) && fairRank && fairRank.rawRank !== null
+        ? Math.max(fairRank.rawRank, crossedBoundaryRank || (cutoffs.bronze && cutoffs.bronze.rank) || fairRank.rawRank)
+        : (cutoffs.bronze && cutoffs.bronze.rank) || startRank
+    const startPct = computePercent(startRank, total)
+    const endPct = computePercent(endRank, total)
+    const scoreText = formatCompactScore(clusterScore)
+    const breakNeedText = isLower ? `需<${scoreText}` : `需>${scoreText}`
+    const label =
+      startRank !== null && endRank !== null && endRank > startRank
+        ? `${scoreText} 同分扎堆 #${startRank}~#${endRank}+`
+        : `${scoreText} 同分扎堆`
+    return { score: clusterScore, scoreText, startRank, endRank, startPct, endPct, breakNeedText, label }
+  }
+
+  function computePersonalMedalStatus(opts) {
+    const { isOfficialMedal, isClosed, activeBoard, bestScore, fairRank, cutoffs, tieCluster } = opts
+    const isFinalPrivate = Boolean(isClosed && activeBoard === 'private')
+    const isClosedPublicFallback = Boolean(isClosed && activeBoard !== 'private')
+    const pendingCount = Math.max(0, Number(opts.pendingCount || 0))
+    const isLower = isMinimizeDirection(opts.direction)
+    if (!isOfficialMedal) {
+      if (fairRank && fairRank.percentMin !== null) {
+        return { kind: 'no-official', text: `⚪ 无官方牌 · Top ${formatTopPctCompact(fairRank.percentMin)}` }
+      }
+      if (bestScore !== null) return { kind: 'no-official', text: '⚪ 无官方牌 · 已出分' }
+      return { kind: 'no-official', text: pendingCount > 0 ? '⚪ 无官方牌 · 计分中' : '⚪ 无官方牌 · 未出分' }
+    }
+    if (bestScore === null && (!fairRank || fairRank.rankMin === null)) {
+      return { kind: 'none', text: pendingCount > 0 ? '计分中' : '未出分' }
+    }
+    if (isFinalPrivate) {
+      const officialRank = (fairRank && (fairRank.rawRank ?? fairRank.rankMin)) || null
+      const officialTier =
+        officialRank !== null && fairRank && fairRank.total !== null
+          ? medalForRank(officialRank, fairRank.total)
+          : null
+      const tieInfo =
+        fairRank && fairRank.isTiedCluster && fairRank.rankMin !== null
+          ? ` (并列#${fairRank.rankMin}·顺位#${officialRank})`
+          : ''
+      if (officialTier === 'gold') return { kind: 'gold', text: `🥇 终榜金牌${tieInfo}` }
+      if (officialTier === 'silver') return { kind: 'silver', text: `🥈 终榜银牌${tieInfo}` }
+      if (officialTier === 'bronze') return { kind: 'bronze', text: `🥉 终榜铜牌${tieInfo}` }
+      return {
+        kind: 'none',
+        text: officialRank !== null ? `终榜无牌 · #${officialRank}` : '终榜无牌'
+      }
+    }
+    if (
+      tieCluster &&
+      bestScore !== null &&
+      scoresEqualForTie(bestScore, tieCluster.score) &&
+      fairRank &&
+      fairRank.isTiedCluster
+    ) {
+      return {
+        kind: 'tie',
+        text: `并列#${fairRank.rankMin} · 顺位#${fairRank.rawRank} (${tieCluster.breakNeedText})`
+      }
+    }
+    const effectiveRank = (fairRank && (fairRank.rankMin ?? fairRank.rawRank)) || null
+    const tier =
+      effectiveRank !== null && fairRank && fairRank.total !== null
+        ? medalForRank(effectiveRank, fairRank.total)
+        : null
+    const tieSuffix = fairRank && fairRank.isTiedCluster ? ' (并列)' : ''
+    const pubPrefix = isClosedPublicFallback ? '公榜' : ''
+    if (tier === 'gold') return { kind: 'gold', text: `🥇 ${pubPrefix}金牌位${tieSuffix}` }
+    if (tier === 'silver') {
+      const gScore = cutoffs && cutoffs.gold ? cutoffs.gold.score : null
+      if (!isClosed && bestScore !== null && gScore !== null) {
+        const gap = isLower ? bestScore - gScore : gScore - bestScore
+        if (gap > 1e-9) return { kind: 'silver', text: `🥈 银牌位${tieSuffix} · 距🥇差 ${formatCompactScore(gap)}` }
+      }
+      return { kind: 'silver', text: `🥈 ${pubPrefix}银牌位${tieSuffix}` }
+    }
+    if (tier === 'bronze') {
+      const sScore = cutoffs && cutoffs.silver ? cutoffs.silver.score : null
+      if (!isClosed && bestScore !== null && sScore !== null) {
+        const gap = isLower ? bestScore - sScore : sScore - bestScore
+        if (gap > 1e-9) return { kind: 'bronze', text: `🥉 铜牌位${tieSuffix} · 距🥈差 ${formatCompactScore(gap)}` }
+      }
+      return { kind: 'bronze', text: `🥉 ${pubPrefix}铜牌位${tieSuffix}` }
+    }
+    const bLine = cutoffs && cutoffs.bronze ? cutoffs.bronze : null
+    if (!isClosed && bestScore !== null && bLine) {
+      const gap = isLower ? bestScore - bLine.score : bLine.score - bestScore
+      if (gap > 1e-9) return { kind: 'none', text: `无牌 · 距🥉差 ${formatCompactScore(gap)}` }
+    }
+    if (bLine && effectiveRank !== null && effectiveRank > bLine.rank) {
+      return {
+        kind: 'none',
+        text: isClosedPublicFallback
+          ? `公榜无牌 · #${effectiveRank}`
+          : `无牌 · 距🥉差 ${effectiveRank - bLine.rank}名`
+      }
+    }
+    return { kind: 'none', text: isClosedPublicFallback ? '公榜无牌' : '无牌' }
+  }
+
+  function partitionCompetitionsForBoard(evaluated) {
+    const officialActive = []
+    const nonMedalActive = []
+    const closed = []
+    for (const item of evaluated || []) {
+      if (item.comp.status === 'closed') closed.push(item)
+      else if (item.comp.awardsMedals === true) officialActive.push(item)
+      else nonMedalActive.push(item)
+    }
+    return { officialActive, nonMedalActive, closed }
+  }
+
+  function escapeRegExpToken(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  }
+
+  function isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable) {
+    const st = String((exp && exp.status) || '').trim().toLowerCase()
+    if (st === 'failed' || st === 'error' || st === 'canceled' || st === 'cancelled') return false
+    if (st === 'running') {
+      if (!liveDockerAvailable) return true
+      if (!Array.isArray(liveDockers) || liveDockers.length === 0) return false
+    }
+    if (Array.isArray(liveDockers) && liveDockers.length > 0 && exp && exp.run_id) {
+      const rid = String(exp.run_id).trim().toLowerCase()
+      if (!rid) return false
+      const tokenRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExpToken(rid)}(?:[^a-z0-9]|$)`)
+      for (const d of liveDockers) {
+        if (d && d.competition && exp.competition && d.competition !== exp.competition) continue
+        const cname = String((d && d.container_name) || '').trim().toLowerCase()
+        if (!cname) continue
+        if (cname === rid || tokenRe.test(cname)) return true
+      }
+    }
+    return false
+  }
+
+  function isEmptyScoreExperiment(exp, liveDockers, liveDockerAvailable) {
+    if (!exp) return true
+    const st = String(exp.status || '').trim().toLowerCase()
+    if (st === 'running' || st === 'pending' || st === 'scoring') return false
+    if (exp.sota_verdict === 'pending') return false
+    if (isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)) return false
+    const hasCv = typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+    const hasPub = typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
+    const hasPriv = typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)
+    return !(hasCv || hasPub || hasPriv)
+  }
+
+  function classifyExperimentCvScheme(exp) {
+    const hasCv = exp && typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+    const hasLb =
+      exp &&
+      ((typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) ||
+        (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)))
+    if (!hasCv) {
+      if (hasLb) {
+        return { key: 'lb_only', badge: '仅LB/无CV', tone: 'none', groupTitle: '仅官方 LB（无 CV）', hint: '以 LB 为准', comparable: true, order: 80 }
+      }
+      return { key: 'no_score', badge: '', tone: 'none', groupTitle: '无 CV 且无 LB 空记录', hint: '无分记录', comparable: false, order: 99 }
+    }
+    const scheme = String(exp.cv_scheme || '').trim()
+    const schemeLow = scheme.toLowerCase()
+    const compLow = String(exp.competition || '').trim().toLowerCase()
+    const useNarrativeFallback = !scheme || schemeLow === 'frozen_eval_metric'
+    const allLow = useNarrativeFallback
+      ? [
+          scheme,
+          exp.title || '',
+          exp.method_summary || '',
+          (exp.details && exp.details.description) || '',
+          (exp.details && exp.details.notes) || ''
+        ]
+          .join(' ')
+          .toLowerCase()
+      : schemeLow
+    if (schemeLow.includes('v4-sparse') || (useNarrativeFallback && allLow.includes('v4-sparse'))) {
+      return { key: 'v4_sparse', badge: 'v4-sparse', tone: 'v4', groupTitle: 'v4-sparse-multi', hint: '可互比', comparable: true, order: 10 }
+    }
+    if (schemeLow.includes('v2 frozen') || /\bv2\b.*pointwise/.test(schemeLow) || (compLow === 'name-that-llm' && /\bv2\b/.test(schemeLow))) {
+      return { key: 'v2_old', badge: 'v2旧版', tone: 'old', groupTitle: 'v2 旧版考卷', hint: '旧版勿混比', comparable: false, order: 55 }
+    }
+    if (schemeLow.includes('selection 540') || /\b540\b/.test(schemeLow) || (compLow === 'name-that-llm' && /\b540\b/.test(allLow))) {
+      return { key: '540_old', badge: '540旧版', tone: 'old', groupTitle: '540 旧版考卷', hint: '旧版勿混比', comparable: false, order: 56 }
+    }
+    if (schemeLow.includes('groupkfold')) {
+      return { key: 'groupkfold', badge: 'GroupKFold', tone: 'old', groupTitle: '5-fold GroupKFold', hint: '旧版勿混比', comparable: false, order: 57 }
+    }
+    if (schemeLow.includes('3-salt') || schemeLow.includes('3salt') || allLow.includes('3-salt') || allLow.includes('3salt')) {
+      return { key: '3-salt', badge: '3-salt', tone: 'exact', groupTitle: '3-salt 官方校验', hint: '可互比', comparable: true, order: 10 }
+    }
+    if (
+      schemeLow.includes('peak_ops') ||
+      schemeLow.includes('e2_q') ||
+      /\be2_q\b/.test(allLow) ||
+      (compLow.includes('quantum') &&
+        typeof exp.cv_score === 'number' &&
+        exp.cv_score > 0 &&
+        exp.cv_score < 5 &&
+        (schemeLow.includes('femoco') || allLow.includes('harvest') || allLow.includes('局部误差')))
+    ) {
+      return { key: 'local_err', badge: '局部误差', tone: 'old', groupTitle: '局部误差（非总分）', hint: '旧版勿混比', comparable: false, order: 60 }
+    }
+    if (
+      schemeLow.includes('femoco') ||
+      schemeLow.includes('projected') ||
+      allLow.includes('投影分') ||
+      allLow.includes('stop-loss gate') ||
+      (compLow.includes('quantum') && schemeLow.includes('frozen_eval_metric'))
+    ) {
+      return { key: 'projected', badge: '投影分', tone: 'proxy', groupTitle: '投影估算分', hint: '仅组内互比', comparable: true, order: 30 }
+    }
+    if (
+      schemeLow.includes('1000/1000') ||
+      schemeLow.includes('n=1..1000') ||
+      schemeLow.includes('official_1000') ||
+      schemeLow.includes('verify_exact') ||
+      (compLow === 'santa-2026' && (schemeLow.includes('frozen_eval_metric') || allLow.includes('exact=')))
+    ) {
+      return { key: 'exact_1000', badge: '全量1000', tone: 'exact', groupTitle: '全量 1000 题精确校验', hint: '可互比', comparable: true, order: 10 }
+    }
+    if (
+      schemeLow.includes('midpoint40') ||
+      allLow.includes('midpoint40') ||
+      allLow.includes('40题') ||
+      (compLow === 'squares-in-squares' && allLow.includes('cv374'))
+    ) {
+      return { key: 'midpoint40', badge: '40题抽样', tone: 'proxy', groupTitle: '40 题抽样代理', hint: '仅组内互比', comparable: true, order: 30 }
+    }
+    if (schemeLow.includes('5-scenario') || schemeLow.includes('5 scenario') || allLow.includes('5-scenario')) {
+      return { key: '5-scenario', badge: '5场景', tone: 'exact', groupTitle: '5 场景训练模拟器', hint: '可互比', comparable: true, order: 10 }
+    }
+    if (schemeLow.includes('10x30d')) {
+      return { key: 'heldout_10x30d', badge: '10×30d', tone: 'proxy', groupTitle: '10×30d 留出模拟', hint: '仅组内互比', comparable: true, order: 25 }
+    }
+    if (schemeLow.includes('v1 selection')) {
+      return { key: 'v1_selection', badge: 'v1 Selection', tone: 'exact', groupTitle: 'v1 Selection', hint: '可互比', comparable: true, order: 15 }
+    }
+    if (schemeLow.includes('official selection')) {
+      return { key: 'official_selection', badge: 'official selection', tone: 'exact', groupTitle: 'official selection', hint: '可互比', comparable: true, order: 15 }
+    }
+    if (schemeLow.includes('v9_selection') || schemeLow.includes('v9 holdout') || allLow.includes('v9_selection_holdout')) {
+      return { key: 'v9_holdout', badge: 'v9留出', tone: 'v4', groupTitle: 'v9 骨架留出', hint: '仅组内互比', comparable: true, order: 15 }
+    }
+    if (schemeLow.includes('np_panel') || allLow.includes('np_panel')) {
+      return { key: 'np_panel', badge: 'np_panel', tone: 'proxy', groupTitle: 'np_panel 面板验证', hint: '仅组内互比', comparable: true, order: 30 }
+    }
+    if (schemeLow.includes('explicit_taskpack') || schemeLow.includes('taskpack')) {
+      return { key: 'explicit_taskpack', badge: 'explicit_taskpack', tone: 'exact', groupTitle: 'explicit_taskpack', hint: '可互比', comparable: true, order: 15 }
+    }
+    if (scheme) {
+      if (schemeLow.includes('mesa egl')) return { key: 'mesa_egl', badge: 'Mesa EGL', tone: 'exact', groupTitle: 'Mesa EGL 离线评测', hint: '可互比', comparable: true, order: 15 }
+      if (schemeLow.includes('cross-subject')) return { key: 'cross_subject', badge: '跨被试CV', tone: 'exact', groupTitle: '跨被试 CV', hint: '可互比', comparable: true, order: 15 }
+      if (schemeLow.includes('10-fold')) return { key: '10fold', badge: '10-fold', tone: 'exact', groupTitle: '10-fold CV', hint: '可互比', comparable: true, order: 15 }
+      if (schemeLow.includes('smoke') || schemeLow.includes('reject') || schemeLow.includes('audit')) {
+        return { key: 'smoke_audit', badge: '抽样/审计', tone: 'old', groupTitle: '抽样 / 审计口径', hint: '旧版勿混比', comparable: false, order: 65 }
+      }
+      const normalizedKey = scheme
+        .toLowerCase()
+        .normalize('NFKC')
+        .replace(/\s+/g, '_')
+        .replace(/[^\p{L}\p{N}_-]+/gu, '')
+        .slice(0, 48)
+      const shortLabel = scheme.replace(/…+$/, '').trim().slice(0, 18) || '其他口径'
+      const key = `custom_${normalizedKey || 'other'}`
+      return { key, badge: shortLabel, tone: 'proxy', groupTitle: shortLabel, hint: '仅组内互比', comparable: true, order: 40 }
+    }
+    return { key: 'unlabeled', badge: '未标', tone: 'none', groupTitle: '未标口径', hint: '未标口径，请看 LB', comparable: false, order: 70 }
+  }
+
+  function groupExperimentsByCvScheme(experiments) {
+    const byKey = new Map()
+    for (const exp of experiments || []) {
+      const cls = classifyExperimentCvScheme(exp)
+      let bucket = byKey.get(cls.key)
+      if (!bucket) {
+        bucket = { ...cls, experiments: [] }
+        byKey.set(cls.key, bucket)
+      }
+      bucket.experiments.push(exp)
+    }
+    const list = Array.from(byKey.values())
+    list.sort((a, b) => {
+      if (a.order !== b.order) return a.order - b.order
+      if (a.experiments.length !== b.experiments.length) return b.experiments.length - a.experiments.length
+      return a.key.localeCompare(b.key)
+    })
+    return list
+  }
+
+  function filterExperiments(experiments, filters, compBySlug, liveDockers, liveDockerAvailable) {
+    const f = normalizeExpFilters(filters)
+    const q = (f.search || '').trim().toLowerCase()
+    const matched = []
+    for (const exp of experiments || []) {
+      if (f.competition !== 'all' && exp.competition !== f.competition) continue
+      const comp = compBySlug.get(exp.competition)
+      const isExpired = Boolean(comp && (comp.is_expired || comp.competition_status === 'closed'))
+      if (f.lifecycle === 'active' && isExpired) continue
+      if (f.lifecycle === 'expired' && !isExpired) continue
+      if (f.account !== 'all') {
+        if (f.account === 'main') {
+          const role = String(exp.account_role || '').toLowerCase()
+          if (role && role !== 'main' && role !== 'unknown') continue
+        } else if (exp.account !== f.account) {
+          continue
+        }
+      }
+      const st = String(exp.status || '').toLowerCase()
+      const isRunning = isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)
+      const isPending = st === 'pending' || st === 'scoring' || exp.sota_verdict === 'pending'
+      const hasLb =
+        (typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) ||
+        (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score))
+      if (f.status !== 'all') {
+        if (f.status === 'running' && !isRunning) continue
+        if (f.status === 'pending' && !isPending) continue
+        if (f.status === 'submitted' && !hasLb && st !== 'submitted') continue
+        if (f.status === 'local' && (hasLb || isRunning || isPending || st === 'failed')) continue
+        if (f.status === 'failed' && st !== 'failed' && st !== 'error') continue
+      }
+      if (f.source !== 'all') {
+        const src = String(exp.source_type || '').toLowerCase()
+        const isAuto = src.includes('rsi') || src.includes('auto') || src.includes('harness') || src.includes('pipeline')
+        if (f.source === 'auto' && !isAuto) continue
+        if (f.source === 'manual' && isAuto) continue
+      }
+      if (q) {
+        const hay = [
+          exp.competition,
+          (comp && comp.title) || exp.competition_title || '',
+          exp.title || '',
+          exp.run_id || '',
+          exp.cv_scheme || '',
+          exp.method_summary || '',
+          (exp.zh_summary && exp.zh_summary.headline) || '',
+          (exp.zh_summary && exp.zh_summary.takeaway) || '',
+          exp.account || ''
+        ]
+          .join(' ')
+          .toLowerCase()
+        if (!hay.includes(q)) continue
+      }
+      matched.push(exp)
+    }
+    let hiddenEmptyCount = 0
+    const visible = []
+    for (const exp of matched) {
+      if (isEmptyScoreExperiment(exp, liveDockers, liveDockerAvailable)) {
+        if (f.hideEmpty) {
+          hiddenEmptyCount += 1
+          continue
+        }
+      }
+      visible.push(exp)
+    }
+    return { visible, hiddenEmptyCount, matchedBeforeEmptyHide: matched.length }
+  }
+
+  function renderTopbar(snap, uiState, hasFilterDot, expBadgeCount) {
+    const activeTab = (uiState && uiState.activeTab) === 'experiments' ? 'experiments' : 'results'
+    const loading =
+      activeTab === 'experiments'
+        ? Boolean(uiState && uiState.expLoading)
+        : Boolean(uiState && uiState.loading)
+    const advOpen =
+      activeTab === 'experiments'
+        ? Boolean(uiState && uiState.expFilterOpen)
+        : Boolean(uiState && uiState.advancedOpen)
     const via = snap && snap.connectedVia ? snap.connectedVia : 'SSH'
     let dotClass = 'is-ok'
     let statusLabel = `SSH · ${via}`
@@ -2293,11 +3029,12 @@
     }
     const connTooltip = tooltipParts.join(' · ')
     const dashUrl = snap ? safeHttpUrl(snap.dashboardUrl) : null
+    const liveExpBadge = typeof expBadgeCount === 'number' && expBadgeCount > 0 ? expBadgeCount : 0
 
     return `
       <header class="krb-topbar" data-morph-key="topbar">
         <div class="krb-brand">
-          <span class="krb-brand-title">Kaggle 成绩</span>
+          <span class="krb-brand-title">Kaggle · RSI 看板</span>
           <span class="krb-conn-dot ${dotClass}" title="${escapeHtml(connTooltip)}" aria-label="${escapeHtml(connTooltip)}"></span>
           ${
             dashUrl
@@ -2311,7 +3048,7 @@
             class="krb-filter-btn${advOpen ? ' is-open' : ''}${hasFilterDot ? ' has-active' : ''}"
             data-action="toggle-advanced"
             aria-expanded="${advOpen ? 'true' : 'false'}"
-            title="展开/收起搜索、账号、分组与排序筛选"
+            title="展开/收起筛选"
           >
             ${hasFilterDot ? '<span class="krb-filter-dot" aria-hidden="true"></span>' : ''}
             <span>筛选</span>
@@ -2320,7 +3057,7 @@
             type="button"
             class="krb-icon-btn is-icon-only"
             data-action="refresh"
-            title="强制刷新 SSH 只读快照 (${escapeHtml(syncClock)})"
+            title="强制刷新当前标签只读快照 (${escapeHtml(syncClock)})"
             aria-label="刷新快照"
             ${loading ? ' disabled' : ''}
           >
@@ -2328,6 +3065,27 @@
           </button>
         </div>
       </header>
+      <nav class="krb-main-tabs" role="tablist" aria-label="看板视图切换" data-morph-key="main-tabs">
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${activeTab === 'results' ? 'true' : 'false'}"
+          class="krb-main-tab${activeTab === 'results' ? ' is-active' : ''}"
+          data-action="switch-tab"
+          data-tab="results"
+        >榜单成绩</button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${activeTab === 'experiments' ? 'true' : 'false'}"
+          class="krb-main-tab${activeTab === 'experiments' ? ' is-active' : ''}"
+          data-action="switch-tab"
+          data-tab="experiments"
+        >
+          <span>实验过程</span>
+          ${liveExpBadge > 0 ? `<span class="krb-tab-live-badge" title="当前有 ${liveExpBadge} 个在跑容器或计分中提交">${liveExpBadge}</span>` : ''}
+        </button>
+      </nav>
     `
   }
 
@@ -2550,7 +3308,7 @@
     }
   }
 
-  function renderKpiStrip(snap, kpi, activeAccountId, defaultRes, optIndex, optSummary, uiState) {
+  function renderKpiStrip(snap, kpi, activeAccountId, defaultRes, optIndex, optSummary, uiState, evaluated) {
     const accounts = (snap && snap.accounts) || []
     const om = kpi.officialMedals
     const pm = kpi.primaryOfficialMedals || om
@@ -2576,27 +3334,35 @@
           ? pm
           : om
 
-    const medalValHtml =
-      `<span class="krb-m-num${displayMedals.gold > 0 ? ' is-gold' : ''}">${displayMedals.gold}金</span>` +
-      `<span class="krb-m-num${displayMedals.silver > 0 ? ' is-silver' : ''}">${displayMedals.silver}银</span>` +
-      `<span class="krb-m-num${displayMedals.bronze > 0 ? ' is-bronze' : ''}">${displayMedals.bronze}铜</span>`
-
-    let medalSubText = ''
+    let medalScopeShort = '仅主号'
     if (isExplicitOtherSingle) {
-      medalSubText = `账号 ${formatAccountShortName(activeAcctObj ? activeAcctObj.name : activeAccountId, 11)}`
+      medalScopeShort = formatAccountShortName(activeAcctObj ? activeAcctObj.name : activeAccountId, 10)
     } else if (activeAccountId === 'all') {
-      medalSubText = primary ? `全部 · 主 ${pm.gold}金${pm.silver}银${pm.bronze}铜` : '全部账号'
+      medalScopeShort = '全账号'
     } else if (activeAccountId === 'non-test') {
-      medalSubText = primary ? `非测试 · 主 ${pm.gold}金${pm.silver}银${pm.bronze}铜` : '全部非测试'
+      medalScopeShort = '非测试'
     } else if (primary) {
-      medalSubText = `主账号 ${formatAccountShortName(primary.name, 10)}`
-    } else {
-      medalSubText = `等值 ${kpi.unofficialMedals.gold}金 ${kpi.unofficialMedals.silver}银 ${kpi.unofficialMedals.bronze}铜`
+      medalScopeShort = `主账号 ${formatAccountShortName(primary.name, 9)}`
     }
 
     const medalTitle =
       `主账号官方 ${pm.gold}金 ${pm.silver}银 ${pm.bronze}铜（等值 ${pum.gold}金 ${pum.silver}银 ${pum.bronze}铜）` +
       `｜全账号官方 ${ovm.gold}金 ${ovm.silver}银 ${ovm.bronze}铜（等值 ${ovum.gold}金 ${ovum.silver}银 ${ovum.bronze}铜）`
+
+    // Count active official-medal competitions & beat/tie within them for crisp 1-line summary
+    let officialActiveCount = 0
+    let officialBeat = 0
+    let officialTie = 0
+    for (const ev of evaluated || []) {
+      if (ev.comp.status !== 'closed' && ev.comp.awardsMedals === true) {
+        officialActiveCount += 1
+        const focusSota = isExplicitOtherSingle
+          ? ev.sotaComparison
+          : ev.primarySotaComparison || ev.sotaComparison
+        if (focusSota && focusSota.status === 'beat') officialBeat += 1
+        else if (focusSota && focusSota.status === 'tied') officialTie += 1
+      }
+    }
 
     const useOverallSota = activeAccountId === 'all' || activeAccountId === 'non-test'
     const sotaKpi = buildSotaKpiDisplay(kpi, { useOverallSota, isExplicitOtherSingle })
@@ -2604,8 +3370,6 @@
       sotaKpi.totalCount > 0
         ? `<span class="${sotaKpi.beatCount > 0 ? 'is-beat' : ''}">${sotaKpi.beatCount}</span><span class="krb-kpi-slash"> / </span><span>${sotaKpi.totalCount}</span>`
         : '<span class="is-dim">0</span><span class="krb-kpi-slash"> / </span><span class="is-dim">0</span>'
-    const sotaSubText = sotaKpi.subText
-    const sotaTitle = sotaKpi.tooltip
 
     const opt = snap && snap.optimization
     const gpuPool = opt && opt.gpuPool
@@ -2633,15 +3397,7 @@
     const computeOpen = Boolean(uiState && (uiState.computeDrawerOpen || uiState.rsiDockerOpen))
 
     const gpuStr = gpuOk ? `${activeGpuCount}卡` : '—卡'
-    const computeValHtml =
-      `${isComputeLive ? '<span class="krb-kpi-live-sq" aria-hidden="true"></span>' : ''}` +
-      `<span class="${activeGpuCount > 0 ? 'is-live-val' : ''}">${escapeHtml(gpuStr)}</span>` +
-      `<span class="krb-kpi-dot-sep">·</span>` +
-      `<span class="${cloudCount > 0 ? 'is-cloud-val' : ''}">${cloudCount}单</span>`
-
     const dockerSubPart = rsiDockerAvailable ? `${rsiDockerCount} Docker` : 'Docker —'
-    const computeSubText = `${activeTrainingCount}在训 · ${dockerSubPart}`
-
     const computeTooltipParts = [
       gpuOk ? `活跃 GPU: ${activeGpuCount} 卡` : `GPU 算力池降级: ${gpuPool.error || '不可用'}`,
       `24h 云端计分: ${cloudCount} 单`,
@@ -2651,32 +3407,83 @@
         : `RSI Docker 探测异常: ${rsiDockerError || '不可用'}`
     ]
     const computeTooltip = `${computeTooltipParts.join(' · ')}（点击${computeOpen ? '收起' : '展开'}明细）`
+    const medalSummaryText =
+      displayMedals.total > 0
+        ? `${displayMedals.gold}金${displayMedals.silver}银${displayMedals.bronze}铜`
+        : `${officialActiveCount}场(${officialBeat}超·${officialTie}平)`
 
     return `
-      <section class="krb-kpi-strip" data-morph-key="kpi-grid">
-        <div class="krb-kpi-cell" data-morph-key="kpi-medals" title="${escapeHtml(medalTitle)}">
-          <span class="krb-kpi-label">官方奖牌</span>
-          <span class="krb-kpi-val mono">${medalValHtml}</span>
-          <span class="krb-kpi-sub">${escapeHtml(medalSubText)}</span>
-        </div>
-        <div class="krb-kpi-cell" data-morph-key="kpi-sota" title="${escapeHtml(sotaTitle)}">
-          <span class="krb-kpi-label">超 OpenSOTA</span>
-          <span class="krb-kpi-val mono">${sotaValHtml}</span>
-          <span class="krb-kpi-sub mono">${escapeHtml(sotaSubText)}</span>
-        </div>
+      <section class="krb-summary-strip krb-kpi-strip" data-morph-key="kpi-grid">
+        <span class="krb-sum-seg" data-morph-key="kpi-medals" title="${escapeHtml(medalTitle)}">
+          <span>🏅 有牌</span>
+          <strong class="is-gold mono">${escapeHtml(medalSummaryText)}</strong>
+        </span>
+        <span class="krb-sum-div" aria-hidden="true">|</span>
+        <span class="krb-sum-seg" data-morph-key="kpi-sota" title="${escapeHtml(sotaKpi.tooltip)}">
+          <span>超 baseline</span>
+          <strong class="mono">${sotaValHtml}</strong>
+          <span class="krb-sum-sub mono">${escapeHtml(sotaKpi.subText)}</span>
+        </span>
+        <span class="krb-sum-div" aria-hidden="true">|</span>
         <button
           type="button"
-          class="krb-kpi-cell is-interactive${computeOpen ? ' is-open' : ''}${isComputeLive ? ' is-live' : ''}"
+          class="krb-sum-seg krb-sum-btn${computeOpen ? ' is-open' : ''}${isComputeLive ? ' is-live' : ''}"
           data-morph-key="kpi-compute"
           data-action="toggle-compute-drawer"
           aria-expanded="${computeOpen ? 'true' : 'false'}"
           title="${escapeHtml(computeTooltip)}"
         >
-          <span class="krb-kpi-label"><span>算力 · 计分</span><span class="krb-kpi-caret" aria-hidden="true">${computeOpen ? '▴' : '▾'}</span></span>
-          <span class="krb-kpi-val mono">${computeValHtml}</span>
-          <span class="krb-kpi-sub mono">${escapeHtml(computeSubText)}</span>
+          ${isComputeLive ? '<span class="krb-kpi-live-sq" aria-hidden="true"></span>' : ''}
+          <strong class="mono">${escapeHtml(gpuStr)}·${cloudCount}单</strong>
+          <span class="krb-sum-sub">${escapeHtml(medalScopeShort)}</span>
+          <span class="krb-sum-sub mono is-sr-meta">${escapeHtml(`${activeTrainingCount}在训 · ${dockerSubPart}`)}</span>
+          <span class="krb-kpi-caret" aria-hidden="true">${computeOpen ? '▴' : '▾'}</span>
         </button>
       </section>
+    `
+  }
+
+  function renderActiveFilterPills(snap, uiState, activeAccountId, defaultRes) {
+    const pills = []
+    const groups = (snap && snap.groups) || []
+    const accounts = (snap && snap.accounts) || []
+    const defId = defaultRes && defaultRes.accountFilterId ? defaultRes.accountFilterId : 'all'
+
+    if (uiState.groupId && uiState.groupId !== 'all') {
+      const g = groups.find((x) => x.id === uiState.groupId)
+      pills.push({ key: 'groupId', label: g ? g.name : '分组筛选' })
+    }
+    if (uiState.accountId && activeAccountId && activeAccountId !== defId) {
+      let label = activeAccountId === 'all' ? '账号: 全部' : activeAccountId === 'non-test' ? '账号: 非测试' : activeAccountId
+      const a = accounts.find((x) => x.id === activeAccountId)
+      if (a) label = `账号: ${formatAccountShortName(a.name, 12)}`
+      pills.push({ key: 'accountId', label })
+    }
+    if (uiState.officialMedal === 'yes') pills.push({ key: 'officialMedal', label: '仅官方有牌' })
+    else if (uiState.officialMedal === 'no') pills.push({ key: 'officialMedal', label: '仅非奖牌赛' })
+    if (uiState.hasLeaderboard === 'yes') pills.push({ key: 'hasLeaderboard', label: '仅有 LB' })
+    else if (uiState.hasLeaderboard === 'no') pills.push({ key: 'hasLeaderboard', label: '仅无 LB' })
+    if (uiState.phase === 'active') pills.push({ key: 'phase', label: '仅进行中' })
+    else if (uiState.phase === 'closed') pills.push({ key: 'phase', label: '仅已结束' })
+    if (uiState.onlyRunning) pills.push({ key: 'onlyRunning', label: '仅在跑' })
+    if (uiState.boardMode && uiState.boardMode !== 'auto') {
+      pills.push({ key: 'boardMode', label: uiState.boardMode === 'private' ? 'Private LB' : 'Public LB' })
+    }
+    if (uiState.search && uiState.search.trim()) {
+      pills.push({ key: 'search', label: `搜索: ${clipCompactText(uiState.search.trim(), 16)}` })
+    }
+
+    if (pills.length === 0) return ''
+    return `
+      <div class="krb-active-pills" data-morph-key="active-filter-pills">
+        ${pills
+          .map(
+            (p) =>
+              `<button type="button" class="krb-fpill" data-action="clear-filter-pill" data-pill-key="${escapeHtml(p.key)}" title="点击清除此筛选">${escapeHtml(p.label)} <span class="krb-fpill-x" aria-hidden="true">×</span></button>`
+          )
+          .join('')}
+        ${pills.length >= 2 ? '<button type="button" class="krb-fpill is-clear-all" data-action="reset-filters">清空</button>' : ''}
+      </div>
     `
   }
 
@@ -3769,6 +4576,84 @@
     return `<span class="krb-row-signals mono">${parts.join('')}</span>`
   }
 
+  function renderRankProgressSvg(idx, opts) {
+    const W = 360
+    const isMedal = Boolean(opts && opts.isOfficialMedal)
+    const cutoffs = opts && opts.cutoffs
+    const tieCluster = opts && opts.tieCluster
+    const youPct = opts && typeof opts.youPct === 'number' && Number.isFinite(opts.youPct) ? opts.youPct : null
+    const basePct = opts && typeof opts.basePct === 'number' && Number.isFinite(opts.basePct) ? opts.basePct : null
+    const tone = (opts && opts.tone) || 'gap'
+
+    const toX = (pct) => {
+      const p = pctToBarPos(pct)
+      return p === null ? null : Number(((p / 100) * W).toFixed(1))
+    }
+
+    let zonesSvg = ''
+    let defsSvg = ''
+    const total = (cutoffs && cutoffs.total) || (opts && opts.total) || null
+
+    if (isMedal && cutoffs && total && total > 0) {
+      const bPct = cutoffs.bronze ? (cutoffs.bronze.rank / total) * 100 : null
+      const sPct = cutoffs.silver ? (cutoffs.silver.rank / total) * 100 : null
+      const gPct = cutoffs.gold ? (cutoffs.gold.rank / total) * 100 : null
+      const bX = bPct !== null ? toX(bPct) : null
+      const sX = sPct !== null ? toX(sPct) : null
+      const gX = gPct !== null ? Math.min(W - 10, toX(gPct)) : null
+      if (bX !== null) {
+        zonesSvg += `<rect class="krb-svg-z-bronze" x="${bX}" y="3" width="${Number((W - bX).toFixed(1))}" height="6" />`
+        zonesSvg += `<line class="krb-svg-d-bronze" x1="${bX}" x2="${bX}" y1="3" y2="9" />`
+      }
+      if (sX !== null) {
+        zonesSvg += `<rect class="krb-svg-z-silver" x="${sX}" y="3" width="${Number((W - sX).toFixed(1))}" height="6" />`
+        zonesSvg += `<line class="krb-svg-d-silver" x1="${sX}" x2="${sX}" y1="3" y2="9" />`
+      }
+      if (gX !== null) {
+        zonesSvg += `<rect class="krb-svg-z-gold" x="${gX}" y="3" width="${Number((W - gX).toFixed(1))}" height="6" />`
+        zonesSvg += `<line class="krb-svg-d-gold" x1="${gX}" x2="${gX}" y1="3" y2="9" />`
+      }
+    }
+
+    if (isMedal && tieCluster && tieCluster.startPct !== null && tieCluster.endPct !== null) {
+      const leftX = toX(tieCluster.endPct)
+      const rightX = toX(tieCluster.startPct)
+      if (leftX !== null && rightX !== null) {
+        const patId = `krb-tie-pat-${idx}`
+        const bandX = Math.max(0, Math.min(leftX, rightX))
+        const bandW = Math.max(14, Math.abs(rightX - leftX))
+        defsSvg += `<pattern id="${patId}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="6" height="6" class="krb-svg-tie-bg"/><line x1="0" y1="0" x2="0" y2="6" class="krb-svg-tie-stripe"/></pattern>`
+        zonesSvg += `<rect class="krb-svg-tie-band" x="${bandX.toFixed(1)}" y="2" width="${Math.min(W - bandX, bandW).toFixed(1)}" height="8" rx="2" fill="url(#${patId})"><title>${escapeHtml(tieCluster.label)}</title></rect>`
+      }
+    }
+
+    const uX = youPct !== null ? toX(youPct) : null
+    const bTickX = basePct !== null ? toX(basePct) : null
+    const fillSvg =
+      uX !== null && uX > 0
+        ? `<rect class="krb-svg-fill is-${escapeHtml(tone)}" x="0" y="3.5" width="${uX}" height="5" rx="2.5" />`
+        : ''
+    const tickSvg =
+      bTickX !== null && !tieCluster
+        ? `<line class="krb-svg-btick" x1="${bTickX}" x2="${bTickX}" y1="1" y2="11"><title>${escapeHtml(`baseline 预计 Top ${formatTopPctCompact(basePct)}`)}</title></line>`
+        : ''
+    const dotSvg =
+      uX !== null
+        ? `<circle class="krb-svg-udot is-${escapeHtml(tone)}" cx="${Math.max(4, Math.min(W - 4, uX))}" cy="6" r="3.6"><title>${escapeHtml(`当前 Top ${formatTopPctCompact(youPct)}`)}</title></circle>`
+        : ''
+
+    return `
+      <svg class="krb-rank-svg" viewBox="0 0 ${W} 12" preserveAspectRatio="none" role="img" aria-label="排名进度条">
+        ${defsSvg ? `<defs>${defsSvg}</defs>` : ''}
+        <rect class="krb-svg-track" x="0" y="3" width="${W}" height="6" rx="3" />
+        ${zonesSvg}
+        ${fillSvg}
+        ${tickSvg}
+        ${dotSvg}
+      </svg>
+    `
+  }
+
   function renderExpandedDetail(item, idx, uiState, activeAccountId, primaryAccountObj, accounts) {
     const quotaFocus = resolveFocusedDailyQuotaAccount(activeAccountId, accounts, primaryAccountObj)
     const {
@@ -3776,13 +4661,26 @@
       activeBoard,
       deadlineInfo,
       bestAccount,
+      primaryAccount,
       participatingAccounts,
       medalGap,
       optimization
     } = item
     const primaryAccountId = primaryAccountObj ? primaryAccountObj.id : null
     const slug = comp.slug
-    const compUrl = safeHttpUrl(comp.url)
+    const compUrl = buildKaggleCompetitionUrl(slug) || safeHttpUrl(comp.url)
+    const cutoffs = comp.medalCutoffs ? comp.medalCutoffs[activeBoard] : null
+    const activeOpenSota = comp.openSota ? comp.openSota[activeBoard] : null
+    const focusAcc = primaryAccount || bestAccount
+    const fairRank = resolveFairRank(focusAcc, activeOpenSota, comp.teamCount)
+    const tieCluster = detectTieCluster({
+      isOfficialMedal: comp.awardsMedals === true,
+      direction: comp.direction,
+      bestScore: focusAcc ? focusAcc.bestScore : null,
+      fairRank,
+      cutoffs,
+      openSota: activeOpenSota
+    })
 
     const metaParts = []
     if (comp.awardsMedals === true) metaParts.push('官方有牌')
@@ -3806,6 +4704,32 @@
           : `截止 ${deadlineInfo.shortDate}`
       )
     }
+
+    const cutoffLineParts = []
+    if (comp.awardsMedals === true && cutoffs) {
+      if (cutoffs.gold) cutoffLineParts.push(`🥇 #${cutoffs.gold.rank} (${cutoffs.gold.displayScore || formatCompactScore(cutoffs.gold.score)})`)
+      if (cutoffs.silver) cutoffLineParts.push(`🥈 #${cutoffs.silver.rank} (${cutoffs.silver.displayScore || formatCompactScore(cutoffs.silver.score)})`)
+      if (cutoffs.bronze) cutoffLineParts.push(`🥉 #${cutoffs.bronze.rank} (${cutoffs.bronze.displayScore || formatCompactScore(cutoffs.bronze.score)})`)
+    }
+    const cutoffBannerHtml =
+      cutoffLineParts.length > 0
+        ? `<div class="krb-detail-cutoffs mono">${escapeHtml(cutoffLineParts.join(' · '))}</div>`
+        : ''
+    const tieNoteHtml = tieCluster
+      ? `<div class="krb-detail-tie-note">⚠ ${escapeHtml(tieCluster.label)}：同分取最前为 #${escapeHtml(String(fairRank.rankMin ?? tieCluster.startRank ?? '—'))}，当前顺位 #${escapeHtml(String(fairRank.rawRank ?? '—'))}，${escapeHtml(tieCluster.breakNeedText)} 才能稳拿牌。</div>`
+      : ''
+
+    // Faint gray reference note for test-account scores (strictly never mixed into primary score)
+    const testAccounts = (participatingAccounts || []).filter((a) => a.isTest && a.bestScore !== null)
+    const testRefHtml =
+      testAccounts.length > 0
+        ? `<div class="krb-detail-test-ref mono">测试号参考（不计入主号）：${escapeHtml(
+            testAccounts
+              .slice(0, 3)
+              .map((a) => `${formatAccountShortName(a.accountName, 10)} ${formatCompactScore(a.bestScore)}${a.rank ? ` (#${a.rank})` : ''}`)
+              .join(' · ')
+          )}</div>`
+        : ''
 
     const iterOpen = Boolean(uiState.openIterDrawers && uiState.openIterDrawers[slug])
     const iterBestOnly = Boolean(uiState.iterBestOnly && uiState.iterBestOnly[slug])
@@ -3833,9 +4757,12 @@
         <div class="krb-detail-meta mono">
           ${renderRoundBadge(comp, 'detail')}<span class="krb-detail-meta-text">${escapeHtml(metaParts.join(' · '))}</span>
         </div>
+        ${cutoffBannerHtml}
+        ${tieNoteHtml}
         ${renderDetailDailyQuotaBar(comp, quotaFocus.accountId, quotaFocus.accountName)}
         ${renderCardOptStrip(optimization)}
         ${renderComparisonMatrix(item, activeAccountId, primaryAccountObj)}
+        ${testRefHtml}
         ${renderMedalBar(medalGap)}
         ${renderIterationSection(item, idx)}
         <div class="krb-detail-actions">
@@ -3856,11 +4783,14 @@
                 : ''
             }
           </div>
-          ${
-            compUrl
-              ? `<button type="button" class="krb-detail-ext" data-open-url="${escapeHtml(compUrl)}">Kaggle ↗</button>`
-              : ''
-          }
+          <div class="krb-detail-cta-group">
+            <button type="button" class="krb-detail-jump" data-action="jump-experiments" data-slug="${escapeHtml(slug)}">查看该赛实验 →</button>
+            ${
+              compUrl
+                ? `<button type="button" class="krb-detail-ext" data-open-url="${escapeHtml(compUrl)}">前往 Kaggle 比赛页 ↗</button>`
+                : ''
+            }
+          </div>
         </div>
         ${optOpen ? renderOptDrawer(item) : ''}
         ${iterOpen ? renderIterDrawer(item, iterBestOnly) : ''}
@@ -3873,11 +4803,10 @@
     const quotaFocus = resolveFocusedDailyQuotaAccount(activeAccountId, accounts, primaryAccountObj)
     const {
       comp,
+      activeBoard,
       deadlineInfo,
       bestAccount,
       primaryAccount,
-      overallBestAccount,
-      overallBestTiedNames,
       sotaComparison,
       primarySotaComparison,
       optimization
@@ -3887,6 +4816,8 @@
       (uiState && uiState.expandedSlug === slug) ||
       Boolean(uiState && uiState.expandedSlugs && uiState.expandedSlugs[slug])
     const isFlashing = Boolean(uiState && uiState.flashSlug === slug)
+    const isMedal = comp.awardsMedals === true
+    const isClosed = comp.status === 'closed'
 
     const isExplicitOtherSingle = Boolean(
       activeAccountId &&
@@ -3894,7 +4825,6 @@
         activeAccountId !== 'non-test' &&
         (!primaryAccountObj || activeAccountId !== primaryAccountObj.id)
     )
-
     const focusAcc = isExplicitOtherSingle
       ? bestAccount
       : primaryAccount || (!primaryAccountObj ? bestAccount : null)
@@ -3902,108 +4832,145 @@
       ? sotaComparison
       : primarySotaComparison || sotaComparison
 
-    let scoreHtml = ''
-    if (comp.hasLeaderboard === false) {
-      scoreHtml = '<span class="krb-row-score is-muted">无 LB</span>'
-    } else if (focusAcc && focusAcc.bestScore !== null) {
-      const medalTier = focusAcc.medal || focusAcc.unofficialMedal || null
-      const medalTitle = focusAcc.medal
-        ? `官方${MEDAL_LABEL[focusAcc.medal]}`
-        : focusAcc.unofficialMedal
-          ? `等值${MEDAL_LABEL[focusAcc.unofficialMedal]}`
-          : ''
-      const medalDotHtml = medalTier
-        ? `<span class="krb-medal-dot is-${medalTier}${!focusAcc.medal ? ' is-unofficial' : ''}" title="${escapeHtml(medalTitle)}" aria-label="${escapeHtml(medalTitle)}"></span>`
-        : ''
-      const rankHtml =
-        focusAcc.rank !== null
-          ? `<span class="krb-row-rank">#${escapeHtml(formatInt(focusAcc.rank))}</span>`
-          : ''
-      scoreHtml =
-        `<span class="krb-row-score">${escapeHtml(formatCompactScore(focusAcc.bestScore))}</span>` +
-        medalDotHtml +
-        rankHtml
-    } else {
-      scoreHtml = '<span class="krb-row-score is-muted">未交</span>'
-    }
+    const activeOpenSota = comp.openSota ? comp.openSota[activeBoard] : null
+    const cutoffs = comp.medalCutoffs ? comp.medalCutoffs[activeBoard] : null
+    const fairRank = resolveFairRank(focusAcc, activeOpenSota, comp.teamCount)
+    const tieCluster = detectTieCluster({
+      isOfficialMedal: isMedal,
+      direction: comp.direction,
+      bestScore: focusAcc ? focusAcc.bestScore : null,
+      fairRank,
+      cutoffs,
+      openSota: activeOpenSota
+    })
+    const pendingCount = optimization ? optimization.cloudScoringCount || 0 : 0
+    const outcome = computeBaselineOutcome(
+      focusAcc ? focusAcc.bestScore : null,
+      focusSota ? focusSota.sotaScore : null,
+      comp.direction,
+      { pendingCount }
+    )
+    const personalMedal = computePersonalMedalStatus({
+      isOfficialMedal: isMedal,
+      isClosed,
+      activeBoard,
+      direction: comp.direction,
+      bestScore: focusAcc ? focusAcc.bestScore : null,
+      fairRank,
+      cutoffs,
+      tieCluster,
+      pendingCount
+    })
 
-    const metaNodes = []
-    if (comp.awardsMedals === true) {
-      metaNodes.push('<span class="krb-meta-item" title="官方奖牌赛">官</span>')
-    }
+    const compUrl = buildKaggleCompetitionUrl(slug)
+    const titleHtml = compUrl
+      ? `<a class="krb-comp-link" href="${escapeHtml(compUrl)}" data-open-url="${escapeHtml(compUrl)}" title="打开 Kaggle 比赛页: ${escapeHtml(comp.title)}"><span class="krb-comp-link-text">${escapeHtml(comp.title)}</span><span class="krb-ext-arrow" aria-hidden="true">↗</span></a>`
+      : `<span class="krb-comp-link"><span class="krb-comp-link-text">${escapeHtml(comp.title)}</span></span>`
+
+    const prize = normalizePrizeDisplay(comp)
+    const prizeHtml = prize
+      ? `<span class="krb-prize-tag mono" title="真实奖金 ${escapeHtml(comp.prize || comp.rewardText || prize.text)}">💰 ${escapeHtml(prize.text)}</span>`
+      : ''
 
     const dl = formatCompactDeadline(deadlineInfo)
-    metaNodes.push(
-      `<span class="krb-meta-item${dl.cls ? ` ${dl.cls}` : ''}" title="${escapeHtml(comp.deadline || deadlineInfo.label)}">${escapeHtml(dl.text)}</span>`
-    )
+    const dayHtml = `<span class="krb-day-tag${dl.cls ? ` ${dl.cls}` : ''}" title="${escapeHtml(comp.deadline || deadlineInfo.label)}">${escapeHtml(dl.text)}</span>`
+    const dirHtml = comp.direction === 'lower' ? '<span class="krb-dir-mark" title="越低越好 (minimize)">↓</span>' : ''
     const roundBadgeHtml = renderRoundBadge(comp, 'row')
-    if (roundBadgeHtml) metaNodes.push(roundBadgeHtml)
-
-    if (focusSota && focusSota.status !== 'none') {
-      if (focusSota.status === 'beat' && focusSota.advantageDelta !== null) {
-        metaNodes.push(
-          `<span class="krb-meta-item is-beat mono" title="${escapeHtml(`超 OpenSOTA (${formatScore(focusSota.sotaScore)}) · 原始差值 ${focusSota.deltaText}`)}">OS ${escapeHtml(formatCompactSignedDelta(focusSota.advantageDelta))}</span>`
-        )
-      } else if (focusSota.status === 'behind' && focusSota.advantageDelta !== null) {
-        metaNodes.push(
-          `<span class="krb-meta-item is-behind mono" title="${escapeHtml(`差 OpenSOTA (${formatScore(focusSota.sotaScore)}) · 原始差值 ${focusSota.deltaText}`)}">OS ${escapeHtml(formatCompactSignedDelta(focusSota.advantageDelta))}</span>`
-        )
-      } else if (focusSota.status === 'tied') {
-        metaNodes.push(
-          `<span class="krb-meta-item is-tied mono" title="${escapeHtml(`平 OpenSOTA (${formatScore(focusSota.sotaScore)})`)}">OS =0</span>`
-        )
-      } else if (focusSota.sotaScore !== null) {
-        metaNodes.push(
-          `<span class="krb-meta-item mono" title="${escapeHtml(`OpenSOTA 基准 ${formatScore(focusSota.sotaScore)}`)}">OS ${escapeHtml(formatCompactScore(focusSota.sotaScore))}</span>`
-        )
-      }
-    }
-
-    const overallDiffersFromFocus = Boolean(
-      overallBestAccount &&
-        overallBestAccount.bestScore !== null &&
-        (!focusAcc ||
-          focusAcc.bestScore === null ||
-          (overallBestAccount.accountId !== focusAcc.accountId &&
-            !overallBestTiedNames.includes(focusAcc.accountName) &&
-            (Math.abs(overallBestAccount.bestScore - focusAcc.bestScore) > SCORE_EPS ||
-              (overallBestAccount.rank !== null &&
-                focusAcc.rank !== null &&
-                overallBestAccount.rank !== focusAcc.rank))))
-    )
-    if (overallDiffersFromFocus) {
-      metaNodes.push(
-        `<span class="krb-meta-item krb-meta-peer mono" title="${escapeHtml(`全账号最好 (${overallBestAccount.accountName}): ${formatScore(overallBestAccount.bestScore)}`)}">全 ${escapeHtml(formatCompactScore(overallBestAccount.bestScore))}</span>`
-      )
-    }
-
-    const metaHtml = metaNodes.join('<span class="krb-meta-sep" aria-hidden="true">·</span>')
     const quotaBadgeHtml = renderDailyQuotaBadge(comp, quotaFocus.accountId, quotaFocus.accountName, 'row')
     const signalsHtml = renderRowSignals(optimization, quotaBadgeHtml)
-    const wash = computeRowProgressWash(focusAcc, overallBestAccount)
+
+    const scopePrefix = isExplicitOtherSingle && focusAcc ? formatAccountShortName(focusAcc.accountName, 8) : '主号'
+    const myScoreText = focusAcc && focusAcc.bestScore !== null ? formatCompactScore(focusAcc.bestScore) : '未交'
+    const baseScoreText = focusSota && focusSota.sotaScore !== null ? formatCompactScore(focusSota.sotaScore) : '—'
+    const scoreCompareHtml =
+      comp.hasLeaderboard === false
+        ? '<span class="krb-card-scores mono is-muted">无 LB</span>'
+        : `<span class="krb-card-scores mono">${escapeHtml(scopePrefix)} <span class="${outcome.kind === 'win' ? 'is-win' : ''}">${escapeHtml(myScoreText)}</span> <span class="is-dim">vs ${escapeHtml(baseScoreText)}</span></span>`
+
+    const basePct =
+      activeOpenSota && typeof activeOpenSota.projectedPercent === 'number' && Number.isFinite(activeOpenSota.projectedPercent)
+        ? activeOpenSota.projectedPercent
+        : null
+    const barTone = tieCluster ? 'tie' : outcome.kind === 'win' ? 'win' : outcome.kind === 'close' ? 'close' : 'gap'
+    const hasBarData =
+      comp.hasLeaderboard !== false &&
+      (fairRank.percentMin !== null || basePct !== null || (isMedal && Boolean(cutoffs)))
+
+    let barLeftText = '暂无排名'
+    if (fairRank.isTiedCluster && fairRank.rankMin !== null && fairRank.rawRank !== null) {
+      barLeftText = `Top ${formatTopPctCompact(fairRank.percentMin)} (并列#${fairRank.rankMin} · 顺位#${fairRank.rawRank}${fairRank.total ? ` / ${fairRank.total}` : ''})`
+    } else if (fairRank.rankMin !== null) {
+      barLeftText = `Top ${formatTopPctCompact(fairRank.percentMin)} (#${fairRank.rankMin}${fairRank.total ? `/${fairRank.total}` : ''})`
+    }
+
+    let barRightHtml = ''
+    if (isMedal && tieCluster) {
+      barRightHtml = `<span class="krb-bm-tie">${escapeHtml(tieCluster.label)}</span>`
+    } else if (isMedal && cutoffs && cutoffs.total > 0) {
+      const parts = []
+      if (cutoffs.gold) parts.push(`🥇${formatTopPctCompact((cutoffs.gold.rank / cutoffs.total) * 100)}`)
+      if (cutoffs.silver) parts.push(`🥈${formatTopPctCompact((cutoffs.silver.rank / cutoffs.total) * 100)}`)
+      if (cutoffs.bronze) parts.push(`🥉${formatTopPctCompact((cutoffs.bronze.rank / cutoffs.total) * 100)}`)
+      barRightHtml = `<span class="krb-bm-cut">${escapeHtml(parts.join(' '))}</span>`
+    } else if (basePct !== null) {
+      barRightHtml = `<span class="krb-bm-cut">baseline Top ${escapeHtml(formatTopPctCompact(basePct))}</span>`
+    }
+
+    const barAreaHtml = hasBarData
+      ? `
+        <div class="krb-bar-area">
+          ${renderRankProgressSvg(idx, {
+            isOfficialMedal: isMedal,
+            cutoffs,
+            tieCluster,
+            youPct: fairRank.percentMin,
+            basePct,
+            total: fairRank.total || comp.teamCount,
+            tone: barTone
+          })}
+          <div class="krb-bar-meta mono">
+            <span class="krb-bm-you">${escapeHtml(barLeftText)}</span>
+            ${barRightHtml}
+          </div>
+        </div>
+      `
+      : ''
 
     return `
       <article
-        class="krb-acc-item${isExpanded ? ' is-expanded' : ''}${isFlashing ? ' krb-card-flash' : ''}"
+        class="krb-acc-item krb-plan-card${isMedal ? '' : ' is-non-medal'}${isExpanded ? ' is-expanded' : ''}${isFlashing ? ' krb-card-flash' : ''}"
         data-morph-key="comp:${escapeHtml(slug)}"
         data-comp-slug="${escapeHtml(slug)}"
       >
         <div
-          class="krb-row${wash.cls}${isExpanded ? ' is-expanded' : ''}"
+          class="krb-row krb-card-body${isExpanded ? ' is-expanded' : ''}"
           role="button"
           tabindex="0"
           data-action="toggle-row"
           data-slug="${escapeHtml(slug)}"
           aria-expanded="${isExpanded ? 'true' : 'false'}"
         >
-          <div class="krb-row-l1">
-            <span class="krb-row-title" title="${escapeHtml(comp.title)}">${escapeHtml(comp.title)}</span>
-            <span class="krb-row-score-group mono">${scoreHtml}</span>
+          <div class="krb-a-row1">
+            <div class="krb-a-left">
+              <div class="krb-a-title-line">
+                ${titleHtml}
+                ${prizeHtml}
+                ${dayHtml}
+                ${dirHtml}
+                ${roundBadgeHtml}
+              </div>
+              <div class="krb-a-sub-line">
+                <span class="krb-mpill is-${escapeHtml(personalMedal.kind)} mono">${escapeHtml(personalMedal.text)}</span>
+                ${scoreCompareHtml}
+              </div>
+            </div>
+            <div class="krb-tile-sm is-${escapeHtml(outcome.kind)} mono" title="${escapeHtml(`${outcome.tileMain} ${outcome.tileSub}`)}">
+              <span class="krb-tm">${escapeHtml(outcome.tileMain)}</span>
+              <span class="krb-ts">${escapeHtml(outcome.tileSub)}</span>
+            </div>
           </div>
-          <div class="krb-row-l2">
-            <span class="krb-row-meta">${metaHtml}</span>
-            ${signalsHtml}
-          </div>
+          ${signalsHtml ? `<div class="krb-a-sig-row">${signalsHtml}</div>` : ''}
+          ${barAreaHtml}
         </div>
         ${isExpanded ? renderExpandedDetail(item, idx, uiState, activeAccountId, primaryAccountObj, accounts) : ''}
       </article>
@@ -4109,7 +5076,585 @@
     `
   }
 
+  // ===== Tab 2: Experiments Board Renderer (Plan C CV Auto-Grouping & Empty-Hide) =====
+
+  function formatExpDeltaText(exp, comp) {
+    const base =
+      (comp && typeof comp.open_sota_score === 'number' && Number.isFinite(comp.open_sota_score)
+        ? comp.open_sota_score
+        : null) ??
+      (typeof exp.open_sota_score === 'number' && Number.isFinite(exp.open_sota_score)
+        ? exp.open_sota_score
+        : null)
+    const dir = (comp && comp.direction) || exp.direction || 'maximize'
+    const pub = typeof exp.public_score === 'number' && Number.isFinite(exp.public_score) ? exp.public_score : null
+    if (pub === null || base === null) {
+      if (exp.sota_verdict === 'pending' || exp.status === 'pending' || exp.status === 'scoring') {
+        return { text: '计分中', cls: 'is-pending' }
+      }
+      return { text: '—', cls: 'is-dim' }
+    }
+    const out = computeBaselineOutcome(pub, base, dir)
+    if (out.kind === 'win') return { text: out.tileMain, cls: 'is-win' }
+    if (out.kind === 'tie') return { text: '打平', cls: 'is-tie' }
+    if (out.kind === 'close') return { text: out.tileMain, cls: 'is-close' }
+    return { text: out.tileMain, cls: 'is-gap' }
+  }
+
+  function renderExperimentDetailDrawer(exp, comp) {
+    const zh = exp.zh_summary || null
+    const det = exp.details || null
+    const weights = det && det.ensemble_weights ? Object.entries(det.ensemble_weights) : []
+    const families = Array.isArray(exp.model_families) ? exp.model_families : []
+    const tags = Array.isArray(exp.optimization_tags) ? exp.optimization_tags : []
+
+    const scoreChips = []
+    if (typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)) {
+      scoreChips.push(`本地 CV: ${formatCompactScore(exp.cv_score)}`)
+    }
+    if (typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) {
+      scoreChips.push(`公榜: ${formatCompactScore(exp.public_score)}${exp.public_rank ? ` (#${exp.public_rank})` : ''}`)
+    }
+    if (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)) {
+      scoreChips.push(`私榜: ${formatCompactScore(exp.private_score)}${exp.private_rank ? ` (#${exp.private_rank})` : ''}`)
+    }
+
+    const metaParts = []
+    if (exp.account) metaParts.push(`账号: ${exp.account}`)
+    if (exp.run_id) metaParts.push(`Run: ${exp.run_id}`)
+    if (exp.cv_scheme) metaParts.push(`CV 口径: ${exp.cv_scheme}`)
+    if (exp.submission_ref) metaParts.push(`Sub: #${exp.submission_ref}`)
+    if (exp.brain_model || exp.worker_model) {
+      metaParts.push(`模型: ${[exp.brain_model, exp.worker_model].filter(Boolean).join(' / ')}`)
+    }
+
+    return `
+      <div class="krb-exp-drawer" data-morph-key="exp-drawer:${escapeHtml(exp.id)}">
+        ${
+          scoreChips.length > 0
+            ? `<div class="krb-exp-drawer-scores mono">${scoreChips.map((s) => `<span class="krb-exp-sc-chip">${escapeHtml(s)}</span>`).join('')}</div>`
+            : ''
+        }
+        ${
+          zh
+            ? `
+              <div class="krb-exp-zh">
+                ${zh.headline ? `<div class="krb-exp-zh-head">${escapeHtml(zh.headline)}</div>` : ''}
+                ${zh.takeaway ? `<div class="krb-exp-zh-body">${escapeHtml(zh.takeaway)}</div>` : ''}
+                ${zh.strategy_summary ? `<div class="krb-exp-zh-body">${escapeHtml(zh.strategy_summary)}</div>` : ''}
+                ${
+                  Array.isArray(zh.key_changes) && zh.key_changes.length > 0
+                    ? `<ul class="krb-exp-zh-list">${zh.key_changes.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}</ul>`
+                    : ''
+                }
+                ${zh.risk_or_next ? `<div class="krb-exp-zh-next">下一步：${escapeHtml(zh.risk_or_next)}</div>` : ''}
+              </div>
+            `
+            : ''
+        }
+        ${
+          exp.method_summary || (det && (det.description || det.notes || det.hypothesis))
+            ? `
+              <div class="krb-exp-method">
+                ${exp.method_summary ? `<div>${escapeHtml(exp.method_summary)}</div>` : ''}
+                ${det && det.hypothesis ? `<div class="is-dim">假设：${escapeHtml(det.hypothesis)}</div>` : ''}
+                ${det && det.description ? `<div class="is-dim">${escapeHtml(det.description)}</div>` : ''}
+                ${det && det.notes ? `<div class="is-dim">${escapeHtml(det.notes)}</div>` : ''}
+              </div>
+            `
+            : ''
+        }
+        ${
+          weights.length > 0
+            ? `
+              <div class="krb-exp-weights mono">
+                ${weights
+                  .map(([k, v]) => {
+                    const pct = Math.max(0, Math.min(100, Math.round(v <= 1 ? v * 100 : v)))
+                    return `<span class="krb-exp-wt">${escapeHtml(k)} ${pct}%</span>`
+                  })
+                  .join('')}
+              </div>
+            `
+            : ''
+        }
+        ${
+          families.length > 0 || tags.length > 0
+            ? `<div class="krb-exp-tags">${[...families, ...tags].slice(0, 8).map((t) => `<span class="krb-exp-tag">${escapeHtml(t)}</span>`).join('')}</div>`
+            : ''
+        }
+        ${metaParts.length > 0 ? `<div class="krb-exp-drawer-meta mono">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+      </div>
+    `
+  }
+
+  function renderExperimentRow(exp, comp, isOpen, showCompBadge, hasPrivateLb, liveDockers, liveDockerAvailable) {
+    const cls = classifyExperimentCvScheme(exp)
+    const isLive = isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)
+    const stLow = String(exp.status || '').toLowerCase()
+    const isPending = stLow === 'pending' || stLow === 'scoring' || exp.sota_verdict === 'pending'
+    const headline =
+      (exp.zh_summary && exp.zh_summary.headline) ||
+      exp.title ||
+      exp.run_id ||
+      exp.id
+    const cvText =
+      typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+        ? formatCompactScore(exp.cv_score)
+        : '—'
+    const pubText =
+      typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
+        ? formatCompactScore(exp.public_score)
+        : isPending
+          ? '计分中'
+          : '—'
+    const privText =
+      typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)
+        ? formatCompactScore(exp.private_score)
+        : '—'
+    const delta = formatExpDeltaText(exp, comp)
+    const compTitle = (comp && comp.title) || exp.competition_title || exp.competition
+    const subParts = []
+    if (showCompBadge) subParts.push(clipCompactText(compTitle, 22))
+    if (exp.run_id) subParts.push(clipCompactText(exp.run_id, 18))
+    if (exp.account) subParts.push(formatAccountShortName(exp.account, 10))
+    if (exp.timestamp) {
+      const md = shortMonthDay(exp.timestamp)
+      if (md) subParts.push(md)
+    }
+
+    return `
+      <div class="krb-exp-item${isOpen ? ' is-open' : ''}${isLive ? ' is-live' : ''}" data-morph-key="exp:${escapeHtml(exp.id)}">
+        <div
+          class="krb-exp-row${hasPrivateLb ? ' has-priv' : ''}"
+          role="button"
+          tabindex="0"
+          data-action="toggle-exp"
+          data-exp-id="${escapeHtml(exp.id)}"
+          aria-expanded="${isOpen ? 'true' : 'false'}"
+        >
+          <div class="krb-exp-main">
+            <div class="krb-exp-title-line">
+              ${isLive ? '<span class="krb-exp-live-dot" title="Docker 运行中"></span>' : ''}
+              <span class="krb-exp-title" title="${escapeHtml(headline)}">${escapeHtml(headline)}</span>
+              ${showCompBadge && cls.badge ? `<span class="krb-cv-badge is-${escapeHtml(cls.tone)}">${escapeHtml(cls.badge)}</span>` : ''}
+            </div>
+            ${subParts.length > 0 ? `<div class="krb-exp-sub mono">${escapeHtml(subParts.join(' · '))}</div>` : ''}
+          </div>
+          <span class="krb-exp-num mono" title="本地 CV">${escapeHtml(cvText)}</span>
+          <span class="krb-exp-num mono${isPending ? ' is-pending' : ''}" title="公榜分">${escapeHtml(pubText)}</span>
+          ${hasPrivateLb ? `<span class="krb-exp-num mono" title="私榜分">${escapeHtml(privText)}</span>` : ''}
+          <span class="krb-exp-delta mono ${delta.cls}">${escapeHtml(delta.text)}</span>
+        </div>
+        ${isOpen ? renderExperimentDetailDrawer(exp, comp) : ''}
+      </div>
+    `
+  }
+
+  function renderExperimentsActivePills(expFilters, compBySlug, hiddenEmptyCount) {
+    const f = normalizeExpFilters(expFilters)
+    const pills = []
+    if (f.competition !== 'all') {
+      const c = compBySlug.get(f.competition)
+      pills.push({ key: 'competition', label: `赛题: ${clipCompactText((c && c.title) || f.competition, 18)}` })
+    }
+    if (f.status !== 'all') {
+      const statusMap = { running: '运行中', pending: '计分中', submitted: '已提交', local: '仅本地', failed: '失败' }
+      pills.push({ key: 'status', label: `状态: ${statusMap[f.status] || f.status}` })
+    }
+    if (f.source !== 'all') {
+      pills.push({ key: 'source', label: f.source === 'auto' ? '来源: 自主 RSI' : '来源: 外部/手工' })
+    }
+    if (f.lifecycle !== 'active') {
+      pills.push({ key: 'lifecycle', label: f.lifecycle === 'expired' ? '赛题: 已结束' : '赛题: 全部' })
+    }
+    if (f.account !== 'main') {
+      pills.push({ key: 'account', label: f.account === 'all' ? '账号: 全部' : `账号: ${f.account}` })
+    }
+    if (f.search) {
+      pills.push({ key: 'search', label: `搜索: ${clipCompactText(f.search, 16)}` })
+    }
+
+    const emptyPillHtml =
+      hiddenEmptyCount > 0
+        ? `<button type="button" class="krb-fpill is-empty-toggle" data-action="toggle-hide-empty" title="点击展开显示无 CV 且无 LB 的空记录">已隐藏 ${hiddenEmptyCount} 条无分空记录 · 显示</button>`
+        : !f.hideEmpty
+          ? `<button type="button" class="krb-fpill is-empty-toggle is-shown" data-action="toggle-hide-empty" title="点击重新隐藏既无 CV 也无 LB 的空记录">含无分空记录 · 隐藏</button>`
+          : ''
+
+    if (pills.length === 0 && !emptyPillHtml) return ''
+    return `
+      <div class="krb-active-pills" data-morph-key="exp-active-pills">
+        ${pills
+          .map(
+            (p) =>
+              `<button type="button" class="krb-fpill" data-action="clear-exp-pill" data-pill-key="${escapeHtml(p.key)}">${escapeHtml(p.label)} <span class="krb-fpill-x" aria-hidden="true">×</span></button>`
+          )
+          .join('')}
+        ${emptyPillHtml}
+        ${pills.length >= 2 ? '<button type="button" class="krb-fpill is-clear-all" data-action="reset-exp-filters">清空</button>' : ''}
+      </div>
+    `
+  }
+
+  function renderExperimentsFilterDrawer(expSnap, expFilters, isOpen) {
+    if (!isOpen) return ''
+    const f = normalizeExpFilters(expFilters)
+    const comps = (expSnap && Array.isArray(expSnap.competitions) && expSnap.competitions) || []
+    const accts = (expSnap && Array.isArray(expSnap.accounts) && expSnap.accounts) || []
+    return `
+      <section class="krb-filter-drawer" data-morph-key="exp-filter-drawer">
+        <div class="krb-search-row">
+          <input
+            type="text"
+            class="krb-search-input"
+            data-role="exp-search"
+            value="${escapeHtml(f.search)}"
+            placeholder="搜索实验、方法、CV 口径、赛题…"
+            aria-label="搜索实验"
+          />
+          ${f.search ? '<button type="button" class="krb-mini-btn" data-action="clear-exp-pill" data-pill-key="search">清空</button>' : ''}
+        </div>
+        <div class="krb-filter-grid">
+          <label class="krb-f-item">
+            <span>赛题</span>
+            <select data-exp-filter="competition">
+              <option value="all"${f.competition === 'all' ? ' selected' : ''}>全部赛题 (${comps.length})</option>
+              ${comps
+                .map(
+                  (c) =>
+                    `<option value="${escapeHtml(c.slug)}"${f.competition === c.slug ? ' selected' : ''}>${escapeHtml(clipCompactText(c.title || c.slug, 28))}</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+          <label class="krb-f-item">
+            <span>状态</span>
+            <select data-exp-filter="status">
+              <option value="all"${f.status === 'all' ? ' selected' : ''}>全部状态</option>
+              <option value="running"${f.status === 'running' ? ' selected' : ''}>运行中</option>
+              <option value="pending"${f.status === 'pending' ? ' selected' : ''}>计分中</option>
+              <option value="submitted"${f.status === 'submitted' ? ' selected' : ''}>已提交</option>
+              <option value="local"${f.status === 'local' ? ' selected' : ''}>仅本地</option>
+              <option value="failed"${f.status === 'failed' ? ' selected' : ''}>失败</option>
+            </select>
+          </label>
+          <label class="krb-f-item">
+            <span>来源</span>
+            <select data-exp-filter="source">
+              <option value="all"${f.source === 'all' ? ' selected' : ''}>全部来源</option>
+              <option value="auto"${f.source === 'auto' ? ' selected' : ''}>自主 RSI</option>
+              <option value="manual"${f.source === 'manual' ? ' selected' : ''}>外部 / 手工</option>
+            </select>
+          </label>
+          <label class="krb-f-item">
+            <span>赛题阶段</span>
+            <select data-exp-filter="lifecycle">
+              <option value="active"${f.lifecycle === 'active' ? ' selected' : ''}>仅进行中</option>
+              <option value="expired"${f.lifecycle === 'expired' ? ' selected' : ''}>仅已结束</option>
+              <option value="all"${f.lifecycle === 'all' ? ' selected' : ''}>全部赛题</option>
+            </select>
+          </label>
+          <label class="krb-f-item">
+            <span>账号</span>
+            <select data-exp-filter="account">
+              <option value="main"${f.account === 'main' ? ' selected' : ''}>主号优先</option>
+              <option value="all"${f.account === 'all' ? ' selected' : ''}>全部账号</option>
+              ${accts
+                .map(
+                  (a) =>
+                    `<option value="${escapeHtml(a)}"${f.account === a ? ' selected' : ''}>${escapeHtml(a)}</option>`
+                )
+                .join('')}
+            </select>
+          </label>
+          <div class="krb-f-item krb-f-actions">
+            <button type="button" class="krb-mini-btn${f.hideEmpty ? ' is-on' : ''}" data-action="toggle-hide-empty">${f.hideEmpty ? '已隐空记录' : '显示空记录'}</button>
+            <button type="button" class="krb-mini-btn" data-action="reset-exp-filters">重置</button>
+          </div>
+        </div>
+      </section>
+    `
+  }
+
+  function renderExperimentsTab(expSnap, resultsSnap, uiState) {
+    const expFilters = normalizeExpFilters(uiState && uiState.expFilters)
+    const openExpId = (uiState && uiState.expandedExpId) || null
+    const loading = Boolean(uiState && uiState.expLoading)
+    const expError = (uiState && uiState.expError) || (expSnap && !expSnap.ok ? expSnap.error : null)
+
+    if (!expSnap) {
+      if (expError) {
+        return `
+          <div class="krb-empty" data-morph-key="exp-error">
+            <div>实验过程数据加载失败：${escapeHtml(expError)}</div>
+            <button type="button" class="krb-mini-btn" data-action="refresh">重试加载</button>
+          </div>
+        `
+      }
+      return `
+        <div class="krb-empty" data-morph-key="exp-loading">
+          <div>${loading ? '正在按需加载实验过程分片 (experiments-v1.json)…' : '等待加载实验过程数据…'}</div>
+        </div>
+      `
+    }
+
+    const comps = Array.isArray(expSnap.competitions) ? expSnap.competitions : []
+    const compBySlug = new Map()
+    for (const c of comps) compBySlug.set(c.slug, c)
+    // Also attach titles from Tab 1 snapshot if a competition slug was jumped from Tab 1
+    if (resultsSnap && Array.isArray(resultsSnap.competitions)) {
+      for (const rc of resultsSnap.competitions) {
+        if (!compBySlug.has(rc.slug)) {
+          compBySlug.set(rc.slug, {
+            slug: rc.slug,
+            title: rc.title,
+            direction: rc.direction === 'lower' ? 'minimize' : 'maximize',
+            competition_status: rc.status,
+            is_expired: rc.status === 'closed',
+            count: 0
+          })
+        }
+      }
+    }
+
+    const liveDockers = Array.isArray(expSnap.liveDockerContainers) ? expSnap.liveDockerContainers : []
+    const liveDockerAvail = Boolean(expSnap.liveDockerAvailable)
+    const filteredRes = filterExperiments(
+      expSnap.experiments || [],
+      expFilters,
+      compBySlug,
+      liveDockers,
+      liveDockerAvail
+    )
+    const visibleExps = filteredRes.visible
+    const pendingCount = (expSnap.experiments || []).filter(
+      (e) => e.status === 'pending' || e.status === 'scoring' || e.sota_verdict === 'pending'
+    ).length
+
+    const statusBarHtml = `
+      <section class="krb-summary-strip krb-exp-status" data-morph-key="exp-summary-strip">
+        <div class="krb-exp-stat-left">
+          <span class="krb-sum-seg">🐳 <strong class="${liveDockers.length > 0 ? 'is-live-val' : ''} mono">${liveDockers.length}</strong>在跑</span>
+          <span class="krb-sum-div">|</span>
+          <span class="krb-sum-seg">⏳ <strong class="mono">${pendingCount}</strong>计分</span>
+          <span class="krb-sum-div">|</span>
+          <span class="krb-sum-seg">🧪 <strong class="mono">${visibleExps.length}</strong>/${(expSnap.experiments || []).length}条</span>
+        </div>
+        <div class="krb-exp-view-seg" role="tablist" aria-label="实验视图模式">
+          <button type="button" class="krb-view-btn${expFilters.viewMode === 'grouped' ? ' is-active' : ''}" data-action="set-exp-view" data-view="grouped">按赛题</button>
+          <button type="button" class="krb-view-btn${expFilters.viewMode === 'timeline' ? ' is-active' : ''}" data-action="set-exp-view" data-view="timeline">时间线</button>
+        </div>
+      </section>
+    `
+
+    const expBannerErr = (uiState && uiState.expError) || (expSnap && expSnap.error) || ''
+    const showExpBanner = Boolean(expSnap.stale || !expSnap.ok || (uiState && uiState.expError))
+    const bannerHtml = showExpBanner
+      ? `
+        <div class="krb-banner${!expSnap.ok && !expSnap.stale && !(uiState && uiState.expError) ? ' is-err' : ''}" data-morph-key="exp-banner">
+          <span class="krb-banner-text">${expSnap.stale || (uiState && uiState.expError) ? '⚠ 实验分片刷新失败，展示缓存：' : '实验接口异常：'}${escapeHtml(expBannerErr || '未知错误')}</span>
+          <button type="button" class="krb-mini-btn" data-action="refresh">重试</button>
+        </div>
+      `
+      : ''
+
+    const filterDrawerHtml = renderExperimentsFilterDrawer(expSnap, expFilters, Boolean(uiState && uiState.expFilterOpen))
+    const activePillsHtml = renderExperimentsActivePills(expFilters, compBySlug, filteredRes.hiddenEmptyCount)
+
+    let bodyHtml = ''
+    if (visibleExps.length === 0) {
+      bodyHtml = `
+        <div class="krb-empty" data-morph-key="exp-empty">
+          <div>${
+            filteredRes.hiddenEmptyCount > 0
+              ? `当前条件下有 ${filteredRes.hiddenEmptyCount} 条无分空记录已默认隐藏`
+              : '当前筛选条件下暂无实验记录'
+          }</div>
+          <div class="krb-empty-actions">
+            ${
+              filteredRes.hiddenEmptyCount > 0
+                ? '<button type="button" class="krb-mini-btn" data-action="toggle-hide-empty">显示无分空记录</button>'
+                : ''
+            }
+            <button type="button" class="krb-mini-btn" data-action="reset-exp-filters">重置实验筛选</button>
+          </div>
+        </div>
+      `
+    } else if (expFilters.viewMode === 'timeline') {
+      const anyPriv = visibleExps.some((e) => typeof e.private_score === 'number' && Number.isFinite(e.private_score))
+      bodyHtml = `
+        <div class="krb-exp-colhead mono${anyPriv ? ' has-priv' : ''}">
+          <span>实验 (${visibleExps.length})</span>
+          <span>本地 CV</span>
+          <span>公榜分</span>
+          ${anyPriv ? '<span>私榜分</span>' : ''}
+          <span>距 baseline</span>
+        </div>
+        <div class="krb-exp-list" data-morph-key="exp-timeline">
+          ${visibleExps
+            .map((e) =>
+              renderExperimentRow(e, compBySlug.get(e.competition), openExpId === e.id, true, anyPriv, liveDockers, liveDockerAvail)
+            )
+            .join('')}
+        </div>
+      `
+    } else {
+      // Grouped by competition, then automatically sub-grouped by CV scheme
+      const byComp = new Map()
+      for (const e of visibleExps) {
+        const list = byComp.get(e.competition)
+        if (list) list.push(e)
+        else byComp.set(e.competition, [e])
+      }
+      const compGroups = Array.from(byComp.entries()).map(([slug, exps]) => ({
+        slug,
+        comp: compBySlug.get(slug) || { slug, title: exps[0].competition_title || slug, direction: 'maximize', count: exps.length },
+        exps
+      }))
+      compGroups.sort((a, b) => {
+        const aDock = a.comp.running_docker_count || 0
+        const bDock = b.comp.running_docker_count || 0
+        if (aDock !== bDock) return bDock - aDock
+        const aTs = a.exps[0] && a.exps[0].timestamp ? a.exps[0].timestamp : ''
+        const bTs = b.exps[0] && b.exps[0].timestamp ? b.exps[0].timestamp : ''
+        return bTs.localeCompare(aTs)
+      })
+
+      bodyHtml = compGroups
+        .map(({ slug, comp, exps }) => {
+          const compUrl = buildKaggleCompetitionUrl(slug)
+          const titleEl = compUrl
+            ? `<a class="krb-comp-link" href="${escapeHtml(compUrl)}" data-open-url="${escapeHtml(compUrl)}" title="打开 Kaggle 比赛页"><span class="krb-comp-link-text">${escapeHtml(comp.title || slug)}</span><span class="krb-ext-arrow">↗</span></a>`
+            : `<span class="krb-comp-link"><span class="krb-comp-link-text">${escapeHtml(comp.title || slug)}</span></span>`
+          const mainText =
+            typeof comp.main_best_score === 'number' && Number.isFinite(comp.main_best_score)
+              ? formatCompactScore(comp.main_best_score)
+              : '未交'
+          const baseText =
+            typeof comp.open_sota_score === 'number' && Number.isFinite(comp.open_sota_score)
+              ? formatCompactScore(comp.open_sota_score)
+              : '—'
+          const dockCnt = comp.running_docker_count || liveDockers.filter((d) => d.competition === slug).length
+          const pendCnt = comp.pending_count || exps.filter((e) => e.status === 'pending' || e.sota_verdict === 'pending').length
+          const zhOverview = comp.zh_summary && comp.zh_summary.overview ? clipCompactText(comp.zh_summary.overview, 110) : ''
+          const hasPrivateLb = Boolean(
+            comp.has_private_lb || exps.some((e) => typeof e.private_score === 'number' && Number.isFinite(e.private_score))
+          )
+          const cvBuckets = groupExperimentsByCvScheme(exps)
+
+          const bucketsHtml = cvBuckets
+            .map((bucket) => {
+              const showBucketHead = cvBuckets.length > 1 || bucket.badge
+              return `
+                <div class="krb-cv-group" data-morph-key="cvg:${escapeHtml(slug)}:${escapeHtml(bucket.key)}">
+                  ${
+                    showBucketHead
+                      ? `
+                        <div class="krb-cv-group-head">
+                          <span class="krb-cv-badge is-${escapeHtml(bucket.tone)}">${escapeHtml(bucket.badge || bucket.groupTitle)}</span>
+                          <span class="krb-cv-group-title">${escapeHtml(bucket.groupTitle)}</span>
+                          <span class="krb-cv-group-hint${bucket.comparable ? '' : ' is-warn'}">${escapeHtml(bucket.hint)} · ${bucket.experiments.length}条</span>
+                        </div>
+                      `
+                      : ''
+                  }
+                  <div class="krb-exp-colhead mono${hasPrivateLb ? ' has-priv' : ''}">
+                    <span>实验</span>
+                    <span>本地 CV</span>
+                    <span>公榜分</span>
+                    ${hasPrivateLb ? '<span>私榜分</span>' : ''}
+                    <span>距 baseline</span>
+                  </div>
+                  ${bucket.experiments
+                    .map((e) =>
+                      renderExperimentRow(e, comp, openExpId === e.id, false, hasPrivateLb, liveDockers, liveDockerAvail)
+                    )
+                    .join('')}
+                </div>
+              `
+            })
+            .join('')
+
+          return `
+            <section class="krb-exp-comp-card" data-morph-key="exp-comp:${escapeHtml(slug)}">
+              <div class="krb-exp-comp-head">
+                <div class="krb-exp-comp-l1">
+                  ${titleEl}
+                  <span class="krb-exp-comp-scores mono">主号 ${escapeHtml(mainText)} <span class="is-dim">vs ${escapeHtml(baseText)}</span></span>
+                </div>
+                <div class="krb-exp-comp-l2">
+                  ${dockCnt > 0 ? `<span class="krb-sig is-docker">🐳 ${dockCnt}</span>` : ''}
+                  ${pendCnt > 0 ? `<span class="krb-sig is-cloud">⏳ ${pendCnt}</span>` : ''}
+                  <span class="krb-exp-comp-cnt mono">${exps.length}条实验 · ${cvBuckets.length}组CV口径</span>
+                </div>
+                ${zhOverview ? `<div class="krb-exp-comp-zh">${escapeHtml(zhOverview)}</div>` : ''}
+              </div>
+              <div class="krb-exp-comp-body">${bucketsHtml}</div>
+            </section>
+          `
+        })
+        .join('')
+    }
+
+    const kbBytes = expSnap.budget && expSnap.budget.bytes ? `${(expSnap.budget.bytes / 1024).toFixed(1)} KiB` : '分片缓存'
+    return `
+      ${filterDrawerHtml}
+      ${statusBarHtml}
+      ${activePillsHtml}
+      ${bannerHtml}
+      <main class="krb-list krb-exp-main-list" data-morph-key="exp-list">${bodyHtml}</main>
+      <footer class="krb-footer" data-morph-key="exp-footer">
+        <span>实验分片 · ${escapeHtml(kbBytes)}${expSnap.budget && expSnap.budget.truncated ? ' (已预算裁剪)' : ''}</span>
+        <span class="mono">Kaggle · RSI v1.0.0</span>
+      </footer>
+    `
+  }
+
+  function hasActiveExpFilters(expFilters) {
+    const f = normalizeExpFilters(expFilters)
+    return Boolean(
+      f.competition !== 'all' ||
+        f.status !== 'all' ||
+        f.source !== 'all' ||
+        f.lifecycle !== 'active' ||
+        f.account !== 'main' ||
+        f.search
+    )
+  }
+
   function renderBoardHtml(snap, uiState, nowMs) {
+    const activeTab = (uiState && uiState.activeTab) === 'experiments' ? 'experiments' : 'results'
+    const expSnap = uiState && uiState.experimentsSnapshot ? uiState.experimentsSnapshot : null
+    const optSummary = computeOptimizationSummary(snap && snap.optimization)
+    const expLiveDockerCount =
+      expSnap && Array.isArray(expSnap.liveDockerContainers)
+        ? expSnap.liveDockerContainers.length
+        : optSummary.rsiDockerCount || 0
+    const expLiveCloudCount = optSummary.cloudScoringCount || 0
+    const expBadgeCount = expLiveDockerCount + expLiveCloudCount
+
+    if (activeTab === 'experiments') {
+      const hasExpDot = hasActiveExpFilters(uiState && uiState.expFilters)
+      return `
+        ${renderTopbar(expSnap || snap, uiState, hasExpDot, expBadgeCount)}
+        ${renderExperimentsTab(expSnap, snap, uiState)}
+      `
+    }
+
+    if (!snap) {
+      const errMsg = uiState && uiState.error ? String(uiState.error) : null
+      return `
+        ${renderTopbar(null, uiState, false, expBadgeCount)}
+        <div class="krb-boot" data-morph-key="${errMsg ? 'boot-error' : 'boot-loading'}">
+          ${errMsg ? '' : '<div class="krb-spinner"></div>'}
+          <div class="krb-boot-title${errMsg ? ' text-behind' : ''}">${errMsg ? 'Kaggle · RSI 看板连接失败' : '正在连接 Kaggle · RSI 只读看板…'}</div>
+          <div class="krb-boot-sub">${escapeHtml(errMsg || '双分片只读 SSH 缓存 · 零写入')}</div>
+          ${errMsg ? '<button type="button" class="krb-icon-btn is-accent" data-action="refresh">重试连接</button>' : ''}
+        </div>
+      `
+    }
+
     const defaultRes = resolveDefaultAccountFilter(snap)
     const accounts = (snap && snap.accounts) || []
     let activeAccountId = uiState.accountId || defaultRes.accountFilterId
@@ -4122,7 +5667,6 @@
     }
 
     const optIndex = buildOptimizationIndex(snap && snap.optimization)
-    const optSummary = computeOptimizationSummary(snap && snap.optimization)
     const primaryAccountObj = defaultRes.primaryAccount || null
     const primaryId = primaryAccountObj ? primaryAccountObj.id : null
     const comps = (snap && snap.competitions) || []
@@ -4150,18 +5694,6 @@
       snap && snap.optimization,
       primaryId
     )
-    let activeScopeCount = 0
-    let runningScopeCount = 0
-    for (const ev of allBaseEvaluated) {
-      if (ev.comp.status === 'active') activeScopeCount += 1
-      if (ev.optimization && ev.optimization.isRunning) runningScopeCount += 1
-    }
-    const scopeCounts = {
-      active: activeScopeCount,
-      running: runningScopeCount,
-      all: allBaseEvaluated.length
-    }
-
     const evaluated =
       filters.phase === 'all' && !filters.onlyRunning
         ? allBaseEvaluated
@@ -4173,6 +5705,7 @@
       : []
 
     const hasFilterDot = hasNonDefaultFilterDrawerState(uiState, defaultRes, activeAccountId)
+    const activePillsHtml = renderActiveFilterPills(snap, uiState, activeAccountId, defaultRes)
 
     const bannerHtml =
       snap.stale || !snap.ok
@@ -4186,19 +5719,74 @@
         `
         : ''
 
-    const listHtml =
-      evaluated.length > 0
-        ? evaluated
-            .map((item, idx) =>
-              renderAccordionItem(item, idx, uiState, activeAccountId, primaryAccountObj, accounts)
-            )
-            .join('')
-        : `
-          <div class="krb-empty" data-morph-key="empty-state">
-            <div>当前筛选条件下暂无匹配的比赛</div>
-            <button type="button" class="krb-mini-btn" data-action="reset-filters">重置全部筛选</button>
+    const part = partitionCompetitionsForBoard(evaluated)
+    const hasExpandedClosed = part.closed.some(
+      (item) =>
+        (uiState && uiState.expandedSlug === item.comp.slug) ||
+        Boolean(uiState && uiState.expandedSlugs && uiState.expandedSlugs[item.comp.slug])
+    )
+    const closedAutoOpen =
+      filters.phase === 'closed' ||
+      Boolean((uiState.search || '').trim()) ||
+      Boolean(uiState.closedSectionOpen) ||
+      hasExpandedClosed
+
+    let cardSeq = 0
+    const renderCards = (items) =>
+      items
+        .map((item) => {
+          const html = renderAccordionItem(item, cardSeq, uiState, activeAccountId, primaryAccountObj, accounts)
+          cardSeq += 1
+          return html
+        })
+        .join('')
+
+    let listSectionsHtml = ''
+    if (evaluated.length === 0) {
+      listSectionsHtml = `
+        <div class="krb-empty" data-morph-key="empty-state">
+          <div>当前筛选条件下暂无匹配的比赛</div>
+          <button type="button" class="krb-mini-btn" data-action="reset-filters">重置全部筛选</button>
+        </div>
+      `
+    } else {
+      const blocks = []
+      if (part.officialActive.length > 0) {
+        blocks.push(`
+          <div class="krb-sec-banner is-gold" data-morph-key="sec-gold">
+            <span>🏅 官方奖牌赛（重点冲牌）</span>
+            <span class="mono">${part.officialActive.length} 场 · 点标题 ↗ 直达</span>
           </div>
-        `
+          <div class="krb-sec-list" data-morph-key="list-gold">${renderCards(part.officialActive)}</div>
+        `)
+      }
+      if (part.nonMedalActive.length > 0) {
+        blocks.push(`
+          <div class="krb-sec-banner is-gray" data-morph-key="sec-gray">
+            <span>⚪ 非奖牌赛 / 社区赛</span>
+            <span class="mono">${part.nonMedalActive.length} 场</span>
+          </div>
+          <div class="krb-sec-list" data-morph-key="list-gray">${renderCards(part.nonMedalActive)}</div>
+        `)
+      }
+      if (part.closed.length > 0) {
+        blocks.push(`
+          <section class="krb-closed-sec" data-morph-key="sec-closed">
+            <button
+              type="button"
+              class="krb-closed-toggle"
+              data-action="toggle-closed-section"
+              aria-expanded="${closedAutoOpen ? 'true' : 'false'}"
+            >
+              <span>已结束赛题 (${part.closed.length}) ${closedAutoOpen ? '▾' : '▸'}</span>
+              <span class="krb-closed-hint">斜纹区 = 同分扎堆 · 白线 = baseline</span>
+            </button>
+            ${closedAutoOpen ? `<div class="krb-sec-list" data-morph-key="list-closed">${renderCards(part.closed)}</div>` : ''}
+          </section>
+        `)
+      }
+      listSectionsHtml = blocks.join('')
+    }
 
     const unmatchedLeases =
       (snap &&
@@ -4215,17 +5803,17 @@
     )
 
     return `
-      ${renderTopbar(snap, uiState, hasFilterDot)}
+      ${renderTopbar(snap, uiState, hasFilterDot, expBadgeCount)}
       ${renderFilterDrawer(snap, uiState, activeAccountId, defaultRes, accountRows)}
-      ${renderKpiStrip(snap, kpi, activeAccountId, defaultRes, optIndex, optSummary, uiState)}
+      ${renderKpiStrip(snap, kpi, activeAccountId, defaultRes, optIndex, optSummary, uiState, evaluated)}
       ${renderComputeDrawer(snap, optIndex, optSummary, uiState)}
-      ${renderScopeBar(uiState, scopeCounts)}
+      ${activePillsHtml}
       ${bannerHtml}
-      <main class="krb-list" data-morph-key="comp-list">${listHtml}</main>
+      <main class="krb-list" data-morph-key="comp-list">${listSectionsHtml}</main>
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
-        <span>只读 SSH SQLite · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle Board v0.8.4</span>
+        <span>只读 SSH 双分片 · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
+        <span class="mono">Kaggle · RSI v1.0.0</span>
       </footer>
     `
   }
@@ -4357,11 +5945,20 @@
 
     const initialPrefs = loadPrefs()
     const initialSnapshot = loadCachedSnapshot()
+    const initialExperiments = loadCachedExperimentsSnapshot()
     const state = {
+      activeTab: loadActiveTab(),
       snapshot: initialSnapshot,
+      experimentsSnapshot: initialExperiments,
       loading: false,
+      expLoading: false,
       error: null,
+      expError: null,
       ...initialPrefs,
+      expFilters: loadExpFilters(),
+      expFilterOpen: false,
+      expandedExpId: null,
+      closedSectionOpen: false,
       search: '',
       expandedSlug: null,
       openIterDrawers: Object.create(null),
@@ -4458,28 +6055,13 @@
     function syncLoadingUi() {
       const btn = root.querySelector('button[data-action="refresh"]')
       if (!btn) return
-      btn.disabled = Boolean(state.loading)
+      const isLoading = state.activeTab === 'experiments' ? Boolean(state.expLoading) : Boolean(state.loading)
+      btn.disabled = isLoading
       const icon = btn.querySelector('.krb-refresh-icon')
-      if (icon) icon.classList.toggle('icon-spin', Boolean(state.loading))
+      if (icon) icon.classList.toggle('icon-spin', isLoading)
     }
 
     function render() {
-      if (!state.snapshot) {
-        if (state.error) {
-          morphHtml(
-            root,
-            `
-            <div class="krb-boot" data-morph-key="boot-error">
-              <div class="krb-boot-title text-behind">Kaggle 只读看板连接失败</div>
-              <div class="krb-boot-sub">${escapeHtml(state.error)}</div>
-              <button type="button" class="krb-icon-btn is-accent" data-action="refresh">重试连接</button>
-            </div>
-            `
-          )
-        }
-        syncLoadingUi()
-        return
-      }
       morphHtml(root, renderBoardHtml(state.snapshot, state, Date.now()))
       syncLoadingUi()
     }
@@ -4487,7 +6069,9 @@
     function openExternalUrl(url) {
       const safe = safeHttpUrl(url)
       if (!safe) return
-      if (window.orca && typeof window.orca.openUrl === 'function') {
+      if (window.orca && window.orca.shell && typeof window.orca.shell.openExternal === 'function') {
+        void window.orca.shell.openExternal(safe).catch(() => {})
+      } else if (window.orca && typeof window.orca.openUrl === 'function') {
         window.orca.openUrl(safe)
       } else if (window.open) {
         window.open(safe, '_blank', 'noopener,noreferrer')
@@ -4507,9 +6091,42 @@
       const ms = Math.max(45000, (sec + 30) * 1000)
       state.watchdogTimer = setTimeout(() => {
         if (document.visibilityState === 'visible') {
-          void fetchSnapshot(false)
+          if (state.activeTab === 'experiments') {
+            void fetchExperimentsSnapshot(false)
+          } else {
+            void fetchSnapshot(false)
+          }
         }
       }, ms)
+    }
+
+    async function fetchExperimentsSnapshot(force) {
+      if (state.expLoading) return
+      state.expLoading = true
+      syncLoadingUi()
+      try {
+        if (!window.orca || !window.orca.plugin || typeof window.orca.plugin.request !== 'function') {
+          throw new Error('Orca plugin host bridge unavailable')
+        }
+        const snap = await window.orca.plugin.request(
+          'kaggle.experimentsSnapshot',
+          { force: Boolean(force) },
+          { timeoutMs: REQUEST_TIMEOUT_MS }
+        )
+        if (snap && typeof snap === 'object') {
+          state.experimentsSnapshot = snap
+          state.expError = snap.ok ? null : snap.error
+          saveCachedExperimentsSnapshot(snap)
+          if (state.activeTab === 'experiments' && document.visibilityState !== 'hidden') {
+            scheduleWatchdog((state.snapshot && state.snapshot.refreshIntervalSec) || 120)
+          }
+        }
+      } catch (err) {
+        state.expError = err && err.message ? err.message : String(err)
+      } finally {
+        state.expLoading = false
+        render()
+      }
     }
 
     async function fetchSnapshot(force) {
@@ -4561,7 +6178,119 @@
       if (!action) return
 
       if (action === 'refresh') {
-        void fetchSnapshot(true)
+        if (state.activeTab === 'experiments') {
+          void fetchExperimentsSnapshot(true)
+        } else {
+          void fetchSnapshot(true)
+        }
+        return
+      }
+
+      if (action === 'switch-tab') {
+        const nextTab = target.getAttribute('data-tab') === 'experiments' ? 'experiments' : 'results'
+        if (state.activeTab !== nextTab) {
+          clearWatchdog()
+          state.activeTab = nextTab
+          saveActiveTab(nextTab)
+          render()
+          if (nextTab === 'experiments') {
+            void fetchExperimentsSnapshot(false)
+            scheduleWatchdog((state.snapshot && state.snapshot.refreshIntervalSec) || 120)
+          } else {
+            if (!state.snapshot) void fetchSnapshot(false)
+            scheduleWatchdog((state.snapshot && state.snapshot.refreshIntervalSec) || 120)
+          }
+        }
+        return
+      }
+
+      if (action === 'jump-experiments') {
+        const slug = target.getAttribute('data-slug')
+        if (slug) {
+          clearWatchdog()
+          state.expFilters = {
+            ...DEFAULT_EXP_FILTERS,
+            competition: slug,
+            lifecycle: 'all',
+            viewMode: 'grouped',
+            hideEmpty: true
+          }
+          saveExpFilters(state.expFilters)
+          state.activeTab = 'experiments'
+          saveActiveTab('experiments')
+          render()
+          void fetchExperimentsSnapshot(false)
+          scheduleWatchdog((state.snapshot && state.snapshot.refreshIntervalSec) || 120)
+        }
+        return
+      }
+
+      if (action === 'toggle-closed-section') {
+        state.closedSectionOpen = !state.closedSectionOpen
+        render()
+        return
+      }
+
+      if (action === 'clear-filter-pill') {
+        const key = target.getAttribute('data-pill-key')
+        if (key === 'groupId') state.groupId = 'all'
+        else if (key === 'accountId') state.accountId = null
+        else if (key === 'officialMedal') state.officialMedal = 'all'
+        else if (key === 'hasLeaderboard') state.hasLeaderboard = 'all'
+        else if (key === 'phase') state.phase = 'all'
+        else if (key === 'onlyRunning') state.onlyRunning = false
+        else if (key === 'boardMode') state.boardMode = 'auto'
+        else if (key === 'search') state.search = ''
+        persistPrefs()
+        render()
+        syncFiltersToWorker(true)
+        return
+      }
+
+      if (action === 'toggle-exp') {
+        const eid = target.getAttribute('data-exp-id')
+        if (eid) {
+          state.expandedExpId = state.expandedExpId === eid ? null : eid
+          render()
+        }
+        return
+      }
+
+      if (action === 'set-exp-view') {
+        const v = target.getAttribute('data-view') === 'timeline' ? 'timeline' : 'grouped'
+        state.expFilters = { ...normalizeExpFilters(state.expFilters), viewMode: v }
+        saveExpFilters(state.expFilters)
+        render()
+        return
+      }
+
+      if (action === 'toggle-hide-empty') {
+        const cur = normalizeExpFilters(state.expFilters)
+        state.expFilters = { ...cur, hideEmpty: !cur.hideEmpty }
+        saveExpFilters(state.expFilters)
+        render()
+        return
+      }
+
+      if (action === 'clear-exp-pill') {
+        const key = target.getAttribute('data-pill-key')
+        const cur = normalizeExpFilters(state.expFilters)
+        if (key === 'competition') cur.competition = 'all'
+        else if (key === 'status') cur.status = 'all'
+        else if (key === 'source') cur.source = 'all'
+        else if (key === 'lifecycle') cur.lifecycle = 'active'
+        else if (key === 'account') cur.account = 'main'
+        else if (key === 'search') cur.search = ''
+        state.expFilters = cur
+        saveExpFilters(cur)
+        render()
+        return
+      }
+
+      if (action === 'reset-exp-filters') {
+        state.expFilters = { ...DEFAULT_EXP_FILTERS }
+        saveExpFilters(state.expFilters)
+        render()
         return
       }
 
@@ -4690,8 +6419,12 @@
       }
 
       if (action === 'toggle-advanced') {
-        state.advancedOpen = !state.advancedOpen
-        persistPrefs()
+        if (state.activeTab === 'experiments') {
+          state.expFilterOpen = !state.expFilterOpen
+        } else {
+          state.advancedOpen = !state.advancedOpen
+          persistPrefs()
+        }
         render()
         return
       }
@@ -4752,6 +6485,17 @@
 
     root.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter' && ev.key !== ' ') return
+      const expTarget =
+        ev.target && ev.target.closest ? ev.target.closest('[data-action="toggle-exp"]') : null
+      if (expTarget) {
+        const eid = expTarget.getAttribute('data-exp-id')
+        if (eid) {
+          ev.preventDefault()
+          state.expandedExpId = state.expandedExpId === eid ? null : eid
+          render()
+        }
+        return
+      }
       const target =
         ev.target && ev.target.closest ? ev.target.closest('[data-action="toggle-row"]') : null
       if (!target) return
@@ -4767,6 +6511,17 @@
     root.addEventListener('change', (ev) => {
       const el = ev.target
       if (!el || !el.getAttribute) return
+      const expKey = el.getAttribute('data-exp-filter')
+      if (expKey) {
+        const cur = normalizeExpFilters(state.expFilters)
+        if (expKey === 'competition' || expKey === 'status' || expKey === 'source' || expKey === 'lifecycle' || expKey === 'account') {
+          cur[expKey] = el.value
+          state.expFilters = normalizeExpFilters(cur)
+          saveExpFilters(state.expFilters)
+          render()
+        }
+        return
+      }
       const filterKey = el.getAttribute('data-filter')
       if (!filterKey) return
       const val = el.value
@@ -4792,16 +6547,23 @@
     root.addEventListener('input', (ev) => {
       const el = ev.target
       if (!el || !el.getAttribute) return
-      if (el.getAttribute('data-role') === 'search') {
+      const role = el.getAttribute('data-role')
+      if (role === 'search') {
         state.search = el.value || ''
         render()
         syncFiltersToWorker(false)
+      } else if (role === 'exp-search') {
+        state.expFilters = { ...normalizeExpFilters(state.expFilters), search: el.value || '' }
+        saveExpFilters(state.expFilters)
+        render()
       }
     })
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
         clearWatchdog()
+      } else if (state.activeTab === 'experiments') {
+        void fetchExperimentsSnapshot(false)
       } else {
         void fetchSnapshot(false)
       }
@@ -4822,6 +6584,13 @@
         }
         render()
       })
+      window.orca.plugin.on('kaggle.experimentsUpdated', (expSnap) => {
+        if (!expSnap || typeof expSnap !== 'object') return
+        state.experimentsSnapshot = expSnap
+        state.expError = expSnap.ok ? null : expSnap.error
+        saveCachedExperimentsSnapshot(expSnap)
+        render()
+      })
     }
 
     if (window.orca && typeof window.orca.on === 'function') {
@@ -4830,24 +6599,33 @@
       })
     }
 
-    if (state.snapshot) {
+    if (state.snapshot || state.activeTab === 'experiments') {
       render()
     }
 
-    // Parallel mount initialization: sync filters & fetch SWR snapshot concurrently
+    // Parallel mount initialization: sync filters & fetch active shard SWR snapshot
     state.hasSyncedInitialFilters = true
-    void Promise.allSettled([pushFiltersNow(true), fetchSnapshot(false)])
+    const bootTasks = [pushFiltersNow(true), fetchSnapshot(false)]
+    if (state.activeTab === 'experiments') {
+      bootTasks.push(fetchExperimentsSnapshot(false))
+    }
+    void Promise.allSettled(bootTasks)
   }
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       PREFS_STORAGE_KEY,
+      ACTIVE_TAB_STORAGE_KEY,
+      EXP_FILTERS_STORAGE_KEY,
       SNAPSHOT_CACHE_STORAGE_KEY,
+      EXPERIMENTS_CACHE_STORAGE_KEY,
       SNAPSHOT_CACHE_MAX_CHARS,
       DEFAULT_PREFS,
+      DEFAULT_EXP_FILTERS,
       SORT_OPTIONS,
       escapeHtml,
       safeHttpUrl,
+      buildKaggleCompetitionUrl,
       shortMonthDay,
       roundBadgeLabel,
       buildRoundTooltip,
@@ -4861,8 +6639,28 @@
       renderDetailDailyQuotaBar,
       loadPrefs,
       savePrefs,
+      loadActiveTab,
+      saveActiveTab,
+      normalizeExpFilters,
+      loadExpFilters,
+      saveExpFilters,
       loadCachedSnapshot,
       saveCachedSnapshot,
+      loadCachedExperimentsSnapshot,
+      saveCachedExperimentsSnapshot,
+      normalizePrizeDisplay,
+      pctToBarPos,
+      computeBaselineOutcome,
+      resolveFairRank,
+      detectTieCluster,
+      computePersonalMedalStatus,
+      partitionCompetitionsForBoard,
+      isEmptyScoreExperiment,
+      classifyExperimentCvScheme,
+      groupExperimentsByCvScheme,
+      filterExperiments,
+      renderRankProgressSvg,
+      renderExperimentsTab,
       computeDeadlineInfo,
       compareWithSota,
       evaluateCompetition,

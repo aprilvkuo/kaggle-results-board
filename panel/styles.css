@@ -5244,3 +5244,1156 @@ html.dark .krb-detail-quota-label {
 html.dark .krb-detail-quota-sub {
   color: #71717A;
 }
+
+
+/* ==========================================================================
+   v1.0.0 Unified Board (Kaggle · RSI 看板):
+   Dual-Tab Chrome, Plan A Compact Cards (~74-82px), Pure SVG Rank Bar,
+   Tab 2 CV-Scheme Auto-Grouping & Detail Drawer (420px zero overflow)
+   ========================================================================== */
+
+.krb-shell {
+  overflow-x: hidden;
+  max-width: 100%;
+}
+
+/* Segmented Dual-Tab Bar */
+.krb-main-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 2px;
+  margin: 0 0 7px;
+  border-radius: 7px;
+  background: var(--krb-surface-2);
+  border: 1px solid var(--krb-border);
+}
+
+.krb-main-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--krb-muted-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.krb-main-tab:hover {
+  color: var(--krb-fg);
+}
+
+.krb-main-tab.is-active {
+  background: var(--krb-surface);
+  color: var(--krb-fg);
+  border-color: var(--krb-border-strong);
+}
+
+.krb-tab-live-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.18);
+  border: 1px solid rgba(34, 197, 94, 0.48);
+  color: #22c55e;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Single-line slim summary strip (saves ~70px vs old 3 KPI cards) */
+.krb-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  padding: 5px 8px;
+  margin: 0 0 7px;
+  border-radius: 7px;
+  background: var(--krb-surface);
+  border: 1px solid var(--krb-border);
+  font-size: 10.5px;
+  color: var(--krb-muted-fg);
+}
+
+.krb-sum-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 3.5px;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.krb-sum-seg strong {
+  color: var(--krb-fg);
+  font-weight: 700;
+}
+
+.krb-sum-seg strong.is-gold {
+  color: var(--krb-gold-fg);
+}
+
+.krb-sum-seg .is-beat {
+  color: var(--krb-beat-fg);
+}
+
+.krb-sum-sub {
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+}
+
+.krb-sum-sub.is-sr-meta {
+  display: none;
+}
+
+.krb-sum-div {
+  color: var(--krb-border-strong);
+  user-select: none;
+}
+
+.krb-sum-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.krb-sum-btn:hover strong {
+  color: var(--krb-fg);
+}
+
+/* Visible active filter pills */
+.krb-active-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 7px;
+}
+
+.krb-fpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--krb-border-strong);
+  background: var(--krb-surface-2);
+  color: var(--krb-fg);
+  font-size: 10px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.krb-fpill:hover {
+  border-color: var(--krb-primary-bd);
+}
+
+.krb-fpill-x {
+  opacity: 0.7;
+  font-weight: 700;
+}
+
+.krb-fpill.is-clear-all {
+  background: transparent;
+  color: var(--krb-muted-fg);
+}
+
+.krb-fpill.is-empty-toggle {
+  border-color: rgba(148, 163, 184, 0.34);
+  color: var(--krb-muted-fg);
+}
+
+.krb-fpill.is-empty-toggle.is-shown {
+  border-color: rgba(245, 158, 11, 0.42);
+  color: var(--krb-gold-fg);
+}
+
+/* Section banners (Official Medal vs Non-Medal) */
+.krb-sec-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3.5px 8px;
+  margin: 8px 0 5px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.krb-sec-banner:first-child {
+  margin-top: 0;
+}
+
+.krb-sec-banner.is-gold {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.18), rgba(245, 158, 11, 0.04));
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  color: var(--krb-gold-fg);
+}
+
+html.dark .krb-sec-banner.is-gold {
+  color: #fde68a;
+}
+
+.krb-sec-banner.is-gray {
+  background: var(--krb-surface-2);
+  border: 1px solid var(--krb-border);
+  color: var(--krb-muted-fg);
+}
+
+.krb-sec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* Collapsible closed competitions footer */
+.krb-closed-sec {
+  margin-top: 8px;
+}
+
+.krb-closed-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface-2);
+  color: var(--krb-muted-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.krb-closed-toggle:hover {
+  color: var(--krb-fg);
+  border-color: var(--krb-border-strong);
+}
+
+.krb-closed-hint {
+  font-size: 9.5px;
+  font-weight: 400;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krb-closed-sec .krb-sec-list {
+  margin-top: 5px;
+}
+
+/* Plan A Compact Competition Cards (~74-82px, 420px zero overflow) */
+.krb-plan-card {
+  background: var(--krb-surface);
+  border: 1px solid var(--krb-border);
+  border-radius: 7px;
+  overflow: hidden;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.krb-plan-card:hover {
+  border-color: var(--krb-border-strong);
+}
+
+html.dark .krb-plan-card {
+  background: #14171d;
+  border-color: #252a34;
+}
+
+html.dark .krb-plan-card.is-non-medal {
+  background: #12151b;
+}
+
+html.dark .krb-plan-card:hover {
+  border-color: #3a4253;
+  background: #171b23;
+}
+
+.krb-card-body {
+  padding: 7px 9px;
+  cursor: pointer;
+}
+
+.krb-a-row1 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 68px;
+  gap: 7px;
+  align-items: center;
+}
+
+.krb-a-left {
+  min-width: 0;
+}
+
+.krb-a-title-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.krb-comp-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--krb-fg);
+  text-decoration: none;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.krb-comp-link-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krb-comp-link:hover {
+  color: #60a5fa;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.krb-ext-arrow {
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+  flex-shrink: 0;
+}
+
+.krb-comp-link:hover .krb-ext-arrow {
+  color: #60a5fa;
+}
+
+.krb-prize-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: #b45309;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+html.dark .krb-prize-tag {
+  color: #fde047;
+}
+
+.krb-day-tag {
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.krb-day-tag.is-urgent {
+  color: var(--krb-urgent-fg);
+  font-weight: 700;
+}
+
+.krb-day-tag.is-soon {
+  color: var(--krb-soon-fg);
+}
+
+.krb-dir-mark {
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+  flex-shrink: 0;
+}
+
+.krb-a-sub-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  margin-top: 3px;
+}
+
+.krb-mpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+}
+
+.krb-mpill.is-gold {
+  background: rgba(250, 204, 21, 0.18);
+  color: #a16207;
+  border: 1px solid rgba(250, 204, 21, 0.5);
+}
+
+html.dark .krb-mpill.is-gold {
+  color: #fde047;
+}
+
+.krb-mpill.is-silver {
+  background: rgba(203, 213, 225, 0.18);
+  color: #475569;
+  border: 1px solid rgba(203, 213, 225, 0.5);
+}
+
+html.dark .krb-mpill.is-silver {
+  color: #f1f5f9;
+}
+
+.krb-mpill.is-bronze {
+  background: rgba(217, 119, 6, 0.16);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+html.dark .krb-mpill.is-bronze {
+  color: #fdba74;
+}
+
+.krb-mpill.is-tie {
+  background: rgba(251, 191, 36, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+html.dark .krb-mpill.is-tie {
+  color: #fcd34d;
+}
+
+.krb-mpill.is-none {
+  background: var(--krb-surface-2);
+  color: var(--krb-muted-fg);
+  border: 1px solid var(--krb-border-strong);
+}
+
+.krb-mpill.is-no-official {
+  background: transparent;
+  color: var(--krb-muted-fg);
+  border: 1px solid var(--krb-border);
+  font-weight: 500;
+}
+
+.krb-card-scores {
+  font-size: 10px;
+  color: var(--krb-fg);
+  white-space: nowrap;
+}
+
+.krb-card-scores .is-dim {
+  color: var(--krb-muted-fg);
+}
+
+.krb-card-scores .is-win {
+  color: var(--krb-beat-fg);
+  font-weight: 700;
+}
+
+/* Compact 34px right status tile */
+.krb-tile-sm {
+  height: 34px;
+  width: 68px;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+  line-height: 1.1;
+  text-align: center;
+  overflow: hidden;
+}
+
+.krb-tile-sm .krb-tm {
+  font-size: 10.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.krb-tile-sm .krb-ts {
+  font-size: 8.5px;
+  opacity: 0.9;
+  margin-top: 1px;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.krb-tile-sm.is-win {
+  background: #15803d;
+  color: #ffffff;
+  border: 1px solid #22c55e;
+}
+
+.krb-tile-sm.is-close {
+  background: #b45309;
+  color: #fffbeb;
+  border: 1px solid #f59e0b;
+}
+
+.krb-tile-sm.is-gap {
+  background: #7f1d1d;
+  color: #fecaca;
+  border: 1px solid #ef4444;
+}
+
+.krb-tile-sm.is-tie {
+  background: #1e3a5f;
+  color: #dbeafe;
+  border: 1px solid #3b82f6;
+}
+
+.krb-tile-sm.is-pending {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--krb-gold-fg);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+.krb-tile-sm.is-none {
+  background: var(--krb-surface-2);
+  color: var(--krb-muted-fg);
+  border: 1px solid var(--krb-border-strong);
+}
+
+.krb-a-sig-row {
+  margin-top: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* Pure SVG 6px nonlinear rank progress bar (zero inline style) */
+.krb-bar-area {
+  margin-top: 5px;
+}
+
+.krb-rank-svg {
+  display: block;
+  width: 100%;
+  height: 10px;
+  overflow: visible;
+}
+
+.krb-svg-track {
+  fill: rgba(148, 163, 184, 0.22);
+}
+
+html.dark .krb-svg-track {
+  fill: #232733;
+}
+
+.krb-svg-z-bronze {
+  fill: rgba(205, 127, 50, 0.32);
+}
+
+.krb-svg-d-bronze {
+  stroke: rgba(217, 144, 72, 0.78);
+  stroke-width: 1;
+}
+
+.krb-svg-z-silver {
+  fill: rgba(203, 213, 225, 0.34);
+}
+
+.krb-svg-d-silver {
+  stroke: rgba(226, 232, 240, 0.85);
+  stroke-width: 1;
+}
+
+.krb-svg-z-gold {
+  fill: rgba(250, 204, 21, 0.56);
+}
+
+.krb-svg-d-gold {
+  stroke: #fde047;
+  stroke-width: 1;
+}
+
+.krb-svg-tie-bg {
+  fill: rgba(251, 191, 36, 0.14);
+}
+
+.krb-svg-tie-stripe {
+  stroke: rgba(251, 191, 36, 0.65);
+  stroke-width: 2;
+}
+
+.krb-svg-tie-band {
+  stroke: rgba(251, 191, 36, 0.72);
+  stroke-width: 0.8;
+}
+
+.krb-svg-fill.is-win {
+  fill: #4ade80;
+}
+
+.krb-svg-fill.is-close {
+  fill: #fbbf24;
+}
+
+.krb-svg-fill.is-gap {
+  fill: #60a5fa;
+}
+
+.krb-svg-fill.is-tie {
+  fill: #fbbf24;
+}
+
+.krb-svg-btick {
+  stroke: #ffffff;
+  stroke-width: 1.8;
+}
+
+html:not(.dark) .krb-svg-btick {
+  stroke: #0f172a;
+}
+
+.krb-svg-udot {
+  stroke: #0e1013;
+  stroke-width: 1.2;
+}
+
+.krb-svg-udot.is-win {
+  fill: #4ade80;
+}
+
+.krb-svg-udot.is-close {
+  fill: #fbbf24;
+}
+
+.krb-svg-udot.is-gap {
+  fill: #60a5fa;
+}
+
+.krb-svg-udot.is-tie {
+  fill: #fbbf24;
+}
+
+.krb-bar-meta {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+}
+
+.krb-bm-you {
+  color: var(--krb-fg);
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krb-bm-tie {
+  color: #f59e0b;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+html.dark .krb-bm-tie {
+  color: #fcd34d;
+}
+
+.krb-bm-cut {
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Expanded detail enhancements */
+.krb-detail-cutoffs {
+  font-size: 10px;
+  color: var(--krb-fg);
+  padding: 4px 7px;
+  margin-bottom: 5px;
+  border-radius: 4px;
+  background: var(--krb-surface-2);
+  border: 1px solid var(--krb-border);
+}
+
+.krb-detail-tie-note {
+  font-size: 10px;
+  line-height: 1.45;
+  color: #b45309;
+  padding: 5px 7px;
+  margin-bottom: 5px;
+  border-radius: 4px;
+  background: rgba(251, 191, 36, 0.10);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+html.dark .krb-detail-tie-note {
+  color: #fcd34d;
+}
+
+.krb-detail-test-ref {
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+  opacity: 0.82;
+  padding: 3px 6px;
+  margin: 4px 0;
+  border-radius: 4px;
+  border: 1px dashed var(--krb-border);
+}
+
+.krb-detail-cta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.krb-detail-jump {
+  border: 1px solid var(--krb-official-bd);
+  background: var(--krb-official-bg);
+  color: var(--krb-official-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.krb-detail-jump:hover {
+  filter: brightness(1.1);
+}
+
+/* ==========================================================================
+   Tab 2: Experiments Process (Plan C Matte + CV-Scheme Auto-Grouping)
+   ========================================================================== */
+
+.krb-exp-status {
+  justify-content: space-between;
+}
+
+.krb-exp-stat-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.krb-exp-view-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 1.5px;
+  border-radius: 5px;
+  background: var(--krb-surface-2);
+  border: 1px solid var(--krb-border);
+}
+
+.krb-view-btn {
+  border: none;
+  background: transparent;
+  color: var(--krb-muted-fg);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.krb-view-btn.is-active {
+  background: var(--krb-surface);
+  color: var(--krb-fg);
+}
+
+.krb-exp-main-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.krb-exp-comp-card {
+  background: var(--krb-surface);
+  border: 1px solid var(--krb-border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+html.dark .krb-exp-comp-card {
+  background: #14171d;
+  border-color: #252a34;
+}
+
+.krb-exp-comp-head {
+  padding: 7px 9px 6px;
+  border-bottom: 1px solid var(--krb-border);
+}
+
+.krb-exp-comp-l1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.krb-exp-comp-scores {
+  font-size: 10px;
+  color: var(--krb-fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.krb-exp-comp-scores .is-dim {
+  color: var(--krb-muted-fg);
+}
+
+.krb-exp-comp-l2 {
+  margin-top: 2.5px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+}
+
+.krb-exp-comp-zh {
+  margin-top: 3px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--krb-muted-fg);
+}
+
+.krb-cv-group {
+  border-bottom: 1px solid var(--krb-border);
+}
+
+.krb-cv-group:last-child {
+  border-bottom: none;
+}
+
+.krb-cv-group-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  background: var(--krb-surface-2);
+  font-size: 10px;
+}
+
+.krb-cv-group-title {
+  color: var(--krb-fg);
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krb-cv-group-hint {
+  margin-left: auto;
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+}
+
+.krb-cv-group-hint.is-warn {
+  color: var(--krb-soon-fg);
+}
+
+.krb-cv-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0.5px 4.5px;
+  border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.krb-cv-badge.is-exact {
+  background: rgba(34, 197, 94, 0.14);
+  color: #34d399;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.krb-cv-badge.is-v4 {
+  background: rgba(96, 165, 250, 0.14);
+  color: #60a5fa;
+  border: 1px solid rgba(96, 165, 250, 0.35);
+}
+
+.krb-cv-badge.is-proxy {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.krb-cv-badge.is-old {
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+.krb-cv-badge.is-none {
+  background: var(--krb-surface-3);
+  color: var(--krb-muted-fg);
+  border: 1px solid var(--krb-border);
+}
+
+.krb-exp-colhead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 54px 54px 60px;
+  gap: 4px;
+  padding: 3px 9px;
+  font-size: 9px;
+  color: var(--krb-muted-fg);
+  border-bottom: 1px solid var(--krb-border);
+}
+
+.krb-exp-colhead.has-priv {
+  grid-template-columns: minmax(0, 1fr) 48px 48px 48px 54px;
+}
+
+.krb-exp-colhead > span:not(:first-child) {
+  text-align: right;
+}
+
+.krb-exp-item {
+  border-bottom: 1px solid var(--krb-border);
+}
+
+.krb-exp-item:last-child {
+  border-bottom: none;
+}
+
+.krb-exp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 54px 54px 60px;
+  gap: 4px;
+  align-items: center;
+  padding: 5.5px 9px;
+  cursor: pointer;
+}
+
+.krb-exp-row.has-priv {
+  grid-template-columns: minmax(0, 1fr) 48px 48px 48px 54px;
+}
+
+.krb-exp-row:hover {
+  background: var(--krb-surface-2);
+}
+
+.krb-exp-main {
+  min-width: 0;
+}
+
+.krb-exp-title-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.krb-exp-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+.krb-exp-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--krb-fg);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krb-exp-sub {
+  margin-top: 1px;
+  font-size: 9px;
+  color: var(--krb-muted-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.krb-exp-num,
+.krb-exp-delta {
+  text-align: right;
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.krb-exp-num {
+  color: var(--krb-fg);
+}
+
+.krb-exp-num.is-pending,
+.krb-exp-delta.is-pending {
+  color: var(--krb-soon-fg);
+}
+
+.krb-exp-delta.is-win {
+  color: var(--krb-beat-fg);
+  font-weight: 700;
+}
+
+.krb-exp-delta.is-tie {
+  color: var(--krb-tied-fg);
+  font-weight: 600;
+}
+
+.krb-exp-delta.is-close {
+  color: var(--krb-soon-fg);
+  font-weight: 600;
+}
+
+.krb-exp-delta.is-gap {
+  color: var(--krb-behind-fg);
+}
+
+.krb-exp-delta.is-dim {
+  color: var(--krb-muted-fg);
+}
+
+/* Experiment detail drawer */
+.krb-exp-drawer {
+  padding: 7px 9px 9px;
+  background: var(--krb-surface-2);
+  border-top: 1px dashed var(--krb-border-strong);
+  font-size: 10.5px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.krb-exp-drawer-scores {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.krb-exp-sc-chip {
+  padding: 1.5px 6px;
+  border-radius: 4px;
+  background: var(--krb-surface);
+  border: 1px solid var(--krb-border-strong);
+  color: var(--krb-fg);
+  font-size: 10px;
+}
+
+.krb-exp-zh-head {
+  font-weight: 700;
+  color: var(--krb-fg);
+}
+
+.krb-exp-zh-body,
+.krb-exp-method {
+  color: var(--krb-fg);
+  font-size: 10px;
+}
+
+.krb-exp-method .is-dim {
+  color: var(--krb-muted-fg);
+}
+
+.krb-exp-zh-list {
+  margin: 2px 0 0 14px;
+  padding: 0;
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+}
+
+.krb-exp-zh-next {
+  font-size: 10px;
+  color: var(--krb-official-fg);
+}
+
+.krb-exp-weights,
+.krb-exp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.krb-exp-wt,
+.krb-exp-tag {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--krb-surface);
+  border: 1px solid var(--krb-border);
+  color: var(--krb-muted-fg);
+}
+
+.krb-exp-drawer-meta {
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+  word-break: break-word;
+}
+
+.krb-empty-actions {
+  margin-top: 6px;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.krb-f-actions {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.krb-mini-btn.is-on {
+  border-color: var(--krb-official-bd);
+  color: var(--krb-official-fg);
+}
+
+/* Codex P2 #16: prevent 420px drawer/card text clipping on long unbroken tokens/paths */
+.krb-exp-drawer,
+.krb-exp-zh-head,
+.krb-exp-zh-body,
+.krb-exp-zh-next,
+.krb-exp-method,
+.krb-exp-comp-zh,
+.krb-detail-meta-text,
+.krb-detail-cutoffs,
+.krb-detail-tie-note,
+.krb-detail-test-ref {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

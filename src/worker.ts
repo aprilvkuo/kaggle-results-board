@@ -5,11 +5,17 @@ import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import './protocol'
 import {
+  collectRsiExperimentsSnapshot,
+  enforceExperimentsPayloadBudget,
+  MAX_EXPERIMENTS_SNAPSHOT_BYTES
+} from './experiments-probe'
+import {
   buildExecEnv,
   collectKaggleSnapshot,
   collectOrcaBotItems,
   defaultExecRunner,
   enforceSnapshotPayloadBudget,
+  MAX_SNAPSHOT_BYTES,
   sanitizeLoopbackHttpUrl,
   sanitizeOrcaBotName,
   type CommandExecFn
@@ -28,6 +34,7 @@ import type {
   DefaultAccountScope,
   KaggleBoardSnapshot,
   PluginSettings,
+  RsiExperimentsSnapshot,
   StatusBarMode,
   StatusBarSummary,
   UiFilterState
@@ -43,17 +50,31 @@ export const DEFAULT_FILTER_CACHE_PATH = join(
   'orca-kaggle-results-board',
   'ui-filters.json'
 )
-export const DEFAULT_SNAPSHOT_CACHE_PATH = join(
+export const DEFAULT_RESULTS_CACHE_PATH = join(
+  homedir(),
+  '.cache',
+  'orca-kaggle-results-board',
+  'results-v1.json'
+)
+export const LEGACY_SNAPSHOT_CACHE_PATH = join(
   homedir(),
   '.cache',
   'orca-kaggle-results-board',
   'snapshot-v1.json'
 )
+export const DEFAULT_SNAPSHOT_CACHE_PATH = DEFAULT_RESULTS_CACHE_PATH
+export const DEFAULT_EXPERIMENTS_CACHE_PATH = join(
+  homedir(),
+  '.cache',
+  'orca-kaggle-results-board',
+  'experiments-v1.json'
+)
 export const BOOT_REFRESH_DELAY_MS = 1200
 
 const PLUGIN_KEY_CANDIDATES = ['aprilvkuo.kaggle-results-board', 'local.kaggle-results-board']
 const CACHE_TTL_MS = 5000
-const MAX_PERSISTED_SNAPSHOT_BYTES = 250 * 1024
+const MAX_PERSISTED_SNAPSHOT_BYTES = 180 * 1024
+const MAX_PERSISTED_EXPERIMENTS_BYTES = 180 * 1024
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   sshHosts: 'gpu3_ali,gpu3',
@@ -78,6 +99,7 @@ export interface WorkerDeps {
   disableBackgroundPolling?: boolean
   filterCachePath?: string
   snapshotCachePath?: string
+  experimentsCachePath?: string
   bootRefreshDelayMs?: number
 }
 
@@ -127,16 +149,69 @@ function isUsableSnapshotObject(raw: unknown): raw is KaggleBoardSnapshot {
 export function loadPersistedSnapshot(
   cachePath: string = DEFAULT_SNAPSHOT_CACHE_PATH
 ): KaggleBoardSnapshot | null {
+  const candidates =
+    cachePath === DEFAULT_RESULTS_CACHE_PATH ? [cachePath, LEGACY_SNAPSHOT_CACHE_PATH] : [cachePath]
+  for (const candidate of candidates) {
+    try {
+      const raw = readFileSync(candidate, 'utf8')
+      if (Buffer.byteLength(raw, 'utf8') > 256 * 1024) {
+        continue
+      }
+      const parsed: unknown = JSON.parse(raw)
+      if (!isUsableSnapshotObject(parsed)) continue
+      return enforceSnapshotPayloadBudget(parsed, MAX_SNAPSHOT_BYTES)
+    } catch {
+      // try next candidate
+    }
+  }
+  return null
+}
+
+function isUsableExperimentsSnapshot(raw: unknown): raw is RsiExperimentsSnapshot {
+  if (!raw || typeof raw !== 'object') return false
+  const s = raw as Partial<RsiExperimentsSnapshot>
+  if (typeof s.collectedAt !== 'number' || !Number.isFinite(s.collectedAt)) return false
+  if (!Array.isArray(s.competitions) || !Array.isArray(s.experiments)) return false
+  return s.ok === true || s.experiments.length > 0 || s.competitions.length > 0
+}
+
+export function loadPersistedExperimentsSnapshot(
+  cachePath: string = DEFAULT_EXPERIMENTS_CACHE_PATH
+): RsiExperimentsSnapshot | null {
   try {
     const raw = readFileSync(cachePath, 'utf8')
-    if (Buffer.byteLength(raw, 'utf8') > MAX_PERSISTED_SNAPSHOT_BYTES + 16384) {
-      return null
-    }
+    if (Buffer.byteLength(raw, 'utf8') > 256 * 1024) return null
     const parsed: unknown = JSON.parse(raw)
-    if (!isUsableSnapshotObject(parsed)) return null
-    return parsed
+    if (!isUsableExperimentsSnapshot(parsed)) return null
+    return enforceExperimentsPayloadBudget(parsed, MAX_EXPERIMENTS_SNAPSHOT_BYTES)
   } catch {
     return null
+  }
+}
+
+export function savePersistedExperimentsSnapshot(
+  snapshot: RsiExperimentsSnapshot,
+  cachePath: string = DEFAULT_EXPERIMENTS_CACHE_PATH
+): boolean {
+  if (!isUsableExperimentsSnapshot(snapshot)) return false
+  const tmpPath = `${cachePath}.tmp.${process.pid}.${Date.now()}`
+  try {
+    const compacted = enforceExperimentsPayloadBudget(snapshot, MAX_EXPERIMENTS_SNAPSHOT_BYTES)
+    const serialized = JSON.stringify(compacted)
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PERSISTED_EXPERIMENTS_BYTES) {
+      return false
+    }
+    mkdirSync(dirname(cachePath), { recursive: true })
+    writeFileSync(tmpPath, serialized, 'utf8')
+    renameSync(tmpPath, cachePath)
+    return true
+  } catch {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // ignore cleanup failure
+    }
+    return false
   }
 }
 
@@ -316,18 +391,27 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   const snapshotCachePath =
     deps.snapshotCachePath ??
     (deps.filterCachePath
-      ? join(dirname(deps.filterCachePath), 'snapshot-v1.json')
-      : DEFAULT_SNAPSHOT_CACHE_PATH)
+      ? join(dirname(deps.filterCachePath), 'results-v1.json')
+      : DEFAULT_RESULTS_CACHE_PATH)
+  const experimentsCachePath =
+    deps.experimentsCachePath ??
+    (deps.filterCachePath
+      ? join(dirname(deps.filterCachePath), 'experiments-v1.json')
+      : DEFAULT_EXPERIMENTS_CACHE_PATH)
 
   let disposed = false
   const preloadedSnapshot = loadPersistedSnapshot(snapshotCachePath)
+  const preloadedExperiments = loadPersistedExperimentsSnapshot(experimentsCachePath)
   let lastSnapshot: KaggleBoardSnapshot | null = preloadedSnapshot
   let lastGoodSnapshot: KaggleBoardSnapshot | null = preloadedSnapshot
+  let lastExperiments: RsiExperimentsSnapshot | null = preloadedExperiments
+  let lastGoodExperiments: RsiExperimentsSnapshot | null = preloadedExperiments
   let lastSettings: PluginSettings | null = null
   let activeFilters: UiFilterState = loadPersistedUiFilters(filterCachePath)
   let lastSettingsKey = ''
   let lastStatusBarSig = ''
   let inFlight: Promise<KaggleBoardSnapshot> | null = null
+  let inFlightExperiments: Promise<RsiExperimentsSnapshot> | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
   let bootTimer: ReturnType<typeof setTimeout> | null = null
   let currentPollMs = 0
@@ -381,6 +465,79 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
     } catch {
       // non-fatal when no panel is open
     }
+  }
+
+  function broadcastExperiments(snapshot: RsiExperimentsSnapshot): void {
+    if (disposed) return
+    try {
+      orca.panels?.post('kaggle.experimentsUpdated', snapshot)
+    } catch {
+      // non-fatal when no panel is open
+    }
+  }
+
+  async function collectExperiments(force = false): Promise<RsiExperimentsSnapshot> {
+    const settings = !force && lastSettings ? lastSettings : await readPluginSettings(orca)
+    lastSettings = settings
+
+    if (!force && lastExperiments) {
+      const isExpired = now() - lastExperiments.collectedAt >= CACHE_TTL_MS
+      const isDegraded = !lastExperiments.ok || Boolean(lastExperiments.stale)
+      if ((isExpired || isDegraded) && !inFlightExperiments && !disposed) {
+        void collectExperiments(true).catch((err) => {
+          log(`background experiments revalidate error: ${err instanceof Error ? err.message : String(err)}`)
+        })
+      }
+      return lastExperiments
+    }
+
+    if (inFlightExperiments) {
+      return inFlightExperiments
+    }
+
+    let run: Promise<RsiExperimentsSnapshot> | null = null
+    run = (async () => {
+      try {
+        const fresh = await collectRsiExperimentsSnapshot(settings, runner, now)
+        let effective: RsiExperimentsSnapshot
+        if (fresh.ok) {
+          effective = toStrictJson(enforceExperimentsPayloadBudget(fresh, MAX_EXPERIMENTS_SNAPSHOT_BYTES))
+          lastGoodExperiments = effective
+          savePersistedExperimentsSnapshot(effective, experimentsCachePath)
+        } else if (lastGoodExperiments) {
+          effective = toStrictJson(
+            enforceExperimentsPayloadBudget(
+              {
+                ...lastGoodExperiments,
+                ok: false,
+                stale: true,
+                error: fresh.error,
+                lastAttemptAt: fresh.lastAttemptAt,
+                attemptedTargets: fresh.attemptedTargets
+              },
+              MAX_EXPERIMENTS_SNAPSHOT_BYTES
+            )
+          )
+        } else {
+          effective = toStrictJson(
+            enforceExperimentsPayloadBudget(fresh, MAX_EXPERIMENTS_SNAPSHOT_BYTES)
+          )
+        }
+
+        if (!disposed) {
+          lastExperiments = effective
+          broadcastExperiments(effective)
+        }
+        return effective
+      } finally {
+        if (inFlightExperiments === run) {
+          inFlightExperiments = null
+        }
+      }
+    })()
+
+    inFlightExperiments = run
+    return run
   }
 
   async function collect(force = false): Promise<KaggleBoardSnapshot> {
@@ -481,20 +638,25 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
           lastGoodSnapshot = effective
           savePersistedSnapshot(effective, snapshotCachePath)
         } else if (lastGoodSnapshot) {
-          effective = toStrictJson({
-            ...lastGoodSnapshot,
-            ok: false,
-            stale: true,
-            error: fresh.error,
-            lastAttemptAt: fresh.lastAttemptAt,
-            attemptedTargets: fresh.attemptedTargets,
-            dashboardUrl: settings.dashboardUrl,
-            refreshIntervalSec: settings.refreshIntervalSec,
-            defaultAccountScope: settings.defaultAccountScope,
-            defaultAccount: settings.defaultAccount
-          })
+          effective = toStrictJson(
+            enforceSnapshotPayloadBudget(
+              {
+                ...lastGoodSnapshot,
+                ok: false,
+                stale: true,
+                error: fresh.error,
+                lastAttemptAt: fresh.lastAttemptAt,
+                attemptedTargets: fresh.attemptedTargets,
+                dashboardUrl: settings.dashboardUrl,
+                refreshIntervalSec: settings.refreshIntervalSec,
+                defaultAccountScope: settings.defaultAccountScope,
+                defaultAccount: settings.defaultAccount
+              },
+              MAX_SNAPSHOT_BYTES
+            )
+          )
         } else {
-          effective = toStrictJson(fresh)
+          effective = toStrictJson(enforceSnapshotPayloadBudget(fresh, MAX_SNAPSHOT_BYTES))
         }
 
         if (!disposed) {
@@ -537,6 +699,11 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
       void collect(true).catch((err) => {
         log(`poll error: ${err instanceof Error ? err.message : String(err)}`)
       })
+      if (lastExperiments) {
+        void collectExperiments(true).catch((err) => {
+          log(`experiments poll error: ${err instanceof Error ? err.message : String(err)}`)
+        })
+      }
     }, nextMs)
     const timerObj = pollTimer as unknown as { unref?: () => void }
     if (typeof timerObj?.unref === 'function') {
@@ -546,6 +713,10 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
 
   orca.panels.handle('kaggle.snapshot', async (input) => {
     return collect(Boolean(input?.force))
+  })
+
+  orca.panels.handle('kaggle.experimentsSnapshot', async (input) => {
+    return collectExperiments(Boolean(input?.force))
   })
 
   orca.panels.handle('kaggle.settings', async () => {
