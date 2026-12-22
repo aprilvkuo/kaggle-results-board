@@ -2157,6 +2157,10 @@ export const COMPETITION_ALIAS_RULES: readonly CompetitionAliasRule[] = [
     aliases: ['mesogeos-plus-one', 'mesogeos', 'meditwin']
   },
   {
+    slug: 'novartis-breastcancer',
+    aliases: ['novartis-breastcancer', 'novartis', 'breastcancer', 'breast-cancer']
+  },
+  {
     slug: 'one-dollar',
     aliases: ['one-dollar', 'one_dollar', 'onedollar']
   }
@@ -2333,7 +2337,7 @@ function hasTokenMatch(lowerText: string, alias: string): boolean {
         .join('[-_\\s]+')
     : escapeRegExp(token)
   const re = new RegExp(`(?:^|[^a-z0-9])${sepPattern}(?:$|[^a-z0-9]|\\d)`, 'i')
-  return re.test(lowerText) || lowerText.includes(token)
+  return re.test(lowerText)
 }
 
 /**
@@ -2359,11 +2363,16 @@ export function matchCompetitionSlugFromText(
   const exact = slugByLower.get(lower)
   if (exact) return exact
 
-  // Longest known slug substring match
+  // Longest known slug boundary-aware literal match (preserves hyphenated slug identity so
+  // space-separated titles like "Low Cost Motor Imagery Decoding for Rehab (Cross Subject)"
+  // fall through to COMPETITION_ALIAS_RULES with requireAlso/excludeIf disambiguation)
   const sortedSlugs = [...knownSlugs].sort((a, b) => b.length - a.length)
   for (const slug of sortedSlugs) {
-    if (slug.length >= 4 && lower.includes(slug.toLowerCase())) {
-      return slug
+    if (slug.length >= 4) {
+      const slugRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(slug.toLowerCase())}(?:$|[^a-z0-9])`, 'i')
+      if (slugRe.test(lower)) {
+        return slug
+      }
     }
   }
 
@@ -2433,6 +2442,24 @@ function clipCompactText(raw: string | null | undefined, maxLen: number): string
   const s = (raw || '').replace(/\s+/g, ' ').trim()
   if (s.length <= maxLen) return s
   return `${s.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`
+}
+
+function resolveOptimizationDockerSlug(
+  c: RsiDockerContainer,
+  knownSlugs: readonly string[]
+): string | null {
+  const rawComp = c.competition ? c.competition.trim() : ''
+  if (rawComp) {
+    if (knownSlugs.length > 0) {
+      return (
+        knownSlugs.find((s) => s.toLowerCase() === rawComp.toLowerCase()) ??
+        matchCompetitionSlugFromText(rawComp, knownSlugs) ??
+        rawComp
+      )
+    }
+    return matchCompetitionSlugFromText(rawComp, []) ?? rawComp
+  }
+  return knownSlugs.length > 0 ? matchCompetitionSlugFromText(c.containerName, knownSlugs) : null
 }
 
 export function getOptimizationRsiDockerContainers(
@@ -2551,9 +2578,7 @@ export function computeOptimizationSummary(
   const rsiDockerAvailable = isOptimizationRsiDockerAvailable(optimization)
   const dockerCompSlugs = new Set<string>()
   for (const c of dockerContainers) {
-    const slug =
-      (c.competition && c.competition.trim()) ||
-      (knownSlugs.length > 0 ? matchCompetitionSlugFromText(c.containerName, knownSlugs) : null)
+    const slug = resolveOptimizationDockerSlug(c, knownSlugs)
     if (slug) dockerCompSlugs.add(slug)
   }
 
@@ -2639,17 +2664,7 @@ export function buildOptimizationIndex(
 
   const allDocker = getOptimizationRsiDockerContainers(optimization)
   for (const c of allDocker) {
-    let slug: string | null = null
-    if (c.competition && c.competition.trim()) {
-      slug =
-        knownSlugs.length > 0
-          ? knownSlugs.find((s) => s.toLowerCase() === c.competition!.toLowerCase()) ??
-            matchCompetitionSlugFromText(c.competition, knownSlugs) ??
-            c.competition
-          : c.competition
-    } else if (knownSlugs.length > 0) {
-      slug = matchCompetitionSlugFromText(c.containerName, knownSlugs)
-    }
+    const slug = resolveOptimizationDockerSlug(c, knownSlugs)
     if (!slug) continue
     const arr = dockerBySlug.get(slug)
     if (arr) arr.push(c)

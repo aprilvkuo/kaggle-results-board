@@ -943,6 +943,7 @@ describe('v0.6.2 live RSI Docker probe, checkpoint attribution & silent degradat
       'enveda-CASMI26-molecule-id-mass-spectra',
       'santa-2026',
       'google-verifiable-quantum-circuit-compilation',
+      'novartis-breastcancer',
       'demo-active-nlp'
     ]
     assert.equal(
@@ -954,6 +955,19 @@ describe('v0.6.2 live RSI Docker probe, checkpoint attribution & silent degradat
       resolveRsiDockerCompetition(null, 'vqcc-exp-2', knownSlugs),
       'google-verifiable-quantum-circuit-compilation'
     )
+    assert.equal(
+      resolveRsiDockerCompetition(null, 'novartis-rsi-v10-gpu0', knownSlugs),
+      'novartis-breastcancer'
+    )
+    assert.equal(
+      resolveRsiDockerCompetition('breastcancer', 'run-02', knownSlugs),
+      'novartis-breastcancer'
+    )
+    assert.equal(
+      resolveRsiDockerCompetition(null, 'breast-cancer-exp1', knownSlugs),
+      'novartis-breastcancer'
+    )
+    assert.equal(resolveRsiDockerCompetition(null, 'lung-cancer-exp1', knownSlugs), null)
     assert.equal(resolveRsiDockerCompetition(null, 'hungry_booth', knownSlugs), null)
 
     const snap = await collectKaggleSnapshot(
@@ -2401,5 +2415,92 @@ describe('v1.0.0 dual-shard caching, <180 KiB payload budgets & kaggle.experimen
     const reloaded = enforceExperimentsPayloadBudget(first, MAX_EXPERIMENTS_SNAPSHOT_BYTES)
     assert.equal(reloaded.budget.truncated, true)
     assert.equal(reloaded.budget.totalCount, 30)
+  })
+
+  test('v1.0.1 canonicalizes mixed competition aliases across experiments & live Docker containers in experiments shard', async () => {
+    const { isLiveRunningExperiment, filterExperiments, DEFAULT_EXPERIMENT_FILTERS } = await import('./scoring')
+
+    const snap = normalizeRsiExperimentsPayload(
+      {
+        generated_at: '2026-12-22T12:40:00Z',
+        competitions: [
+          {
+            slug: 'novartis-breastcancer',
+            title: 'Novartis - Breast Cancer Progression Prediction',
+            direction: 'maximize',
+            competition_status: 'active',
+            is_expired: false,
+            awards_medals: true,
+            count: 2
+          }
+        ],
+        experiments: [
+          {
+            id: 'exp-nv-alias-1',
+            run_id: 'nv-cox-r1',
+            competition: 'breastcancer',
+            title: 'Breast Cancer Cox baseline',
+            status: 'running',
+            account: 'ghjhit',
+            account_role: 'main',
+            timestamp: '2026-12-22T12:35:00Z'
+          },
+          {
+            id: 'exp-nv-alias-2',
+            run_id: 'nv-lgb-r2',
+            competition: 'Novartis Breast Cancer',
+            title: 'Novartis LGBM blend',
+            status: 'submitted',
+            cv_score: 0.651,
+            public_score: 0.71,
+            account: 'ghjhit',
+            account_role: 'main',
+            timestamp: '2026-12-22T12:30:00Z'
+          }
+        ],
+        live_docker_containers: [
+          {
+            container_name: 'rsi-novartis-nv-cox-r1',
+            competition: 'novartis',
+            status: 'Up 12 minutes'
+          },
+          {
+            container_name: 'breast-cancer-rsi-nv-lgb-r2',
+            status: 'Up 3 minutes'
+          }
+        ]
+      },
+      {
+        collectedAt: 1700000000000,
+        lastAttemptAt: 1700000000000,
+        durationMs: 42,
+        connectedVia: 'gpu3_ali',
+        attemptedTargets: ['gpu3_ali']
+      }
+    )
+
+    assert.equal(snap.experiments.length, 2)
+    assert.equal(snap.experiments[0].competition, 'novartis-breastcancer')
+    assert.equal(snap.experiments[1].competition, 'novartis-breastcancer')
+    assert.equal(snap.liveDockerContainers.length, 2)
+    assert.equal(snap.liveDockerContainers[0].competition, 'novartis-breastcancer')
+    assert.equal(snap.liveDockerContainers[1].competition, 'novartis-breastcancer')
+
+    // Live-running detection matches canonicalized experiment & Docker records
+    assert.equal(
+      isLiveRunningExperiment(snap.experiments[0], snap.liveDockerContainers, snap.liveDockerAvailable),
+      true
+    )
+
+    // Filtering by canonical competition slug returns both alias-ingested experiments
+    const compMap = new Map(snap.competitions.map((c) => [c.slug, c]))
+    const filtered = filterExperiments(
+      snap.experiments,
+      { ...DEFAULT_EXPERIMENT_FILTERS, competition: 'novartis-breastcancer', hideEmpty: true },
+      compMap,
+      snap.liveDockerContainers,
+      snap.liveDockerAvailable
+    )
+    assert.equal(filtered.visible.length, 2)
   })
 })

@@ -8,6 +8,7 @@ import {
   summarizeExecError,
   type CommandExecFn
 } from './probe'
+import { matchCompetitionSlugFromText } from './scoring'
 import type {
   LiveDockerContainer,
   PluginSettings,
@@ -354,12 +355,21 @@ function normalizeExperimentDetails(raw: unknown): RsiExperimentDetails | null {
 export function normalizeRsiExperiment(
   raw: unknown,
   index: number,
-  compBySlug?: Map<string, RsiCompetition>
+  compBySlug?: Map<string, RsiCompetition>,
+  knownSlugs?: readonly string[]
 ): RsiExperiment | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
-  const competition = cleanStr(r.competition, 128)
-  if (!competition) return null
+  const rawComp = cleanStr(r.competition, 128)
+  if (!rawComp) return null
+  const slugs = knownSlugs ?? (compBySlug ? Array.from(compBySlug.keys()) : [])
+  const competition =
+    (compBySlug?.has(rawComp) ? rawComp : null) ??
+    (slugs.length > 0
+      ? slugs.find((s) => s.toLowerCase() === rawComp.toLowerCase()) ??
+        matchCompetitionSlugFromText(rawComp, slugs)
+      : matchCompetitionSlugFromText(rawComp, [])) ??
+    rawComp
   const id = cleanStr(r.id, 128) || `${competition}:${index}`
   const title = cleanStr(r.title, 140) || cleanStr(r.run_id, 96) || id
   const status = (cleanStr(r.status, 32) || 'unknown').toLowerCase()
@@ -435,13 +445,29 @@ export function normalizeRsiExperiment(
   return exp
 }
 
-export function normalizeLiveDockerContainer(raw: unknown): LiveDockerContainer | null {
+export function normalizeLiveDockerContainer(
+  raw: unknown,
+  knownSlugs?: readonly string[]
+): LiveDockerContainer | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
   const container_name = cleanStr(r.container_name ?? r.containerName ?? r.name, 80)
   if (!container_name) return null
   const out: LiveDockerContainer = { container_name }
-  const comp = cleanStr(r.competition ?? r.slug, 128)
+  const rawComp = cleanStr(r.competition ?? r.slug, 128)
+  const slugs = knownSlugs ?? []
+  let comp: string | null = null
+  if (rawComp) {
+    comp =
+      (slugs.length > 0
+        ? slugs.find((s) => s.toLowerCase() === rawComp.toLowerCase()) ??
+          matchCompetitionSlugFromText(rawComp, slugs)
+        : matchCompetitionSlugFromText(rawComp, [])) ?? rawComp
+  } else if (slugs.length > 0) {
+    comp = matchCompetitionSlugFromText(container_name, slugs)
+  } else {
+    comp = matchCompetitionSlugFromText(container_name, [])
+  }
   if (comp) out.competition = comp
   const status = cleanStr(r.status ?? r.statusText, 48)
   if (status) out.status = status
@@ -687,10 +713,11 @@ export function normalizeRsiExperimentsPayload(
     }
   }
 
+  const knownSlugs = competitions.map((c) => c.slug)
   const rawExps = Array.isArray(obj.experiments) ? obj.experiments : []
   const experiments: RsiExperiment[] = []
   for (let i = 0; i < rawExps.length; i += 1) {
-    const e = normalizeRsiExperiment(rawExps[i], i, compBySlug)
+    const e = normalizeRsiExperiment(rawExps[i], i, compBySlug, knownSlugs)
     if (e) experiments.push(e)
   }
   experiments.sort(sortExperimentsDesc)
@@ -698,7 +725,7 @@ export function normalizeRsiExperimentsPayload(
   const rawDockers = Array.isArray(obj.live_docker_containers) ? obj.live_docker_containers : []
   const liveDockerContainers: LiveDockerContainer[] = []
   for (const rd of rawDockers) {
-    const d = normalizeLiveDockerContainer(rd)
+    const d = normalizeLiveDockerContainer(rd, knownSlugs)
     if (d) liveDockerContainers.push(d)
   }
 

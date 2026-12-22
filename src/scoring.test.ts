@@ -1637,9 +1637,9 @@ describe('v0.8.4 OpenSOTA KPI denominator alignment & comparable count breakdown
   })
 })
 
-describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & non-collision)', () => {
-  const FOUR_PD_14_COMPETITIONS: ReadonlyArray<{ slug: string; title: string }> = [
-    // Closed (3)
+describe('v1.0.1 4PD 15-competition alias rules (Novartis / SiClink / MeDiTwin-MESOGEOS & non-collision)', () => {
+  const FOUR_PD_15_COMPETITIONS: ReadonlyArray<{ slug: string; title: string }> = [
+    // Closed (4)
     { slug: 'one-dollar', title: 'One Dollar' },
     {
       slug: 'enveda-CASMI26-molecule-id-mass-spectra',
@@ -1648,6 +1648,10 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
     {
       slug: 'climx-main-track',
       title: 'ClimX: Extreme-aware climate model emulation'
+    },
+    {
+      slug: 'rogii-2-wellbore-curve-tracing',
+      title: 'ROGII Wellbore curves recognition'
     },
     // Active (11)
     { slug: 'name-that-llm', title: 'Name That LLM' },
@@ -1666,10 +1670,6 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
     },
     { slug: 'squares-in-squares', title: 'Squares in Squares' },
     {
-      slug: 'rogii-2-wellbore-curve-tracing',
-      title: 'ROGII Wellbore curves recognition'
-    },
-    {
       slug: 'siclink-mouse-visual-reconstruction-bci-challenge',
       title: 'SiClink Mouse Visual Reconstruction BCI Competition'
     },
@@ -1677,11 +1677,15 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
       slug: 'mesogeos-plus-one',
       title: 'MeDiTwin: Extending the modalities of the MESOGEOS model'
     },
+    {
+      slug: 'novartis-breastcancer',
+      title: 'Novartis - Breast Cancer Progression Prediction'
+    },
     { slug: 'santa-2026', title: 'Santa 2026 - The Elf Calculator' },
     { slug: 'generalist-gaming-agent', title: 'Generalist Gaming Agent' }
   ]
 
-  const FOUR_PD_14_SLUGS = FOUR_PD_14_COMPETITIONS.map((c) => c.slug)
+  const FOUR_PD_15_SLUGS = FOUR_PD_15_COMPETITIONS.map((c) => c.slug)
 
   test('matches siclink-mouse-visual-reconstruction-bci-challenge across case, separators & short aliases', () => {
     const expected = 'siclink-mouse-visual-reconstruction-bci-challenge'
@@ -1702,7 +1706,7 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
     ]
     for (const sample of samples) {
       assert.equal(
-        matchCompetitionSlugFromText(sample, FOUR_PD_14_SLUGS),
+        matchCompetitionSlugFromText(sample, FOUR_PD_15_SLUGS),
         expected,
         `expected ${sample} to match ${expected}`
       )
@@ -1711,7 +1715,7 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
       matchCompetitionSlugForItem(
         'priority: P1 | track: rsi\nbody notes',
         '[P1 · rsi] SiClink Mouse Visual Reconstruction BCI Competition',
-        FOUR_PD_14_SLUGS
+        FOUR_PD_15_SLUGS
       ),
       expected
     )
@@ -1719,7 +1723,7 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
       matchCompetitionSlugForItem(
         'priority: P1 | track: rsi | comp: siclink-mouse-visual-reconstruction-bci-challenge\nbody',
         '[P1] Generic BCI run',
-        FOUR_PD_14_SLUGS
+        FOUR_PD_15_SLUGS
       ),
       expected
     )
@@ -1740,7 +1744,7 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
     ]
     for (const sample of samples) {
       assert.equal(
-        matchCompetitionSlugFromText(sample, FOUR_PD_14_SLUGS),
+        matchCompetitionSlugFromText(sample, FOUR_PD_15_SLUGS),
         expected,
         `expected ${sample} to match ${expected}`
       )
@@ -1749,7 +1753,7 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
       matchCompetitionSlugForItem(
         'priority: P1 | track: rsi\nbody notes',
         '[P1 · rsi] MeDiTwin multimodal sprint',
-        FOUR_PD_14_SLUGS
+        FOUR_PD_15_SLUGS
       ),
       expected
     )
@@ -1757,26 +1761,92 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
       matchCompetitionSlugForItem(
         'priority: P1 | track: rsi | comp: mesogeos-plus-one\nbody',
         '[P1] Generic wildfire model',
-        FOUR_PD_14_SLUGS
+        FOUR_PD_15_SLUGS
       ),
       expected
     )
   })
 
-  test('covers all 14 4PD competitions without cross-competition alias collisions', () => {
+  test('matches novartis-breastcancer across case, separators & breast-cancer aliases without false positives', () => {
+    const expected = 'novartis-breastcancer'
+    const samples = [
+      'novartis-breastcancer',
+      'Novartis-BreastCancer',
+      'novartis_breastcancer_v2',
+      'novartis',
+      'NOVARTIS-gpu0-a100',
+      'breastcancer',
+      'breastcancer_exp3',
+      'breast-cancer',
+      'breast_cancer_fold5',
+      'Novartis Breast Cancer',
+      'Novartis - Breast Cancer Progression Prediction',
+      'Breast Cancer Progression baseline'
+    ]
+    for (const sample of samples) {
+      assert.equal(
+        matchCompetitionSlugFromText(sample, FOUR_PD_15_SLUGS),
+        expected,
+        `expected ${sample} to match ${expected}`
+      )
+    }
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'priority: P1 | track: rsi\nbody notes',
+        '[P1 · novartis] Novartis Breast Cancer survival sprint',
+        FOUR_PD_15_SLUGS
+      ),
+      expected
+    )
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'priority: P1 | track: rsi | comp: novartis-breastcancer\nbody',
+        '[P1] Generic survival model',
+        FOUR_PD_15_SLUGS
+      ),
+      expected
+    )
+    // Framework track without explicit comp: stays unbound even if title mentions Novartis
+    assert.equal(
+      matchCompetitionSlugForItem(
+        'priority: P1 | track: rsi2\nframework refactor',
+        '[P1 · rsi2] Evaluate Novartis & Santa export guard',
+        FOUR_PD_15_SLUGS
+      ),
+      null
+    )
+    // Unrelated cancer / medical & embedded-substring strings must NOT falsely bind to novartis-breastcancer
+    for (const neg of [
+      'lung-cancer-detection',
+      'cancer-prediction-v1',
+      'breast-ultrasound-seg',
+      'nonovartis',
+      'mybreastcancerous',
+      'breast-cancerous',
+      'xnovartis-breastcancerx'
+    ]) {
+      assert.equal(
+        matchCompetitionSlugFromText(neg, FOUR_PD_15_SLUGS),
+        null,
+        `expected ${neg} NOT to match novartis-breastcancer`
+      )
+    }
+  })
+
+  test('covers all 15 4PD competitions without cross-competition alias collisions', () => {
     const ruleSlugs = new Set(COMPETITION_ALIAS_RULES.map((r) => r.slug))
-    assert.equal(FOUR_PD_14_COMPETITIONS.length, 14)
+    assert.equal(FOUR_PD_15_COMPETITIONS.length, 15)
 
     // Every 4PD competition has a rule and matches itself cleanly by both slug and Kaggle title
-    for (const comp of FOUR_PD_14_COMPETITIONS) {
+    for (const comp of FOUR_PD_15_COMPETITIONS) {
       assert.equal(ruleSlugs.has(comp.slug), true, `missing alias rule for ${comp.slug}`)
       assert.equal(
-        matchCompetitionSlugFromText(comp.slug, FOUR_PD_14_SLUGS),
+        matchCompetitionSlugFromText(comp.slug, FOUR_PD_15_SLUGS),
         comp.slug,
         `slug mismatch for ${comp.slug}`
       )
       assert.equal(
-        matchCompetitionSlugFromText(comp.title, FOUR_PD_14_SLUGS),
+        matchCompetitionSlugFromText(comp.title, FOUR_PD_15_SLUGS),
         comp.slug,
         `title mismatch for ${comp.slug} (${comp.title})`
       )
@@ -1789,7 +1859,7 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
           ? `${alias} ${rule.requireAlso.join(' ')}`
           : alias
         assert.equal(
-          matchCompetitionSlugFromText(probeText, FOUR_PD_14_SLUGS),
+          matchCompetitionSlugFromText(probeText, FOUR_PD_15_SLUGS),
           rule.slug,
           `alias "${alias}" (probe "${probeText}") collided instead of matching ${rule.slug}`
         )
@@ -1808,7 +1878,7 @@ describe('v0.8.7 4PD 14-competition alias rules (SiClink / MeDiTwin-MESOGEOS & n
     ]
     for (const sample of non4pdSamples) {
       assert.equal(
-        matchCompetitionSlugFromText(sample, FOUR_PD_14_SLUGS),
+        matchCompetitionSlugFromText(sample, FOUR_PD_15_SLUGS),
         null,
         `unexpected false match for "${sample}"`
       )
@@ -2062,5 +2132,143 @@ describe('v1.0.0 unified board pure scoring: rank_min, Novartis tie, enveda guar
     const unknownDirOut = computeBaselineOutcome(0.95, 0.90, null)
     assert.equal(unknownDirOut.kind, 'none')
     assert.equal(unknownDirOut.tileSub, '方向未知')
+  })
+
+  test('v1.0.1 Novartis live baseline (0.71 vs Open SOTA 0.72, maximize): strictly lagging by 0.01, never beaten, and binds GPU/Item/Docker/Ledger cleanly', () => {
+    // 1. Baseline outcome across both 'maximize' and 'higher' direction spellings
+    for (const dir of ['maximize', 'higher'] as const) {
+      const out = computeBaselineOutcome(0.71, 0.72, dir)
+      assert.equal(out.kind, 'close')
+      assert.notEqual(out.kind, 'win')
+      assert.notEqual(out.kind, 'tie')
+      assert.equal(out.tileMain, '差 1.4%')
+      assert.equal(out.tileSub, '差 0.01')
+      assert.ok(out.advantageDelta !== null && Math.abs(out.advantageDelta - -0.01) < 1e-12)
+    }
+
+    // 2. compareWithSota + evaluateCompetition + computeKpiSummary never count 0.71 vs 0.72 as beaten
+    const primaryAcc = SYNTHETIC_SNAPSHOT.accounts.find((a) => !a.isTest)!
+    const novartisComp = {
+      ...SYNTHETIC_SNAPSHOT.competitions[0],
+      slug: 'novartis-breastcancer',
+      title: 'Novartis - Breast Cancer Progression Prediction',
+      direction: 'higher' as const,
+      status: 'active' as const,
+      awardsMedals: true,
+      teamCount: 2877,
+      accounts: {
+        [primaryAcc.id]: {
+          ...SYNTHETIC_SNAPSHOT.competitions[0].accounts[primaryAcc.id],
+          public: {
+            bestScore: 0.71,
+            bestAt: '2026-12-20T07:27:03Z',
+            submissionCount: 1,
+            rank: {
+              rank: 901,
+              rankMin: 90,
+              percentMin: 3.1067,
+              total: 2877,
+              score: 0.71,
+              rankedAt: '2026-12-22T11:11:38Z',
+              source: 'kaggle_leaderboard'
+            },
+            medal: null,
+            unofficialMedal: null
+          },
+          private: {
+            bestScore: null,
+            bestAt: null,
+            submissionCount: 1,
+            rank: null,
+            medal: null,
+            unofficialMedal: null
+          }
+        }
+      },
+      openSota: {
+        public: {
+          board: 'public' as const,
+          score: 0.72,
+          title: 'Breasts and Hope.',
+          url: 'https://www.kaggle.com/code/prvsiyan/breasts-and-hope',
+          author: 'prvsiyan',
+          source: 'kaggle_code_list_score',
+          discoveredAt: '2026-12-22T12:17:00Z',
+          projectedRankMin: 1,
+          projectedTotal: 2896,
+          projectedPercent: 0.0345
+        },
+        private: null
+      }
+    }
+
+    const sotaCmp = compareWithSota(novartisComp, 'public', 0.71)
+    assert.equal(sotaCmp.status, 'behind')
+    assert.equal(sotaCmp.surpassed, false)
+    assert.equal(sotaCmp.tied, false)
+    assert.ok(sotaCmp.delta !== null && Math.abs(sotaCmp.delta - -0.01) < 1e-12)
+    assert.ok(sotaCmp.advantageDelta !== null && Math.abs(sotaCmp.advantageDelta - -0.01) < 1e-12)
+
+    const ev = evaluateCompetition(
+      novartisComp,
+      'public',
+      primaryAcc.id,
+      Date.parse('2026-12-22T13:00:00Z'),
+      primaryAcc.id
+    )
+    assert.equal(ev.sotaComparison.status, 'behind')
+    assert.equal(ev.sotaComparison.surpassed, false)
+    assert.equal(ev.primarySotaComparison.status, 'behind')
+    assert.equal(ev.primarySotaComparison.surpassed, false)
+    const kpi = computeKpiSummary([ev], 1)
+    assert.equal(kpi.surpassedSota, 0)
+    assert.equal(kpi.withSota, 1)
+    assert.equal(kpi.primarySurpassedSota, 0)
+    assert.equal(kpi.primaryWithSota, 1)
+
+    // 3. Optimization index & summary bind GPU lease, Orca item, Docker containers, and ledger cleanly with 1:1 count parity
+    const nvOptimization = {
+        enabled: true,
+        gpuPool: {
+          ok: true,
+          activeLeaseCount: 1,
+          leases: [
+            { server: 'gpu3', gpuIndex: 2, gpuModel: 'A100', taskName: 'item560-novartis-cox-v2', utilPercent: 95 }
+          ],
+          unmatchedLeases: []
+        },
+        orcaItems: {
+          ok: true,
+          botName: 'rsi-kaggle',
+          items: [
+            { number: 560, status: 'in_progress', title: '[P1 · novartis] Novartis Breast Cancer冲银牌', activeWorkers: 1 }
+          ]
+        },
+        ledger: {
+          ok: true,
+          bySlug: {
+            'novartis-breastcancer': [
+              { ts: '2026-12-20T07:27:03Z', status: 'complete', summary: 'Cox blend 0.71', cvScore: 0.651077 }
+            ]
+          }
+        },
+        rsiDockerAvailable: true,
+        rsiDockerContainers: [
+          { containerName: 'breast-cancer-rsi-v10-gpu2', imageTag: 'rsi-auto:v10', statusText: 'Up 15m', competition: null },
+          { containerName: 'run-nv-2', imageTag: 'rsi-auto:v10', statusText: 'Up 5m', competition: 'breastcancer' }
+        ]
+    }
+    const optIndex = buildOptimizationIndex(nvOptimization, [novartisComp])
+    const optSummary = computeOptimizationSummary(nvOptimization, [novartisComp])
+    const nvOpt = optIndex.get('novartis-breastcancer')
+    assert.ok(nvOpt)
+    assert.equal(nvOpt.gpu?.count, 1)
+    assert.equal(nvOpt.items.length, 1)
+    assert.equal(nvOpt.items[0].number, 560)
+    assert.equal(nvOpt.ledger.length, 1)
+    assert.equal(nvOpt.rsiDockerContainers.length, 2)
+    assert.equal(optIndex.size, 1)
+    assert.equal(optSummary.rsiDockerCount, 2)
+    assert.equal(optSummary.rsiDockerCompCount, 1)
   })
 })

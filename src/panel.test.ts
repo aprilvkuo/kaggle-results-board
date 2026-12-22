@@ -197,7 +197,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-plan-card/)
     assert.match(collapsedHtml, /<svg class="krb-rank-svg"/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle · RSI v1\.0\.0/)
+    assert.match(collapsedHtml, /Kaggle · RSI v1\.0\.1/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -552,7 +552,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '1.0.0')
+    assert.equal(manifest.version, '1.0.1')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -883,7 +883,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(htmlAll, /UTC 00:00 \/ 北京时间 08:00 重置/)
     assert.match(htmlAll, /官方实测\+今日提交/)
     assert.match(htmlAll, /08:00 重置/)
-    assert.match(htmlAll, /Kaggle · RSI v1\.0\.0/)
+    assert.match(htmlAll, /Kaggle · RSI v1\.0\.1/)
     // XSS escaping on account name in tooltip and detail bar
     assert.equal(htmlAll.includes('demo_primary<b>'), false)
     assert.match(htmlAll, /demo_primary&lt;b&gt;/)
@@ -1064,7 +1064,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">4<\/span><span class="krb-kpi-slash"> \/ <\/span><span>14<\/span>/
     )
     assert.match(html14, /<span class="krb-sum-sub mono">可比 9 · Top10% 4场<\/span>/)
-    assert.match(html14, /Kaggle · RSI v1\.0\.0/)
+    assert.match(html14, /Kaggle · RSI v1\.0\.1/)
 
     // Case 2: comparable === total (4 active, all 4 have OpenSOTA, 2 beat)
     const snapAllComparable: KaggleBoardSnapshot = {
@@ -1372,6 +1372,91 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     )
     assert.match(htmlBootNull, /data-action="switch-tab"[\s\S]*?data-tab="experiments"/)
     assert.match(htmlBootNull, /Connection refused/)
+  })
+
+  test('v1.0.1 Novartis live口径 (0.71 vs Open SOTA 0.72, #901/2877 rankMin=#90): official medal section & lagging badge, never beaten', () => {
+    const nowMs = Date.parse('2026-12-22T13:00:00Z')
+    const primaryAcc = SYNTHETIC_SNAPSHOT.accounts.find((a) => !a.isTest)!
+    const nvSnap: KaggleBoardSnapshot = {
+      ...SYNTHETIC_SNAPSHOT,
+      competitions: [
+        {
+          ...SYNTHETIC_SNAPSHOT.competitions[1],
+          slug: 'novartis-breastcancer',
+          title: 'Novartis - Breast Cancer Progression Prediction',
+          url: 'https://www.kaggle.com/competitions/novartis-breastcancer',
+          direction: 'higher',
+          status: 'active',
+          awardsMedals: true,
+          prize: '$50,000',
+          prizeUsd: 50000,
+          teamCount: 2877,
+          accounts: {
+            [primaryAcc.id]: {
+              ...SYNTHETIC_SNAPSHOT.competitions[1].accounts[primaryAcc.id],
+              public: {
+                bestScore: 0.71,
+                bestAt: '2026-12-20T07:27:03Z',
+                submissionCount: 1,
+                rank: {
+                  rank: 901,
+                  rankMin: 90,
+                  percentMin: 3.1067,
+                  total: 2877,
+                  score: 0.71,
+                  rankedAt: '2026-12-22T11:11:38Z',
+                  source: 'kaggle_leaderboard'
+                },
+                medal: null,
+                unofficialMedal: null
+              },
+              private: {
+                bestScore: null,
+                bestAt: null,
+                submissionCount: 1,
+                rank: null,
+                medal: null,
+                unofficialMedal: null
+              }
+            }
+          },
+          openSota: {
+            public: {
+              board: 'public',
+              score: 0.72,
+              title: 'Breasts and Hope.',
+              url: 'https://www.kaggle.com/code/prvsiyan/breasts-and-hope',
+              author: 'prvsiyan',
+              source: 'kaggle_code_list_score',
+              discoveredAt: '2026-12-22T12:17:00Z',
+              projectedRankMin: 1,
+              projectedTotal: 2896,
+              projectedPercent: 0.0345
+            },
+            private: null
+          },
+          medalCutoffs: {
+            public: {
+              total: 2896,
+              gold: { rank: 15, score: 0.72, total: 2896, percent: 0.52 },
+              silver: { rank: 144, score: 0.71, total: 2896, percent: 4.97 },
+              bronze: { rank: 289, score: 0.71, total: 2896, percent: 9.98 }
+            },
+            private: null
+          }
+        }
+      ]
+    }
+
+    const html = panelApp.renderBoardHtml(nvSnap, { ...panelApp.DEFAULT_PREFS }, nowMs)
+    assert.match(html, /🏅 官方奖牌赛（重点冲牌）/)
+    assert.match(html, /data-comp-slug="novartis-breastcancer"/)
+    const nvCard = html.split('data-comp-slug="novartis-breastcancer"')[1] || ''
+    assert.match(nvCard, /0\.71[\s\S]*?vs 0\.72/)
+    assert.match(nvCard, /krb-tile-sm is-close[\s\S]*?差 1\.4%[\s\S]*?差 0\.01/)
+    assert.equal(nvCard.includes('krb-tile-sm is-win'), false)
+    assert.equal(nvCard.includes('超 +'), false)
+    assert.match(nvCard, /并列#90 · 顺位#901/)
   })
 })
 
