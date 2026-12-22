@@ -6397,3 +6397,406 @@ html.dark .krb-exp-comp-card {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+
+/* ===== v1.1.0 Option 3: Strategy Version & Docker Image Dual-View ===== */
+.krb-exp-comp-l2 {
+  justify-content: space-between;
+}
+
+.krb-exp-comp-l2-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.krb-exp-group-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 1.5px;
+  border-radius: 5px;
+  background: var(--krb-surface-2);
+  border: 1px solid var(--krb-border);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.krb-grp-btn {
+  border: none;
+  background: transparent;
+  color: var(--krb-muted-fg);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.krb-grp-btn.is-active {
+  background: var(--krb-surface);
+  color: var(--krb-fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+html.dark .krb-grp-btn.is-active {
+  background: #232a36;
+  color: #f3f6fb;
+}
+
+/* Clickable per-competition version scoreboard strip */
+.krb-exp-ver-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.krb-ver-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--krb-border);
+  background: var(--krb-surface-2);
+  color: var(--krb-muted-fg);
+  font-size: 9.5px;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.krb-ver-chip:hover {
+  border-color: var(--krb-border-strong);
+  color: var(--krb-fg);
+}
+
+.krb-ver-chip-name {
+  font-weight: 600;
+  color: var(--krb-fg);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.krb-ver-chip-score {
+  color: var(--krb-muted-fg);
+}
+
+.krb-ver-chip.is-best {
+  background: rgba(14, 165, 233, 0.1);
+  border-color: rgba(14, 165, 233, 0.35);
+}
+
+.krb-ver-chip.is-best .krb-ver-chip-name,
+.krb-ver-chip.is-best .krb-ver-chip-score {
+  color: #0369a1;
+}
+
+html.dark .krb-ver-chip.is-best {
+  background: rgba(56, 189, 248, 0.13);
+  border-color: rgba(56, 189, 248, 0.36);
+}
+
+html.dark .krb-ver-chip.is-best .krb-ver-chip-name,
+html.dark .krb-ver-chip.is-best .krb-ver-chip-score {
+  color: #38bdf8;
+}
+
+.krb-ver-chip.is-selected {
+  border-color: #0284c7;
+  background: rgba(14, 165, 233, 0.18);
+  box-shadow: 0 0 0 1px rgba(14, 165, 233, 0.35);
+}
+
+html.dark .krb-ver-chip.is-selected {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);
+}
+
+/* Row inline micro-badges (Strategy cyan-blue + Docker slate/dashed + live pill) */
+.krb-exp-badges-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.krb-ver-badge {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 600;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  background: rgba(14, 165, 233, 0.11);
+  color: #0369a1;
+  border: 1px solid rgba(14, 165, 233, 0.32);
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+html.dark .krb-ver-badge {
+  background: rgba(56, 189, 248, 0.13);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.34);
+}
+
+.krb-ver-badge.is-empty {
+  background: transparent;
+  color: var(--krb-muted-fg);
+  border: 1px dashed var(--krb-border-strong);
+  font-weight: 500;
+}
+
+.krb-docker-badge {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 500;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  background: var(--krb-surface-2);
+  color: var(--krb-fg);
+  border: 1px solid var(--krb-border-strong);
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+html.dark .krb-docker-badge {
+  background: rgba(148, 163, 184, 0.1);
+  color: #cbd5e1;
+  border-color: rgba(148, 163, 184, 0.28);
+}
+
+.krb-docker-badge.is-missing {
+  background: transparent;
+  color: var(--krb-muted-fg);
+  border: 1px dashed var(--krb-border-strong);
+  opacity: 0.85;
+}
+
+.krb-live-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0.5px 5px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+html.dark .krb-live-pill {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+
+/* Version-grouped collapsible blocks (按版本分组) */
+.krb-ver-block {
+  border-bottom: 1px solid var(--krb-border);
+}
+
+.krb-ver-block:last-child {
+  border-bottom: none;
+}
+
+.krb-ver-block-head {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: var(--krb-surface-2);
+  padding: 6px 9px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--krb-fg);
+}
+
+.krb-ver-block-head:hover {
+  background: var(--krb-surface-3);
+}
+
+html.dark .krb-ver-block-head {
+  background: #181c24;
+}
+
+html.dark .krb-ver-block-head:hover {
+  background: #1d222c;
+}
+
+.krb-ver-head-l1 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.krb-ver-chevron {
+  font-size: 10px;
+  color: var(--krb-muted-fg);
+  width: 10px;
+  flex-shrink: 0;
+}
+
+.krb-ver-head-cnt {
+  margin-left: auto;
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+}
+
+.krb-ver-head-l2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-left: 15px;
+  width: 100%;
+}
+
+.krb-ver-head-best {
+  font-size: 9.5px;
+  color: var(--krb-muted-fg);
+  white-space: nowrap;
+}
+
+.krb-ver-delta {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.krb-ver-delta.is-better {
+  background: rgba(34, 197, 94, 0.14);
+  color: #15803d;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+html.dark .krb-ver-delta.is-better {
+  color: #34d399;
+}
+
+.krb-ver-delta.is-worse {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+html.dark .krb-ver-delta.is-worse {
+  color: #f87171;
+}
+
+.krb-ver-delta.is-tie {
+  background: var(--krb-surface);
+  color: var(--krb-muted-fg);
+  border: 1px solid var(--krb-border);
+}
+
+.krb-ver-delta.is-incomparable {
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+html.dark .krb-ver-delta.is-incomparable {
+  color: #fbbf24;
+}
+
+.krb-ver-delta.is-baseline {
+  color: var(--krb-muted-fg);
+  padding: 1px 2px;
+}
+
+.krb-ver-block-body {
+  border-top: 1px solid var(--krb-border);
+}
+
+/* Runtime Environment card inside expanded experiment detail drawer */
+.krb-exp-env-card {
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: var(--krb-surface);
+  border: 1px solid var(--krb-border);
+}
+
+html.dark .krb-exp-env-card {
+  background: #12151b;
+  border-color: #252b36;
+}
+
+.krb-exp-env-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.krb-exp-env-cell {
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: var(--krb-surface-2);
+  border: 1px solid var(--krb-border);
+  min-width: 0;
+}
+
+html.dark .krb-exp-env-cell {
+  background: #171b23;
+  border-color: #232934;
+}
+
+.krb-exp-env-cell.is-full {
+  grid-column: 1 / -1;
+}
+
+.krb-exp-env-label {
+  font-size: 9px;
+  color: var(--krb-muted-fg);
+  line-height: 1.3;
+  margin-bottom: 2px;
+}
+
+.krb-exp-env-val {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--krb-fg);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.krb-exp-env-val.is-image {
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.krb-exp-env-val.is-dim {
+  color: var(--krb-muted-fg);
+  font-weight: 400;
+}

@@ -21,6 +21,7 @@ const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
   SNAPSHOT_CACHE_MAX_CHARS: number
   DEFAULT_PREFS: Record<string, unknown>
   DEFAULT_EXP_FILTERS: Record<string, unknown>
+  normalizeExpFilters: (raw: unknown) => Record<string, unknown>
   escapeHtml: (v: unknown) => string
   safeHttpUrl: (v: unknown) => string | null
   shortMonthDay: (iso: unknown) => string | null
@@ -1460,3 +1461,345 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
   })
 })
 
+
+describe('v1.1.0 Option 3: dual-view experiments panel (version strip, micro-badges, version blocks & runtime env drawer)', () => {
+  const sampleExpSnap = {
+    ok: true,
+    stale: false,
+    error: null,
+    collectedAt: Date.parse('2026-12-23T00:00:00Z'),
+    lastAttemptAt: Date.parse('2026-12-23T00:00:00Z'),
+    durationMs: 18,
+    connectedVia: 'gpu3_ali',
+    attemptedTargets: ['gpu3_ali'],
+    generatedAt: '2026-12-23T00:00:00Z',
+    liveDockerAvailable: true,
+    liveDockerContainers: [
+      {
+        container_name: 'novartis-simple-e007-live',
+        competition: 'novartis-breastcancer',
+        status: 'Up 15m',
+        image: 'rsi-auto:v10.0.0-py313-pi110'
+      }
+    ],
+    competitions: [
+      {
+        slug: 'rogii-2-wellbore-curve-tracing',
+        title: 'ROGII 测井曲线追踪',
+        direction: 'maximize',
+        main_best_score: 0.8843,
+        open_sota_score: 0.85,
+        competition_status: 'active',
+        is_expired: false,
+        count: 3
+      },
+      {
+        slug: 'novartis-breastcancer',
+        title: 'Novartis 乳腺癌',
+        direction: 'maximize',
+        main_best_score: 0.71,
+        open_sota_score: 0.72,
+        competition_status: 'active',
+        is_expired: false,
+        running_docker_count: 1,
+        count: 2
+      }
+    ],
+    experiments: [
+      {
+        id: 'rog-1',
+        run_id: 'rogii-v10-item372-w7a-v3-simple',
+        competition: 'rogii-2-wellbore-curve-tracing',
+        title: 'W7A-v3 全分辨率未抽稀',
+        status: 'complete',
+        strategy_version: 'v10·simple',
+        engine: 'simple',
+        docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+        docker_short: 'v10.0-pi110',
+        code_sha: 'd7ba870',
+        cv_score: 0.8981,
+        cv_scheme: 'v1 selection',
+        public_score: 0.8843,
+        account: 'ghjhit',
+        account_role: 'main',
+        timestamp: '2026-12-22T12:00:00Z',
+        zh_summary: { headline: 'W7A-v3 全分辨率未抽稀', takeaway: '主榜突破 0.8843' }
+      },
+      {
+        id: 'rog-2',
+        run_id: 'rogii-v952-w4c',
+        competition: 'rogii-2-wellbore-curve-tracing',
+        title: 'W4c 旗舰集成',
+        status: 'complete',
+        strategy_version: 'v9.5',
+        docker_image: 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2',
+        docker_short: 'v9.5.2',
+        cv_score: 0.8335,
+        cv_scheme: 'v1 selection',
+        public_score: 0.8049,
+        account: 'ghjhit',
+        account_role: 'main',
+        timestamp: '2026-12-17T12:00:00Z'
+      },
+      {
+        id: 'rog-3',
+        run_id: 'rogii-rsi-v865-a',
+        competition: 'rogii-2-wellbore-curve-tracing',
+        title: '纯自动探索 R3',
+        status: 'complete',
+        strategy_version: 'v8.6',
+        docker_image: 'rsi-auto:v7-llm-nlp-vision-v8.6.5',
+        docker_short: 'v8.6.5',
+        cv_score: 0.791,
+        cv_scheme: '5-fold GroupKFold',
+        account: 'ghjhit',
+        account_role: 'main',
+        timestamp: '2026-12-10T12:00:00Z'
+      },
+      {
+        id: 'nv-live',
+        run_id: 'novartis-simple-e007-live',
+        competition: 'novartis-breastcancer',
+        title: '当前在跑第 9 轮 (e007 最优)',
+        status: 'running',
+        strategy_version: 'v10·simple',
+        engine: 'simple',
+        docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+        docker_short: 'v10.0-pi110',
+        cv_score: 0.675,
+        cv_scheme: 'v1 selection',
+        account: 'ghjhit',
+        account_role: 'main',
+        timestamp: '2026-12-22T23:50:00Z'
+      },
+      {
+        id: 'nv-old',
+        run_id: 'novartis-simple-item487-20261220',
+        competition: 'novartis-breastcancer',
+        title: '12-20 基线候选 e013',
+        status: 'complete',
+        strategy_version: 'v10·simple',
+        cv_score: 0.6511,
+        cv_scheme: 'v1 selection',
+        public_score: 0.71,
+        account: 'ghjhit',
+        account_role: 'main',
+        timestamp: '2026-12-20T07:27:00Z'
+      }
+    ],
+    accounts: ['ghjhit'],
+    budget: { bytes: 4200, maxBytes: 156 * 1024, truncated: false, returnedCount: 5, totalCount: 5 }
+  }
+
+  test('migrates legacy expFilters cleanly and renders default CV view with version strip, strategy+Docker micro-badges, runtime env card & zero inline style=', () => {
+    const migrated = panelApp.normalizeExpFilters({
+      competition: 'rogii-2-wellbore-curve-tracing',
+      viewMode: 'grouped',
+      hideEmpty: true
+    })
+    assert.equal(migrated.groupBy, 'cv')
+    assert.equal(migrated.strategyVersion, 'all')
+    assert.equal(migrated.dockerImage, 'all')
+
+    const html = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: sampleExpSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS, groupBy: 'cv' },
+        expFilterOpen: true,
+        expandedExpId: 'rog-1'
+      },
+      Date.parse('2026-12-23T00:00:00Z')
+    )
+
+    // Zero inline style= hygiene
+    assert.equal(/\sstyle="/i.test(html), false)
+
+    // Segmented group-by switch + clickable version scoreboard strip
+    assert.match(html, /data-action="set-exp-group-by" data-group-by="cv"/)
+    assert.match(html, /data-action="set-exp-group-by" data-group-by="version"/)
+    assert.match(html, /krb-ver-chip mono is-best[\s\S]*?v10·simple[\s\S]*?0\.8981/)
+    assert.match(html, /data-action="toggle-strategy-chip" data-strategy="v9\.5"/)
+
+    // Inline strategy & Docker micro-badges (including honest dashed 未记录 & full-name tooltip)
+    assert.match(html, /krb-ver-badge mono" title="策略版本: v10·simple">v10·simple/)
+    assert.match(html, /krb-docker-badge mono" title="Docker 镜像: rsi-auto:v10\.0\.0-py313-pi110">🐳 v10\.0-pi110/)
+    assert.match(html, /krb-docker-badge is-missing mono" title="历史记录未采集 Docker 镜像">🐳 未记录/)
+
+    // Expanded detail drawer runtime environment card (2-col top + full-width bottom Docker image)
+    assert.match(html, /krb-exp-env-card/)
+    assert.match(html, /策略引擎与版本[\s\S]*?v10·simple/)
+    assert.match(html, /代码修订[\s\S]*?@d7ba870/)
+    assert.match(html, /krb-exp-env-cell is-full[\s\S]*?Docker 镜像全称[\s\S]*?rsi-auto:v10\.0\.0-py313-pi110/)
+
+    // Filter drawer contains strategyVersion and dockerImage selectors
+    assert.match(html, /data-exp-filter="strategyVersion"/)
+    assert.match(html, /data-exp-filter="dockerImage"/)
+  })
+
+  test('renders version-grouped view with collapsible blocks, same-CV semantic deltas, cross-CV 口径不同 guard & retained CV badges on rows', () => {
+    const html = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: sampleExpSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS, groupBy: 'version' }
+      },
+      Date.parse('2026-12-23T00:00:00Z')
+    )
+
+    assert.equal(/\sstyle="/i.test(html), false)
+    assert.match(html, /data-action="toggle-ver-group"/)
+    // Same-CV positive delta
+    assert.match(html, /krb-ver-delta mono is-better">↑ \+0\.0646 vs v9\.5/)
+    // Cross-CV refusal
+    assert.match(html, /krb-ver-delta mono is-incomparable">口径不同/)
+    // Oldest baseline block
+    assert.match(html, /krb-ver-delta mono is-baseline">基线代际/)
+    // Latest/running block expanded by default and retains CV badge on expanded rows
+    assert.match(html, /aria-expanded="true"[\s\S]*?W7A-v3 全分辨率未抽稀[\s\S]*?krb-cv-badge is-exact">v1 Selection/)
+    // Older historical block collapsed by default (W4c body hidden)
+    assert.match(html, /data-ver-group-key="rogii-2-wellbore-curve-tracing::v9\.5::rsi-auto:v7-llm-nlp-vision-pi-v9\.5\.2"[\s\S]*?aria-expanded="false"/)
+    assert.equal(html.includes('W4c 旗舰集成'), false)
+  })
+})
+
+describe('v1.1.0 Codex blind-review regressions (P1 #1-#5 & P2 #9/#11)', () => {
+  test('P1 #1: keeps distinct full Docker images with identical short tag separate in version blocks and filter drawer', () => {
+    const snap = {
+      ok: true,
+      stale: false,
+      error: null,
+      collectedAt: Date.now(),
+      lastAttemptAt: Date.now(),
+      durationMs: 10,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali'],
+      generatedAt: '2026-12-23T00:00:00Z',
+      liveDockerAvailable: false,
+      liveDockerContainers: [],
+      competitions: [{ slug: 'rogii', title: 'ROGII', direction: 'maximize', count: 2, is_expired: false }],
+      experiments: [
+        {
+          id: 'img-a',
+          competition: 'rogii',
+          title: 'Repo A run',
+          status: 'complete',
+          strategy_version: 'v10·simple',
+          docker_image: 'repo-a/worker:stable',
+          docker_short: 'stable',
+          cv_score: 0.9,
+          cv_scheme: 'v1 selection',
+          timestamp: '2026-12-22T12:00:00Z'
+        },
+        {
+          id: 'img-b',
+          competition: 'rogii',
+          title: 'Repo B run',
+          status: 'complete',
+          strategy_version: 'v10·simple',
+          docker_image: 'repo-b/worker:stable',
+          docker_short: 'stable',
+          cv_score: 0.85,
+          cv_scheme: 'v1 selection',
+          timestamp: '2026-12-21T12:00:00Z'
+        }
+      ],
+      accounts: ['ghjhit'],
+      budget: { bytes: 1000, maxBytes: 156 * 1024, truncated: false, returnedCount: 2, totalCount: 2 }
+    }
+
+    const html = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: snap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS, groupBy: 'version' },
+        expFilterOpen: true
+      },
+      Date.now()
+    )
+
+    // Two distinct version blocks keyed by full docker_image
+    assert.match(html, /data-ver-group-key="rogii::v10·simple::repo-a\/worker:stable"/)
+    assert.match(html, /data-ver-group-key="rogii::v10·simple::repo-b\/worker:stable"/)
+    // Disambiguated options in filter drawer
+    assert.match(html, /value="repo-a\/worker:stable"[^>]*>repo-a\/worker:stable</)
+    assert.match(html, /value="repo-b\/worker:stable"[^>]*>repo-b\/worker:stable</)
+  })
+
+  test('P1 #4: missing competition metadata honors experiment-level minimize direction instead of synthesizing maximize', () => {
+    const snap = {
+      ok: true,
+      stale: false,
+      error: null,
+      collectedAt: Date.now(),
+      lastAttemptAt: Date.now(),
+      durationMs: 10,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali'],
+      generatedAt: '2026-12-23T00:00:00Z',
+      liveDockerAvailable: false,
+      liveDockerContainers: [],
+      competitions: [],
+      experiments: [
+        {
+          id: 'm-new',
+          competition: 'santa-min',
+          title: 'v10 lower is better',
+          status: 'complete',
+          direction: 'minimize',
+          strategy_version: 'v10·simple',
+          docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+          docker_short: 'v10.0-pi110',
+          cv_score: 1.0,
+          cv_scheme: '1000/1000 exact',
+          timestamp: '2026-12-22T12:00:00Z'
+        },
+        {
+          id: 'm-old',
+          competition: 'santa-min',
+          title: 'v9.5 higher is worse',
+          status: 'complete',
+          direction: 'minimize',
+          strategy_version: 'v9.5',
+          docker_image: 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2',
+          docker_short: 'v9.5.2',
+          cv_score: 2.0,
+          cv_scheme: '1000/1000 exact',
+          timestamp: '2026-12-20T12:00:00Z'
+        }
+      ],
+      accounts: ['ghjhit'],
+      budget: { bytes: 1000, maxBytes: 156 * 1024, truncated: false, returnedCount: 2, totalCount: 2 }
+    }
+
+    const html = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: snap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS, groupBy: 'version' }
+      },
+      Date.now()
+    )
+
+    // Best chip MUST be v10·simple (1.0), NOT v9.5 (2.0)
+    assert.match(html, /krb-ver-chip mono is-best" data-action="toggle-strategy-chip" data-strategy="v10·simple"/)
+    assert.equal(html.includes('is-best" data-action="toggle-strategy-chip" data-strategy="v9.5"'), false)
+    // Delta MUST be green decrease (↓ -1 vs v9.5), NEVER ↑ +1
+    assert.match(html, /krb-ver-delta mono is-better">↓ -1 vs v9\.5/)
+  })
+
+  test('P2 #11: CSS constrains narrow-width runtime badges and version chips with max-width: 100% and ellipsis', () => {
+    const css = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf8')
+    assert.match(css, /\.krb-ver-badge\s*\{[^}]*max-width:\s*100%[^}]*text-overflow:\s*ellipsis/s)
+    assert.match(css, /\.krb-docker-badge\s*\{[^}]*max-width:\s*100%[^}]*text-overflow:\s*ellipsis/s)
+    assert.match(css, /\.krb-ver-chip\s*\{[^}]*max-width:\s*100%[^}]*overflow:\s*hidden/s)
+  })
+})

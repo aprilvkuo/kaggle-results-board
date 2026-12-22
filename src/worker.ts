@@ -116,7 +116,7 @@ export function loadPersistedUiFilters(
 }
 
 export function savePersistedUiFilters(
-  filters: UiFilterState,
+  filters: Partial<UiFilterState>,
   cachePath: string = DEFAULT_FILTER_CACHE_PATH
 ): boolean {
   const normalized = normalizeUiFilterState(filters)
@@ -726,7 +726,11 @@ export function activateWithDeps(orca: OrcaWorkerApi, deps: WorkerDeps = {}): ()
   })
 
   orca.panels.handle('kaggle.setFilters', async (input) => {
-    activeFilters = normalizeUiFilterState(input)
+    const mergedInput =
+      input && typeof input === 'object' && input.expGroupBy === undefined
+        ? { ...input, expGroupBy: activeFilters.expGroupBy }
+        : input
+    activeFilters = normalizeUiFilterState(mergedInput)
     savePersistedUiFilters(activeFilters, filterCachePath)
     const settings = lastSettings ?? (await readPluginSettings(orca))
     lastSettings = settings

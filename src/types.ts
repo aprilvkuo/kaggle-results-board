@@ -413,6 +413,7 @@ export interface UiFilterState {
   boardMode: BoardMode
   onlyRunning: boolean
   search: string
+  expGroupBy?: ExperimentGroupBy
 }
 
 export interface FilteredOptimizationSummary {
@@ -684,6 +685,8 @@ export type BaselineOutcomeKind = 'win' | 'tie' | 'close' | 'gap' | 'pending' | 
 export type PersonalMedalKind = 'gold' | 'silver' | 'bronze' | 'tie' | 'none' | 'no-official'
 export type CvBadgeTone = 'exact' | 'v4' | 'proxy' | 'old' | 'none'
 export type ExperimentViewMode = 'grouped' | 'timeline'
+export type ExperimentGroupBy = 'cv' | 'version'
+export type VersionGroupDeltaKind = 'better' | 'worse' | 'tie' | 'incomparable' | 'baseline'
 
 export interface PrizeDisplay {
   kind: PrizeKind
@@ -746,6 +749,52 @@ export interface CvSchemeClassification {
 
 export interface CvSchemeBucket extends CvSchemeClassification {
   experiments: RsiExperiment[]
+}
+
+export interface RsiExperimentRuntimeMeta {
+  strategy_version: string | null
+  engine: string | null
+  docker_image: string | null
+  docker_short: string | null
+  code_sha: string | null
+}
+
+export type StrategyScoreSource = 'cv' | 'public_lb' | 'private_lb' | 'cv_uncomp'
+
+export interface StrategyVersionSummary {
+  key: string
+  label: string
+  bestScore: number | null
+  bestScoreSource: StrategyScoreSource | null
+  bestScoreBasis: string | null
+  count: number
+  isBest: boolean
+  isLive: boolean
+}
+
+export interface VersionGroupDelta {
+  kind: VersionGroupDeltaKind
+  text: string
+  diff: number | null
+  vsLabel: string | null
+}
+
+export interface ExperimentVersionGroup {
+  key: string
+  strategyKey: string
+  strategyLabel: string
+  dockerKey: string
+  dockerImage: string | null
+  dockerShort: string | null
+  experiments: RsiExperiment[]
+  hasLive: boolean
+  bestCvScore: number | null
+  bestCvKey: string | null
+  bestCvCompareKey: string | null
+  bestCvComparable: boolean
+  bestLbScore: number | null
+  latestTimestamp: string | null
+  delta: VersionGroupDelta
 }
 
 export interface RsiCompetitionAccountBest {
@@ -869,6 +918,11 @@ export interface RsiExperiment {
   optimization_tags?: string[]
   submission_ref?: string | null
   harness_id?: string | null
+  strategy_version?: string | null
+  engine?: string | null
+  docker_image?: string | null
+  docker_short?: string | null
+  code_sha?: string | null
   brain_model?: string | null
   worker_model?: string | null
   is_opensota_derived?: boolean
@@ -920,7 +974,10 @@ export interface ExperimentFilterState {
   source: string
   lifecycle: 'active' | 'expired' | 'all'
   account: string
+  strategyVersion: string
+  dockerImage: string
   search: string
   viewMode: ExperimentViewMode
+  groupBy: ExperimentGroupBy
   hideEmpty: boolean
 }

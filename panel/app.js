@@ -14,14 +14,20 @@
   const SCORE_EPS = 1e-12
   const KAGGLE_SLUG_SAFE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
 
+  const STRATEGY_UNLABELED_KEY = '__unlabeled__'
+  const DOCKER_UNRECORDED_KEY = '__unrecorded__'
+
   const DEFAULT_EXP_FILTERS = {
     competition: 'all',
     status: 'all',
     source: 'all',
     lifecycle: 'active',
     account: 'main',
+    strategyVersion: 'all',
+    dockerImage: 'all',
     search: '',
     viewMode: 'grouped',
+    groupBy: 'cv',
     hideEmpty: true
   }
 
@@ -108,15 +114,34 @@
         ? raw.lifecycle
         : DEFAULT_EXP_FILTERS.lifecycle
     const viewMode = raw.viewMode === 'timeline' ? 'timeline' : 'grouped'
+    const groupBy = raw.groupBy === 'version' ? 'version' : 'cv'
     return {
       competition: typeof raw.competition === 'string' && raw.competition ? raw.competition : 'all',
       status: typeof raw.status === 'string' && raw.status ? raw.status : 'all',
       source: typeof raw.source === 'string' && raw.source ? raw.source : 'all',
       lifecycle,
       account: typeof raw.account === 'string' && raw.account ? raw.account : 'main',
+      strategyVersion:
+        typeof raw.strategyVersion === 'string' && raw.strategyVersion ? raw.strategyVersion : 'all',
+      dockerImage:
+        typeof raw.dockerImage === 'string' && raw.dockerImage ? raw.dockerImage : 'all',
       search: typeof raw.search === 'string' ? raw.search.slice(0, 128) : '',
       viewMode,
+      groupBy,
       hideEmpty: raw.hideEmpty === undefined ? true : Boolean(raw.hideEmpty)
+    }
+  }
+
+  function hasStoredExpGroupBy(storage) {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null)
+    if (!store) return false
+    try {
+      const raw = store.getItem(EXP_FILTERS_STORAGE_KEY)
+      if (!raw) return false
+      const parsed = JSON.parse(raw)
+      return Boolean(parsed && typeof parsed === 'object' && (parsed.groupBy === 'cv' || parsed.groupBy === 'version'))
+    } catch {
+      return false
     }
   }
 
@@ -2926,6 +2951,432 @@
     return list
   }
 
+
+  function formatDockerShortTag(dockerImage) {
+    if (typeof dockerImage !== 'string') return null
+    const cleaned = dockerImage.replace(/\s+/g, ' ').trim()
+    if (!cleaned) return null
+    const withoutDigest = cleaned.replace(/@sha256:[0-9a-f]+$/i, '').trim()
+    if (!withoutDigest) return null
+    const lastSlash = withoutDigest.lastIndexOf('/')
+    const lastColon = withoutDigest.lastIndexOf(':')
+    const hasTag = lastColon > lastSlash
+    const repoPart = hasTag ? withoutDigest.slice(0, lastColon) : withoutDigest
+    const repoBase = repoPart.slice(repoPart.lastIndexOf('/') + 1).trim()
+    const rawTag = hasTag ? withoutDigest.slice(lastColon + 1).trim() : ''
+    if (!rawTag) {
+      const base = (repoBase || withoutDigest).replace(/-…$/, '…')
+      return base.length > 24 ? `${base.slice(0, 23)}…` : base
+    }
+    const pyPi = /^v(\d+)\.(\d+)(?:\.(\d+))?-py\d+-(pi\d+)$/i.exec(rawTag)
+    if (pyPi) {
+      const ver = pyPi[3] && pyPi[3] !== '0' ? `v${pyPi[1]}.${pyPi[2]}.${pyPi[3]}` : `v${pyPi[1]}.${pyPi[2]}`
+      return `${ver}-${pyPi[4].toLowerCase()}`
+    }
+    const pi = /^v(\d+)\.(\d+)(?:\.(\d+))?-(pi\d+)$/i.exec(rawTag)
+    if (pi) {
+      const ver = pi[3] && pi[3] !== '0' ? `v${pi[1]}.${pi[2]}.${pi[3]}` : `v${pi[1]}.${pi[2]}`
+      return `${ver}-${pi[4].toLowerCase()}`
+    }
+    const trailing = /(?:^|[-_])(v\d+\.\d+(?:\.\d+)?(?:…|\.\.\.)?)$/i.exec(rawTag)
+    if (trailing) {
+      return trailing[1].replace(/\.\.\.$/, '…').toLowerCase()
+    }
+    const pyOnly = /^v(\d+)\.(\d+)(?:\.(\d+))?-(py\d+)$/i.exec(rawTag)
+    if (pyOnly) {
+      const ver = pyOnly[3] && pyOnly[3] !== '0' ? `v${pyOnly[1]}.${pyOnly[2]}.${pyOnly[3]}` : `v${pyOnly[1]}.${pyOnly[2]}`
+      return `${ver}-${pyOnly[4].toLowerCase()}`
+    }
+    const normalizedTag = rawTag.replace(/\.\.\.$/, '…').replace(/-…$/, '…')
+    if (normalizedTag.toLowerCase() === 'latest' && repoBase) {
+      const combined = `${repoBase}:latest`
+      return combined.length > 24 ? `${combined.slice(0, 23)}…` : combined
+    }
+    return normalizedTag.length > 24 ? `${normalizedTag.slice(0, 23)}…` : normalizedTag
+  }
+
+  function getExpStrategyVersion(exp) {
+    if (!exp || typeof exp.strategy_version !== 'string') return null
+    const s = exp.strategy_version.trim()
+    return s || null
+  }
+
+  function getExpDockerImage(exp) {
+    if (!exp || typeof exp.docker_image !== 'string') return null
+    const s = exp.docker_image.trim()
+    return s || null
+  }
+
+  function getExpDockerShort(exp) {
+    if (!exp) return null
+    if (typeof exp.docker_short === 'string' && exp.docker_short.trim()) {
+      return exp.docker_short.trim()
+    }
+    return formatDockerShortTag(getExpDockerImage(exp))
+  }
+
+  function strategyVersionRank(label) {
+    if (!label) return -1000
+    const s = String(label).trim().toLowerCase()
+    if (!s || s === STRATEGY_UNLABELED_KEY || s === '未标注') return -1000
+    if (s === 'baseline') return 10
+    const v10 = /^v(\d+)(?:\.(\d+))?(?:[·\-_\s]+(simple|classic))?$/i.exec(s)
+    if (v10) {
+      const maj = Number(v10[1])
+      const min = v10[2] ? Number(v10[2]) : 0
+      const sub = v10[3] === 'simple' ? 20 : v10[3] === 'classic' ? 10 : 5
+      return maj * 10000 + min * 100 + sub
+    }
+    const sem = /^v(\d+)(?:\.(\d+))?/i.exec(s)
+    if (sem) {
+      return Number(sem[1]) * 10000 + (sem[2] ? Number(sem[2]) : 0) * 100
+    }
+    return 50
+  }
+
+  const BROAD_CV_COMPARE_KEYS = new Set(['10fold', 'projected'])
+
+  function resolveExplicitExpDirection(comp, experiments) {
+    const parse = (raw) => {
+      const s = String(raw || '').trim().toLowerCase()
+      if (s === 'minimize' || s === 'lower') return 'minimize'
+      if (s === 'maximize' || s === 'higher') return 'maximize'
+      return null
+    }
+    const compDir = parse(comp && comp.direction)
+    if (compDir) return compDir
+    for (const exp of experiments || []) {
+      const expDir = parse(exp && exp.direction)
+      if (expDir) return expDir
+    }
+    return null
+  }
+
+  function isBetterExpScore(candidate, current, direction) {
+    if (!direction) return false
+    if (direction === 'minimize') {
+      return candidate < current - SCORE_EPS
+    }
+    return candidate > current + SCORE_EPS
+  }
+
+  function formatVersionDeltaNumber(absDiff) {
+    if (!Number.isFinite(absDiff)) return '0'
+    if (absDiff >= 100) return absDiff.toFixed(1).replace(/\.0$/, '')
+    if (absDiff >= 10) return absDiff.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+    if (absDiff >= 1) return absDiff.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+    return absDiff.toFixed(4)
+  }
+
+  function resolveCvComparisonKey(exp, cls) {
+    const c = cls || classifyExperimentCvScheme(exp)
+    if (!c.comparable || c.key === 'lb_only' || c.key === 'no_score') return null
+    const rawScheme = exp && typeof exp.cv_scheme === 'string' ? exp.cv_scheme.trim() : ''
+    const isTruncatedScheme = rawScheme.endsWith('…') || rawScheme.endsWith('...')
+    if (c.key.startsWith('custom_') || BROAD_CV_COMPARE_KEYS.has(c.key)) {
+      if (!rawScheme || isTruncatedScheme) return null
+      const fullNorm = rawScheme.toLowerCase().normalize('NFKC').replace(/\s+/g, ' ')
+      return `scheme:${c.key}:${fullNorm}`
+    }
+    return `proto:${c.key}`
+  }
+
+  function resolveEffectiveExperimentScore(exp) {
+    const hasCv = exp && typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+    const hasPub = exp && typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
+    const hasPriv = exp && typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)
+    if (hasCv) {
+      const cls = classifyExperimentCvScheme(exp)
+      const cmpKey = resolveCvComparisonKey(exp, cls)
+      if (cls.comparable && cmpKey) return { score: exp.cv_score, source: 'cv', basis: `cv:${cmpKey}` }
+      if (hasPub) return { score: exp.public_score, source: 'public_lb', basis: 'public_lb' }
+      if (hasPriv) return { score: exp.private_score, source: 'private_lb', basis: 'private_lb' }
+      return { score: exp.cv_score, source: 'cv_uncomp', basis: null }
+    }
+    if (hasPub) return { score: exp.public_score, source: 'public_lb', basis: 'public_lb' }
+    if (hasPriv) return { score: exp.private_score, source: 'private_lb', basis: 'private_lb' }
+    return null
+  }
+
+  function summarizeCompetitionStrategyVersions(experiments, comp, liveDockers, liveDockerAvailable) {
+    const dir = resolveExplicitExpDirection(comp, experiments)
+    const buckets = new Map()
+    const sourcePriority = (s) => {
+      if (s === 'cv') return 4
+      if (s === 'public_lb') return 3
+      if (s === 'private_lb') return 2
+      if (s === 'cv_uncomp') return 1
+      return 0
+    }
+    for (const exp of experiments || []) {
+      const rawVer = getExpStrategyVersion(exp)
+      const key = rawVer || STRATEGY_UNLABELED_KEY
+      const label = rawVer || '未标注'
+      let entry = buckets.get(key)
+      if (!entry) {
+        entry = {
+          key,
+          label,
+          bestScore: null,
+          bestScoreSource: null,
+          bestScoreBasis: null,
+          count: 0,
+          isLive: false,
+          scoresByBasis: new Map()
+        }
+        buckets.set(key, entry)
+      }
+      entry.count += 1
+      if (isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)) {
+        entry.isLive = true
+      }
+      if (typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)) {
+        const cls = classifyExperimentCvScheme(exp)
+        const cmpKey = resolveCvComparisonKey(exp, cls)
+        if (cls.comparable && cmpKey) {
+          const bKey = `cv:${cmpKey}`
+          const cur = entry.scoresByBasis.get(bKey)
+          if (cur === undefined || isBetterExpScore(exp.cv_score, cur, dir)) {
+            entry.scoresByBasis.set(bKey, exp.cv_score)
+          }
+        }
+      }
+      if (typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) {
+        const cur = entry.scoresByBasis.get('public_lb')
+        if (cur === undefined || isBetterExpScore(exp.public_score, cur, dir)) {
+          entry.scoresByBasis.set('public_lb', exp.public_score)
+        }
+      }
+      if (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)) {
+        const cur = entry.scoresByBasis.get('private_lb')
+        if (cur === undefined || isBetterExpScore(exp.private_score, cur, dir)) {
+          entry.scoresByBasis.set('private_lb', exp.private_score)
+        }
+      }
+      const eff = resolveEffectiveExperimentScore(exp)
+      if (eff) {
+        const curPrio = sourcePriority(entry.bestScoreSource)
+        const nextPrio = sourcePriority(eff.source)
+        if (
+          entry.bestScore === null ||
+          nextPrio > curPrio ||
+          (nextPrio === curPrio &&
+            entry.bestScoreBasis === eff.basis &&
+            isBetterExpScore(eff.score, entry.bestScore, dir))
+        ) {
+          entry.bestScore = eff.score
+          entry.bestScoreSource = eff.source
+          entry.bestScoreBasis = eff.basis
+        }
+      }
+    }
+    const list = Array.from(buckets.values())
+    const hasAnyLabeled = list.some((item) => item.key !== STRATEGY_UNLABELED_KEY)
+    const filtered = hasAnyLabeled ? list : list.filter((item) => item.key !== STRATEGY_UNLABELED_KEY)
+    if (filtered.length === 0) return []
+    filtered.sort((a, b) => {
+      const ra = strategyVersionRank(a.label)
+      const rb = strategyVersionRank(b.label)
+      if (ra !== rb) return rb - ra
+      return a.label.localeCompare(b.label)
+    })
+
+    const comparableItems = filtered.filter((item) => item.bestScore !== null && item.bestScoreBasis !== null)
+    const distinctBases = new Set(comparableItems.map((item) => item.bestScoreBasis))
+    let commonBasis = null
+    if (dir && comparableItems.length > 0) {
+      if (distinctBases.size === 1) {
+        commonBasis = Array.from(distinctBases)[0]
+      } else {
+        for (const candidateBasis of ['public_lb', 'private_lb']) {
+          if (comparableItems.every((item) => item.scoresByBasis.has(candidateBasis))) {
+            commonBasis = candidateBasis
+            break
+          }
+        }
+      }
+    }
+
+    let overallBest = null
+    if (dir && commonBasis) {
+      for (const item of comparableItems) {
+        const scoreOnBasis = item.scoresByBasis.get(commonBasis)
+        if (scoreOnBasis === undefined) continue
+        if (overallBest === null || isBetterExpScore(scoreOnBasis, overallBest, dir)) {
+          overallBest = scoreOnBasis
+        }
+      }
+    }
+
+    return filtered.map((item) => {
+      const scoreOnBasis = commonBasis ? item.scoresByBasis.get(commonBasis) : undefined
+      return {
+        key: item.key,
+        label: item.label,
+        bestScore: item.bestScore,
+        bestScoreSource: item.bestScoreSource,
+        bestScoreBasis: item.bestScoreBasis,
+        count: item.count,
+        isLive: item.isLive,
+        isBest:
+          dir !== null &&
+          commonBasis !== null &&
+          overallBest !== null &&
+          scoreOnBasis !== undefined &&
+          Math.abs(scoreOnBasis - overallBest) <= SCORE_EPS
+      }
+    })
+  }
+
+  function groupExperimentsByVersion(experiments, comp, liveDockers, liveDockerAvailable) {
+    const dir = resolveExplicitExpDirection(comp, experiments)
+    const byKey = new Map()
+    for (const exp of experiments || []) {
+      const rawStrategy = getExpStrategyVersion(exp)
+      const strategyKey = rawStrategy || STRATEGY_UNLABELED_KEY
+      const strategyLabel = rawStrategy || '未标注'
+      const rawDockerImg = getExpDockerImage(exp)
+      const rawDockerShort = getExpDockerShort(exp)
+      // Full docker_image is group identity to prevent collisions between distinct repos sharing a short tag
+      const dockerKey = rawDockerImg || rawDockerShort || DOCKER_UNRECORDED_KEY
+      const key = `${strategyKey}::${dockerKey}`
+      let bucket = byKey.get(key)
+      if (!bucket) {
+        bucket = {
+          key,
+          strategyKey,
+          strategyLabel,
+          dockerKey,
+          dockerImage: rawDockerImg,
+          dockerShort: rawDockerShort,
+          experiments: [],
+          hasLive: false,
+          latestTimestamp: null
+        }
+        byKey.set(key, bucket)
+      }
+      bucket.experiments.push(exp)
+      if (!bucket.dockerImage && rawDockerImg) bucket.dockerImage = rawDockerImg
+      if (!bucket.dockerShort && rawDockerShort) bucket.dockerShort = rawDockerShort
+      if (isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)) {
+        bucket.hasLive = true
+      }
+      if (exp.timestamp && (!bucket.latestTimestamp || exp.timestamp > bucket.latestTimestamp)) {
+        bucket.latestTimestamp = exp.timestamp
+      }
+    }
+
+    // Step 1: Historical chronological/version ordering (independent of live-first display bubbling)
+    const historyGroups = Array.from(byKey.values()).sort((a, b) => {
+      const ta = a.latestTimestamp || ''
+      const tb = b.latestTimestamp || ''
+      if (ta !== tb) return tb.localeCompare(ta)
+      const ra = strategyVersionRank(a.strategyLabel)
+      const rb = strategyVersionRank(b.strategyLabel)
+      if (ra !== rb) return rb - ra
+      return a.key.localeCompare(b.key)
+    })
+
+    // Step 2: Enrich each group with best CV + strict comparison identity + best LB
+    const enriched = historyGroups.map((g) => {
+      const cvBuckets = groupExperimentsByCvScheme(g.experiments)
+      let bestCvScore = null
+      let bestCvKey = null
+      let bestCvCompareKey = null
+      let bestCvComparable = false
+      const chosenBucket =
+        cvBuckets.find(
+          (b) => b.comparable && b.experiments.some((e) => typeof e.cv_score === 'number' && Number.isFinite(e.cv_score))
+        ) ||
+        cvBuckets.find((b) => b.experiments.some((e) => typeof e.cv_score === 'number' && Number.isFinite(e.cv_score))) ||
+        null
+      if (chosenBucket) {
+        bestCvKey = chosenBucket.key
+        bestCvComparable = chosenBucket.comparable
+        const distinctCmpKeys = new Set()
+        let hasNullCmpKey = false
+        for (const e of chosenBucket.experiments) {
+          if (typeof e.cv_score === 'number' && Number.isFinite(e.cv_score)) {
+            const ck = resolveCvComparisonKey(e, chosenBucket)
+            if (ck) distinctCmpKeys.add(ck)
+            else hasNullCmpKey = true
+            if (bestCvScore === null || isBetterExpScore(e.cv_score, bestCvScore, dir)) {
+              bestCvScore = e.cv_score
+            }
+          }
+        }
+        bestCvCompareKey = !hasNullCmpKey && distinctCmpKeys.size === 1 ? Array.from(distinctCmpKeys)[0] : null
+      }
+      let bestLbScore = null
+      for (const e of g.experiments) {
+        const lb =
+          typeof e.public_score === 'number' && Number.isFinite(e.public_score)
+            ? e.public_score
+            : typeof e.private_score === 'number' && Number.isFinite(e.private_score)
+              ? e.private_score
+              : null
+        if (lb !== null && (bestLbScore === null || isBetterExpScore(lb, bestLbScore, dir))) {
+          bestLbScore = lb
+        }
+      }
+      return { ...g, bestCvScore, bestCvKey, bestCvCompareKey, bestCvComparable, bestLbScore }
+    })
+
+    // Step 3: Compute deltas strictly against historical predecessor
+    const withDeltas = enriched.map((g, idx) => {
+      if (idx === enriched.length - 1) {
+        return {
+          ...g,
+          delta: { kind: 'baseline', text: '基线代际', diff: null, vsLabel: null }
+        }
+      }
+      const prev = enriched[idx + 1]
+      const vsLabel =
+        prev.strategyLabel !== g.strategyLabel
+          ? prev.strategyLabel
+          : prev.dockerShort || prev.dockerImage || (prev.latestTimestamp ? prev.latestTimestamp.slice(5, 10) : '前批')
+
+      if (
+        !dir ||
+        g.bestCvScore === null ||
+        prev.bestCvScore === null ||
+        !g.bestCvComparable ||
+        !prev.bestCvComparable ||
+        !g.bestCvCompareKey ||
+        g.bestCvCompareKey !== prev.bestCvCompareKey
+      ) {
+        return {
+          ...g,
+          delta: { kind: 'incomparable', text: !dir ? '方向未知' : '口径不同', diff: null, vsLabel }
+        }
+      }
+
+      const diff = g.bestCvScore - prev.bestCvScore
+      if (Math.abs(diff) <= SCORE_EPS) {
+        return {
+          ...g,
+          delta: { kind: 'tie', text: `= 持平 vs ${vsLabel}`, diff: 0, vsLabel }
+        }
+      }
+      const fmt = formatVersionDeltaNumber(Math.abs(diff))
+      if (dir === 'minimize') {
+        if (diff < 0) {
+          return { ...g, delta: { kind: 'better', text: `↓ -${fmt} vs ${vsLabel}`, diff, vsLabel } }
+        }
+        return { ...g, delta: { kind: 'worse', text: `↑ +${fmt} vs ${vsLabel}`, diff, vsLabel } }
+      }
+      if (diff > 0) {
+        return { ...g, delta: { kind: 'better', text: `↑ +${fmt} vs ${vsLabel}`, diff, vsLabel } }
+      }
+      return { ...g, delta: { kind: 'worse', text: `↓ -${fmt} vs ${vsLabel}`, diff, vsLabel } }
+    })
+
+    // Step 4: Live-first display ordering preserving relative historical order
+    const liveFirst = withDeltas.filter((g) => g.hasLive)
+    const nonLive = withDeltas.filter((g) => !g.hasLive)
+    return [...liveFirst, ...nonLive]
+  }
+
   function filterExperiments(experiments, filters, compBySlug, liveDockers, liveDockerAvailable) {
     const f = normalizeExpFilters(filters)
     const q = (f.search || '').trim().toLowerCase()
@@ -2963,6 +3414,28 @@
         if (f.source === 'auto' && !isAuto) continue
         if (f.source === 'manual' && isAuto) continue
       }
+      if (f.strategyVersion !== 'all') {
+        const sv = getExpStrategyVersion(exp)
+        if (f.strategyVersion === STRATEGY_UNLABELED_KEY) {
+          if (sv) continue
+        } else if (sv !== f.strategyVersion) {
+          continue
+        }
+      }
+      if (f.dockerImage !== 'all') {
+        const ds = getExpDockerShort(exp)
+        const di = getExpDockerImage(exp)
+        if (f.dockerImage === DOCKER_UNRECORDED_KEY) {
+          if (ds || di) continue
+        } else {
+          const isFullRefFilter = f.dockerImage.includes(':') || f.dockerImage.includes('/')
+          if (isFullRefFilter) {
+            if (di !== f.dockerImage) continue
+          } else if (ds !== f.dockerImage && di !== f.dockerImage) {
+            continue
+          }
+        }
+      }
       if (q) {
         const hay = [
           exp.competition,
@@ -2970,6 +3443,11 @@
           exp.title || '',
           exp.run_id || '',
           exp.cv_scheme || '',
+          getExpStrategyVersion(exp) || '',
+          exp.engine || '',
+          getExpDockerImage(exp) || '',
+          getExpDockerShort(exp) || '',
+          exp.code_sha || '',
           exp.method_summary || '',
           (exp.zh_summary && exp.zh_summary.headline) || '',
           (exp.zh_summary && exp.zh_summary.takeaway) || '',
@@ -4435,8 +4913,8 @@
     )
   }
 
-  function buildFilterSyncPayload(uiState) {
-    return {
+  function buildFilterSyncPayload(uiState, opts) {
+    const payload = {
       accountId: typeof uiState.accountId === 'string' && uiState.accountId ? uiState.accountId : null,
       groupId: typeof uiState.groupId === 'string' && uiState.groupId ? uiState.groupId : 'all',
       officialMedal:
@@ -4456,6 +4934,11 @@
       onlyRunning: Boolean(uiState.onlyRunning),
       search: typeof uiState.search === 'string' ? uiState.search.slice(0, 120) : ''
     }
+    if (!opts || !opts.omitExpGroupBy) {
+      const gb = uiState && uiState.expFilters && uiState.expFilters.groupBy === 'version' ? 'version' : 'cv'
+      payload.expGroupBy = gb
+    }
+    return payload
   }
 
   function applyOverviewRowSelection(uiState, snap, slug) {
@@ -5101,12 +5584,55 @@
     return { text: out.tileMain, cls: 'is-gap' }
   }
 
+  function renderRuntimeBadgesHtml(strategyLabel, dockerShort, dockerImage) {
+    const sv = typeof strategyLabel === 'string' && strategyLabel.trim() ? strategyLabel.trim() : null
+    const ds = typeof dockerShort === 'string' && dockerShort.trim() ? dockerShort.trim() : null
+    const di = typeof dockerImage === 'string' && dockerImage.trim() ? dockerImage.trim() : null
+    const stratHtml = sv
+      ? `<span class="krb-ver-badge mono" title="策略版本: ${escapeHtml(sv)}">${escapeHtml(sv)}</span>`
+      : '<span class="krb-ver-badge is-empty mono" title="历史记录未标注策略版本">未标注</span>'
+    const dockerHtml = ds
+      ? `<span class="krb-docker-badge mono" title="Docker 镜像: ${escapeHtml(di || ds)}">🐳 ${escapeHtml(ds)}</span>`
+      : '<span class="krb-docker-badge is-missing mono" title="历史记录未采集 Docker 镜像">🐳 未记录</span>'
+    return `${stratHtml}${dockerHtml}`
+  }
+
   function renderExperimentDetailDrawer(exp, comp) {
     const zh = exp.zh_summary || null
     const det = exp.details || null
     const weights = det && det.ensemble_weights ? Object.entries(det.ensemble_weights) : []
     const families = Array.isArray(exp.model_families) ? exp.model_families : []
     const tags = Array.isArray(exp.optimization_tags) ? exp.optimization_tags : []
+
+    const sv = getExpStrategyVersion(exp)
+    const eng = typeof exp.engine === 'string' && exp.engine.trim() ? exp.engine.trim() : null
+    const strategyDisplay =
+      sv && eng && !sv.toLowerCase().includes(eng.toLowerCase())
+        ? `${sv} (${eng})`
+        : sv || eng || '未标注'
+    const codeSha = typeof exp.code_sha === 'string' && exp.code_sha.trim() ? exp.code_sha.trim() : null
+    const shaDisplay = codeSha ? `@${codeSha}` : '未记录'
+    const dockerFull = getExpDockerImage(exp)
+    const dockerFullDisplay = dockerFull || '未记录（历史记录未采集镜像）'
+
+    const envCardHtml = `
+      <div class="krb-exp-env-card" data-morph-key="exp-env:${escapeHtml(exp.id)}">
+        <div class="krb-exp-env-grid">
+          <div class="krb-exp-env-cell">
+            <div class="krb-exp-env-label">策略引擎与版本</div>
+            <div class="krb-exp-env-val mono${strategyDisplay === '未标注' ? ' is-dim' : ''}">${escapeHtml(strategyDisplay)}</div>
+          </div>
+          <div class="krb-exp-env-cell">
+            <div class="krb-exp-env-label">代码修订</div>
+            <div class="krb-exp-env-val mono${!codeSha ? ' is-dim' : ''}">${escapeHtml(shaDisplay)}</div>
+          </div>
+          <div class="krb-exp-env-cell is-full">
+            <div class="krb-exp-env-label">Docker 镜像全称</div>
+            <div class="krb-exp-env-val mono is-image${!dockerFull ? ' is-dim' : ''}">${escapeHtml(dockerFullDisplay)}</div>
+          </div>
+        </div>
+      </div>
+    `
 
     const scoreChips = []
     if (typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)) {
@@ -5130,6 +5656,7 @@
 
     return `
       <div class="krb-exp-drawer" data-morph-key="exp-drawer:${escapeHtml(exp.id)}">
+        ${envCardHtml}
         ${
           scoreChips.length > 0
             ? `<div class="krb-exp-drawer-scores mono">${scoreChips.map((s) => `<span class="krb-exp-sc-chip">${escapeHtml(s)}</span>`).join('')}</div>`
@@ -5188,7 +5715,15 @@
     `
   }
 
-  function renderExperimentRow(exp, comp, isOpen, showCompBadge, hasPrivateLb, liveDockers, liveDockerAvailable) {
+  function renderExperimentRow(exp, comp, isOpen, rowOpts, hasPrivateLb, liveDockers, liveDockerAvailable) {
+    const opts =
+      typeof rowOpts === 'boolean'
+        ? { showCompBadge: rowOpts, showCvBadge: rowOpts, showRuntimeBadges: true }
+        : {
+            showCompBadge: Boolean(rowOpts && rowOpts.showCompBadge),
+            showCvBadge: Boolean(rowOpts && rowOpts.showCvBadge),
+            showRuntimeBadges: !rowOpts || rowOpts.showRuntimeBadges !== false
+          }
     const cls = classifyExperimentCvScheme(exp)
     const isLive = isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)
     const stLow = String(exp.status || '').toLowerCase()
@@ -5205,9 +5740,11 @@
     const pubText =
       typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
         ? formatCompactScore(exp.public_score)
-        : isPending
-          ? '计分中'
-          : '—'
+        : isLive
+          ? '在跑'
+          : isPending
+            ? '计分中'
+            : '—'
     const privText =
       typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)
         ? formatCompactScore(exp.private_score)
@@ -5215,12 +5752,29 @@
     const delta = formatExpDeltaText(exp, comp)
     const compTitle = (comp && comp.title) || exp.competition_title || exp.competition
     const subParts = []
-    if (showCompBadge) subParts.push(clipCompactText(compTitle, 22))
+    if (opts.showCompBadge) subParts.push(clipCompactText(compTitle, 22))
     if (exp.run_id) subParts.push(clipCompactText(exp.run_id, 18))
     if (exp.account) subParts.push(formatAccountShortName(exp.account, 10))
     if (exp.timestamp) {
       const md = shortMonthDay(exp.timestamp)
       if (md) subParts.push(md)
+    }
+
+    const badgePieces = []
+    if (opts.showRuntimeBadges) {
+      badgePieces.push(
+        renderRuntimeBadgesHtml(
+          getExpStrategyVersion(exp),
+          getExpDockerShort(exp),
+          getExpDockerImage(exp)
+        )
+      )
+    }
+    if (opts.showCvBadge && cls.badge) {
+      badgePieces.push(`<span class="krb-cv-badge is-${escapeHtml(cls.tone)}">${escapeHtml(cls.badge)}</span>`)
+    }
+    if (isLive) {
+      badgePieces.push('<span class="krb-live-pill">运行中</span>')
     }
 
     return `
@@ -5237,12 +5791,12 @@
             <div class="krb-exp-title-line">
               ${isLive ? '<span class="krb-exp-live-dot" title="Docker 运行中"></span>' : ''}
               <span class="krb-exp-title" title="${escapeHtml(headline)}">${escapeHtml(headline)}</span>
-              ${showCompBadge && cls.badge ? `<span class="krb-cv-badge is-${escapeHtml(cls.tone)}">${escapeHtml(cls.badge)}</span>` : ''}
             </div>
+            ${badgePieces.length > 0 ? `<div class="krb-exp-badges-line">${badgePieces.join('')}</div>` : ''}
             ${subParts.length > 0 ? `<div class="krb-exp-sub mono">${escapeHtml(subParts.join(' · '))}</div>` : ''}
           </div>
           <span class="krb-exp-num mono" title="本地 CV">${escapeHtml(cvText)}</span>
-          <span class="krb-exp-num mono${isPending ? ' is-pending' : ''}" title="公榜分">${escapeHtml(pubText)}</span>
+          <span class="krb-exp-num mono${isPending || isLive ? ' is-pending' : ''}" title="公榜分">${escapeHtml(pubText)}</span>
           ${hasPrivateLb ? `<span class="krb-exp-num mono" title="私榜分">${escapeHtml(privText)}</span>` : ''}
           <span class="krb-exp-delta mono ${delta.cls}">${escapeHtml(delta.text)}</span>
         </div>
@@ -5257,6 +5811,22 @@
     if (f.competition !== 'all') {
       const c = compBySlug.get(f.competition)
       pills.push({ key: 'competition', label: `赛题: ${clipCompactText((c && c.title) || f.competition, 18)}` })
+    }
+    if (f.strategyVersion !== 'all') {
+      pills.push({
+        key: 'strategyVersion',
+        label: `版本: ${f.strategyVersion === STRATEGY_UNLABELED_KEY ? '未标注' : f.strategyVersion}`
+      })
+    }
+    if (f.dockerImage !== 'all') {
+      const dockerPillText =
+        f.dockerImage === DOCKER_UNRECORDED_KEY
+          ? '未记录'
+          : clipCompactText(f.dockerImage, 22)
+      pills.push({
+        key: 'dockerImage',
+        label: `镜像: ${dockerPillText}`
+      })
     }
     if (f.status !== 'all') {
       const statusMap = { running: '运行中', pending: '计分中', submitted: '已提交', local: '仅本地', failed: '失败' }
@@ -5302,6 +5872,44 @@
     const f = normalizeExpFilters(expFilters)
     const comps = (expSnap && Array.isArray(expSnap.competitions) && expSnap.competitions) || []
     const accts = (expSnap && Array.isArray(expSnap.accounts) && expSnap.accounts) || []
+    const allExps = (expSnap && Array.isArray(expSnap.experiments) && expSnap.experiments) || []
+
+    const strategySet = new Set()
+    let hasUnlabeledStrategy = false
+    const dockerEntries = new Map()
+    let hasUnrecordedDocker = false
+    for (const e of allExps) {
+      const sv = getExpStrategyVersion(e)
+      if (sv) strategySet.add(sv)
+      else hasUnlabeledStrategy = true
+      const di = getExpDockerImage(e)
+      const ds = getExpDockerShort(e)
+      const fullKey = di || ds
+      if (fullKey) {
+        if (!dockerEntries.has(fullKey)) {
+          dockerEntries.set(fullKey, { value: fullKey, short: ds || fullKey, full: di || fullKey })
+        }
+      } else {
+        hasUnrecordedDocker = true
+      }
+    }
+    const shortCounts = new Map()
+    for (const entry of dockerEntries.values()) {
+      shortCounts.set(entry.short, (shortCounts.get(entry.short) || 0) + 1)
+    }
+    const strategyOptions = Array.from(strategySet).sort((a, b) => {
+      const ra = strategyVersionRank(a)
+      const rb = strategyVersionRank(b)
+      if (ra !== rb) return rb - ra
+      return a.localeCompare(b)
+    })
+    const dockerOptions = Array.from(dockerEntries.values())
+      .map((entry) => ({
+        value: entry.value,
+        label: (shortCounts.get(entry.short) || 0) > 1 ? entry.full : entry.short
+      }))
+      .sort((a, b) => b.label.localeCompare(a.label))
+
     return `
       <section class="krb-filter-drawer" data-morph-key="exp-filter-drawer">
         <div class="krb-search-row">
@@ -5310,7 +5918,7 @@
             class="krb-search-input"
             data-role="exp-search"
             value="${escapeHtml(f.search)}"
-            placeholder="搜索实验、方法、CV 口径、赛题…"
+            placeholder="搜索实验、策略版本、镜像、CV 口径、赛题…"
             aria-label="搜索实验"
           />
           ${f.search ? '<button type="button" class="krb-mini-btn" data-action="clear-exp-pill" data-pill-key="search">清空</button>' : ''}
@@ -5326,6 +5934,32 @@
                     `<option value="${escapeHtml(c.slug)}"${f.competition === c.slug ? ' selected' : ''}>${escapeHtml(clipCompactText(c.title || c.slug, 28))}</option>`
                 )
                 .join('')}
+            </select>
+          </label>
+          <label class="krb-f-item">
+            <span>策略版本</span>
+            <select data-exp-filter="strategyVersion">
+              <option value="all"${f.strategyVersion === 'all' ? ' selected' : ''}>全部版本 (${strategyOptions.length})</option>
+              ${strategyOptions
+                .map(
+                  (sv) =>
+                    `<option value="${escapeHtml(sv)}"${f.strategyVersion === sv ? ' selected' : ''}>${escapeHtml(sv)}</option>`
+                )
+                .join('')}
+              ${hasUnlabeledStrategy ? `<option value="${STRATEGY_UNLABELED_KEY}"${f.strategyVersion === STRATEGY_UNLABELED_KEY ? ' selected' : ''}>未标注</option>` : ''}
+            </select>
+          </label>
+          <label class="krb-f-item">
+            <span>Docker 镜像</span>
+            <select data-exp-filter="dockerImage">
+              <option value="all"${f.dockerImage === 'all' ? ' selected' : ''}>全部镜像 (${dockerOptions.length})</option>
+              ${dockerOptions
+                .map(
+                  (opt) =>
+                    `<option value="${escapeHtml(opt.value)}"${f.dockerImage === opt.value ? ' selected' : ''}>${escapeHtml(clipCompactText(opt.label, 28))}</option>`
+                )
+                .join('')}
+              ${hasUnrecordedDocker ? `<option value="${DOCKER_UNRECORDED_KEY}"${f.dockerImage === DOCKER_UNRECORDED_KEY ? ' selected' : ''}>未记录</option>` : ''}
             </select>
           </label>
           <label class="krb-f-item">
@@ -5380,6 +6014,7 @@
   function renderExperimentsTab(expSnap, resultsSnap, uiState) {
     const expFilters = normalizeExpFilters(uiState && uiState.expFilters)
     const openExpId = (uiState && uiState.expandedExpId) || null
+    const openVerGroups = (uiState && uiState.openVerGroups) || {}
     const loading = Boolean(uiState && uiState.expLoading)
     const expError = (uiState && uiState.expError) || (expSnap && !expSnap.ok ? expSnap.error : null)
 
@@ -5428,6 +6063,25 @@
       liveDockerAvail
     )
     const visibleExps = filteredRes.visible
+
+    // For competition version scoreboard strips, keep all versions visible while a strategy chip is active
+    const stripBaseRes =
+      expFilters.strategyVersion !== 'all'
+        ? filterExperiments(
+            expSnap.experiments || [],
+            { ...expFilters, strategyVersion: 'all' },
+            compBySlug,
+            liveDockers,
+            liveDockerAvail
+          )
+        : filteredRes
+    const stripExpsByComp = new Map()
+    for (const e of stripBaseRes.visible) {
+      const list = stripExpsByComp.get(e.competition)
+      if (list) list.push(e)
+      else stripExpsByComp.set(e.competition, [e])
+    }
+
     const pendingCount = (expSnap.experiments || []).filter(
       (e) => e.status === 'pending' || e.status === 'scoring' || e.sota_verdict === 'pending'
     ).length
@@ -5494,13 +6148,21 @@
         <div class="krb-exp-list" data-morph-key="exp-timeline">
           ${visibleExps
             .map((e) =>
-              renderExperimentRow(e, compBySlug.get(e.competition), openExpId === e.id, true, anyPriv, liveDockers, liveDockerAvail)
+              renderExperimentRow(
+                e,
+                compBySlug.get(e.competition),
+                openExpId === e.id,
+                { showCompBadge: true, showCvBadge: true, showRuntimeBadges: true },
+                anyPriv,
+                liveDockers,
+                liveDockerAvail
+              )
             )
             .join('')}
         </div>
       `
     } else {
-      // Grouped by competition, then automatically sub-grouped by CV scheme
+      // Grouped by competition, supporting dual sub-views: 'cv' (按 CV 口径) | 'version' (按版本分组)
       const byComp = new Map()
       for (const e of visibleExps) {
         const list = byComp.get(e.competition)
@@ -5509,7 +6171,13 @@
       }
       const compGroups = Array.from(byComp.entries()).map(([slug, exps]) => ({
         slug,
-        comp: compBySlug.get(slug) || { slug, title: exps[0].competition_title || slug, direction: 'maximize', count: exps.length },
+        comp:
+          compBySlug.get(slug) || {
+            slug,
+            title: exps[0].competition_title || slug,
+            direction: resolveExplicitExpDirection(null, exps),
+            count: exps.length
+          },
         exps
       }))
       compGroups.sort((a, b) => {
@@ -5520,6 +6188,8 @@
         const bTs = b.exps[0] && b.exps[0].timestamp ? b.exps[0].timestamp : ''
         return bTs.localeCompare(aTs)
       })
+
+      const groupBy = expFilters.groupBy === 'version' ? 'version' : 'cv'
 
       bodyHtml = compGroups
         .map(({ slug, comp, exps }) => {
@@ -5541,40 +6211,160 @@
           const hasPrivateLb = Boolean(
             comp.has_private_lb || exps.some((e) => typeof e.private_score === 'number' && Number.isFinite(e.private_score))
           )
-          const cvBuckets = groupExperimentsByCvScheme(exps)
 
-          const bucketsHtml = cvBuckets
-            .map((bucket) => {
-              const showBucketHead = cvBuckets.length > 1 || bucket.badge
-              return `
-                <div class="krb-cv-group" data-morph-key="cvg:${escapeHtml(slug)}:${escapeHtml(bucket.key)}">
-                  ${
-                    showBucketHead
-                      ? `
-                        <div class="krb-cv-group-head">
-                          <span class="krb-cv-badge is-${escapeHtml(bucket.tone)}">${escapeHtml(bucket.badge || bucket.groupTitle)}</span>
-                          <span class="krb-cv-group-title">${escapeHtml(bucket.groupTitle)}</span>
-                          <span class="krb-cv-group-hint${bucket.comparable ? '' : ' is-warn'}">${escapeHtml(bucket.hint)} · ${bucket.experiments.length}条</span>
-                        </div>
-                      `
-                      : ''
-                  }
-                  <div class="krb-exp-colhead mono${hasPrivateLb ? ' has-priv' : ''}">
-                    <span>实验</span>
-                    <span>本地 CV</span>
-                    <span>公榜分</span>
-                    ${hasPrivateLb ? '<span>私榜分</span>' : ''}
-                    <span>距 baseline</span>
-                  </div>
-                  ${bucket.experiments
-                    .map((e) =>
-                      renderExperimentRow(e, comp, openExpId === e.id, false, hasPrivateLb, liveDockers, liveDockerAvail)
-                    )
+          const verSummaries = summarizeCompetitionStrategyVersions(
+            stripExpsByComp.get(slug) || exps,
+            comp,
+            liveDockers,
+            liveDockerAvail
+          )
+          const verStripHtml =
+            verSummaries.length > 0
+              ? `
+                <div class="krb-exp-ver-strip" role="group" aria-label="策略版本战绩">
+                  ${verSummaries
+                    .map((vs) => {
+                      const isSelected = expFilters.strategyVersion === vs.key
+                      const scoreText = vs.bestScore !== null ? formatCompactScore(vs.bestScore) : '—'
+                      const tip = `${vs.label} · ${vs.count}条实验${vs.isBest ? '（当前最优）' : ''}，点击筛选或取消`
+                      return `<button type="button" class="krb-ver-chip mono${vs.isBest ? ' is-best' : ''}${isSelected ? ' is-selected' : ''}" data-action="toggle-strategy-chip" data-strategy="${escapeHtml(vs.key)}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escapeHtml(tip)}"><span class="krb-ver-chip-name">${escapeHtml(vs.label)}</span> <span class="krb-ver-chip-score">${escapeHtml(scoreText)}</span></button>`
+                    })
                     .join('')}
                 </div>
               `
-            })
-            .join('')
+              : ''
+
+          const groupToggleHtml = `
+            <div class="krb-exp-group-seg" role="tablist" aria-label="实验分组视角">
+              <button type="button" role="tab" aria-selected="${groupBy === 'cv' ? 'true' : 'false'}" class="krb-grp-btn${groupBy === 'cv' ? ' is-active' : ''}" data-action="set-exp-group-by" data-group-by="cv">按 CV 口径</button>
+              <button type="button" role="tab" aria-selected="${groupBy === 'version' ? 'true' : 'false'}" class="krb-grp-btn${groupBy === 'version' ? ' is-active' : ''}" data-action="set-exp-group-by" data-group-by="version">按版本分组</button>
+            </div>
+          `
+
+          let innerBodyHtml = ''
+          let countMetaText = ''
+          if (groupBy === 'version') {
+            const verGroups = groupExperimentsByVersion(exps, comp, liveDockers, liveDockerAvail)
+            const dockerShortCounts = new Map()
+            for (const vg of verGroups) {
+              if (vg.dockerShort) {
+                const sKey = `${vg.strategyKey}::${vg.dockerShort}`
+                dockerShortCounts.set(sKey, (dockerShortCounts.get(sKey) || 0) + 1)
+              }
+            }
+            countMetaText = `${exps.length}条实验 · ${verGroups.length}个版本批次`
+            innerBodyHtml = verGroups
+              .map((vg, vgIdx) => {
+                const defaultOpen = vgIdx === 0 || vg.hasLive
+                const vgStateKey = `${slug}::${vg.key}`
+                const isVgOpen = Object.prototype.hasOwnProperty.call(openVerGroups, vgStateKey)
+                  ? Boolean(openVerGroups[vgStateKey])
+                  : defaultOpen
+                const bestCvText = vg.bestCvScore !== null ? formatCompactScore(vg.bestCvScore) : '—'
+                const bestLbText =
+                  vg.bestLbScore !== null ? formatCompactScore(vg.bestLbScore) : vg.hasLive ? '在跑' : '—'
+                const strategyForBadge = vg.strategyKey === STRATEGY_UNLABELED_KEY ? null : vg.strategyLabel
+                const needsDockerDisambig =
+                  Boolean(vg.dockerShort && vg.dockerImage) &&
+                  (dockerShortCounts.get(`${vg.strategyKey}::${vg.dockerShort}`) || 0) > 1
+                const dockerBadgeLabel = needsDockerDisambig ? vg.dockerImage : vg.dockerShort
+                return `
+                  <div class="krb-ver-block${isVgOpen ? ' is-open' : ''}${vg.hasLive ? ' is-live' : ''}" data-morph-key="vg:${escapeHtml(vgStateKey)}">
+                    <button
+                      type="button"
+                      class="krb-ver-block-head"
+                      data-action="toggle-ver-group"
+                      data-ver-group-key="${escapeHtml(vgStateKey)}"
+                      data-default-open="${defaultOpen ? 'true' : 'false'}"
+                      aria-expanded="${isVgOpen ? 'true' : 'false'}"
+                    >
+                      <div class="krb-ver-head-l1">
+                        <span class="krb-ver-chevron" aria-hidden="true">${isVgOpen ? '▾' : '▸'}</span>
+                        ${renderRuntimeBadgesHtml(strategyForBadge, dockerBadgeLabel, vg.dockerImage)}
+                        ${vg.hasLive ? '<span class="krb-live-pill">在跑</span>' : ''}
+                        <span class="krb-ver-head-cnt mono">${vg.experiments.length} 条</span>
+                      </div>
+                      <div class="krb-ver-head-l2">
+                        <span class="krb-ver-head-best mono">最优 CV ${escapeHtml(bestCvText)} · LB ${escapeHtml(bestLbText)}</span>
+                        <span class="krb-ver-delta mono is-${escapeHtml(vg.delta.kind)}">${escapeHtml(vg.delta.text)}</span>
+                      </div>
+                    </button>
+                    ${
+                      isVgOpen
+                        ? `
+                          <div class="krb-ver-block-body">
+                            <div class="krb-exp-colhead mono${hasPrivateLb ? ' has-priv' : ''}">
+                              <span>实验</span>
+                              <span>本地 CV</span>
+                              <span>公榜分</span>
+                              ${hasPrivateLb ? '<span>私榜分</span>' : ''}
+                              <span>距 baseline</span>
+                            </div>
+                            ${vg.experiments
+                              .map((e) =>
+                                renderExperimentRow(
+                                  e,
+                                  comp,
+                                  openExpId === e.id,
+                                  { showCompBadge: false, showCvBadge: true, showRuntimeBadges: false },
+                                  hasPrivateLb,
+                                  liveDockers,
+                                  liveDockerAvail
+                                )
+                              )
+                              .join('')}
+                          </div>
+                        `
+                        : ''
+                    }
+                  </div>
+                `
+              })
+              .join('')
+          } else {
+            const cvBuckets = groupExperimentsByCvScheme(exps)
+            countMetaText = `${exps.length}条实验 · ${cvBuckets.length}组CV口径`
+            innerBodyHtml = cvBuckets
+              .map((bucket) => {
+                const showBucketHead = cvBuckets.length > 1 || bucket.badge
+                return `
+                  <div class="krb-cv-group" data-morph-key="cvg:${escapeHtml(slug)}:${escapeHtml(bucket.key)}">
+                    ${
+                      showBucketHead
+                        ? `
+                          <div class="krb-cv-group-head">
+                            <span class="krb-cv-badge is-${escapeHtml(bucket.tone)}">${escapeHtml(bucket.badge || bucket.groupTitle)}</span>
+                            <span class="krb-cv-group-title">${escapeHtml(bucket.groupTitle)}</span>
+                            <span class="krb-cv-group-hint${bucket.comparable ? '' : ' is-warn'}">${escapeHtml(bucket.hint)} · ${bucket.experiments.length}条</span>
+                          </div>
+                        `
+                        : ''
+                    }
+                    <div class="krb-exp-colhead mono${hasPrivateLb ? ' has-priv' : ''}">
+                      <span>实验</span>
+                      <span>本地 CV</span>
+                      <span>公榜分</span>
+                      ${hasPrivateLb ? '<span>私榜分</span>' : ''}
+                      <span>距 baseline</span>
+                    </div>
+                    ${bucket.experiments
+                      .map((e) =>
+                        renderExperimentRow(
+                          e,
+                          comp,
+                          openExpId === e.id,
+                          { showCompBadge: false, showCvBadge: false, showRuntimeBadges: true },
+                          hasPrivateLb,
+                          liveDockers,
+                          liveDockerAvail
+                        )
+                      )
+                      .join('')}
+                  </div>
+                `
+              })
+              .join('')
+          }
 
           return `
             <section class="krb-exp-comp-card" data-morph-key="exp-comp:${escapeHtml(slug)}">
@@ -5584,13 +6374,17 @@
                   <span class="krb-exp-comp-scores mono">主号 ${escapeHtml(mainText)} <span class="is-dim">vs ${escapeHtml(baseText)}</span></span>
                 </div>
                 <div class="krb-exp-comp-l2">
-                  ${dockCnt > 0 ? `<span class="krb-sig is-docker">🐳 ${dockCnt}</span>` : ''}
-                  ${pendCnt > 0 ? `<span class="krb-sig is-cloud">⏳ ${pendCnt}</span>` : ''}
-                  <span class="krb-exp-comp-cnt mono">${exps.length}条实验 · ${cvBuckets.length}组CV口径</span>
+                  <div class="krb-exp-comp-l2-left">
+                    ${dockCnt > 0 ? `<span class="krb-sig is-docker">🐳 ${dockCnt}</span>` : ''}
+                    ${pendCnt > 0 ? `<span class="krb-sig is-cloud">⏳ ${pendCnt}</span>` : ''}
+                    <span class="krb-exp-comp-cnt mono">${escapeHtml(countMetaText)}</span>
+                  </div>
+                  ${groupToggleHtml}
                 </div>
+                ${verStripHtml}
                 ${zhOverview ? `<div class="krb-exp-comp-zh">${escapeHtml(zhOverview)}</div>` : ''}
               </div>
-              <div class="krb-exp-comp-body">${bucketsHtml}</div>
+              <div class="krb-exp-comp-body">${innerBodyHtml}</div>
             </section>
           `
         })
@@ -5615,6 +6409,8 @@
     const f = normalizeExpFilters(expFilters)
     return Boolean(
       f.competition !== 'all' ||
+        f.strategyVersion !== 'all' ||
+        f.dockerImage !== 'all' ||
         f.status !== 'all' ||
         f.source !== 'all' ||
         f.lifecycle !== 'active' ||
@@ -5956,8 +6752,11 @@
       expError: null,
       ...initialPrefs,
       expFilters: loadExpFilters(),
+      hasLocalExpGroupBy: hasStoredExpGroupBy(),
+      expGroupByRevision: 0,
       expFilterOpen: false,
       expandedExpId: null,
+      openVerGroups: Object.create(null),
       closedSectionOpen: false,
       search: '',
       expandedSlug: null,
@@ -5998,12 +6797,31 @@
       if (!window.orca || !window.orca.plugin || typeof window.orca.plugin.request !== 'function') {
         return Promise.resolve()
       }
-      const payload = buildFilterSyncPayload(state)
+      const omitExpGroupBy = !state.hasLocalExpGroupBy
+      const reqRev = state.expGroupByRevision
+      const payload = buildFilterSyncPayload(state, { omitExpGroupBy })
       const json = JSON.stringify(payload)
       if (!force && json === state.lastSyncedFilterJson) return Promise.resolve()
       state.lastSyncedFilterJson = json
       return window.orca.plugin
         .request('kaggle.setFilters', payload, { timeoutMs: 5000 })
+        .then((res) => {
+          if (
+            omitExpGroupBy &&
+            !state.hasLocalExpGroupBy &&
+            state.expGroupByRevision === reqRev &&
+            res &&
+            res.filters &&
+            (res.filters.expGroupBy === 'version' || res.filters.expGroupBy === 'cv')
+          ) {
+            state.hasLocalExpGroupBy = true
+            if (state.expFilters.groupBy !== res.filters.expGroupBy) {
+              state.expFilters = { ...normalizeExpFilters(state.expFilters), groupBy: res.filters.expGroupBy }
+              saveExpFilters(state.expFilters)
+              render()
+            }
+          }
+        })
         .catch(() => {})
     }
 
@@ -6208,11 +7026,13 @@
         const slug = target.getAttribute('data-slug')
         if (slug) {
           clearWatchdog()
+          const prevGroupBy = normalizeExpFilters(state.expFilters).groupBy
           state.expFilters = {
             ...DEFAULT_EXP_FILTERS,
             competition: slug,
             lifecycle: 'all',
             viewMode: 'grouped',
+            groupBy: prevGroupBy,
             hideEmpty: true
           }
           saveExpFilters(state.expFilters)
@@ -6264,6 +7084,42 @@
         return
       }
 
+      if (action === 'set-exp-group-by') {
+        const g = target.getAttribute('data-group-by') === 'version' ? 'version' : 'cv'
+        state.expGroupByRevision += 1
+        state.hasLocalExpGroupBy = true
+        state.expFilters = { ...normalizeExpFilters(state.expFilters), groupBy: g }
+        saveExpFilters(state.expFilters)
+        syncFiltersToWorker(true)
+        render()
+        return
+      }
+
+      if (action === 'toggle-strategy-chip') {
+        const sv = target.getAttribute('data-strategy')
+        if (sv) {
+          const cur = normalizeExpFilters(state.expFilters)
+          cur.strategyVersion = cur.strategyVersion === sv ? 'all' : sv
+          state.expFilters = cur
+          saveExpFilters(cur)
+          render()
+        }
+        return
+      }
+
+      if (action === 'toggle-ver-group') {
+        const vkey = target.getAttribute('data-ver-group-key')
+        if (vkey) {
+          const defOpen = target.getAttribute('data-default-open') === 'true'
+          const curOpen = Object.prototype.hasOwnProperty.call(state.openVerGroups, vkey)
+            ? Boolean(state.openVerGroups[vkey])
+            : defOpen
+          state.openVerGroups[vkey] = !curOpen
+          render()
+        }
+        return
+      }
+
       if (action === 'toggle-hide-empty') {
         const cur = normalizeExpFilters(state.expFilters)
         state.expFilters = { ...cur, hideEmpty: !cur.hideEmpty }
@@ -6276,6 +7132,8 @@
         const key = target.getAttribute('data-pill-key')
         const cur = normalizeExpFilters(state.expFilters)
         if (key === 'competition') cur.competition = 'all'
+        else if (key === 'strategyVersion') cur.strategyVersion = 'all'
+        else if (key === 'dockerImage') cur.dockerImage = 'all'
         else if (key === 'status') cur.status = 'all'
         else if (key === 'source') cur.source = 'all'
         else if (key === 'lifecycle') cur.lifecycle = 'active'
@@ -6288,7 +7146,8 @@
       }
 
       if (action === 'reset-exp-filters') {
-        state.expFilters = { ...DEFAULT_EXP_FILTERS }
+        const prevGroupBy = normalizeExpFilters(state.expFilters).groupBy
+        state.expFilters = { ...DEFAULT_EXP_FILTERS, groupBy: prevGroupBy }
         saveExpFilters(state.expFilters)
         render()
         return
@@ -6514,7 +7373,15 @@
       const expKey = el.getAttribute('data-exp-filter')
       if (expKey) {
         const cur = normalizeExpFilters(state.expFilters)
-        if (expKey === 'competition' || expKey === 'status' || expKey === 'source' || expKey === 'lifecycle' || expKey === 'account') {
+        if (
+          expKey === 'competition' ||
+          expKey === 'strategyVersion' ||
+          expKey === 'dockerImage' ||
+          expKey === 'status' ||
+          expKey === 'source' ||
+          expKey === 'lifecycle' ||
+          expKey === 'account'
+        ) {
           cur[expKey] = el.value
           state.expFilters = normalizeExpFilters(cur)
           saveExpFilters(state.expFilters)
@@ -6622,6 +7489,8 @@
       SNAPSHOT_CACHE_MAX_CHARS,
       DEFAULT_PREFS,
       DEFAULT_EXP_FILTERS,
+      STRATEGY_UNLABELED_KEY,
+      DOCKER_UNRECORDED_KEY,
       SORT_OPTIONS,
       escapeHtml,
       safeHttpUrl,
@@ -6655,6 +7524,12 @@
       detectTieCluster,
       computePersonalMedalStatus,
       partitionCompetitionsForBoard,
+      formatDockerShortTag,
+      strategyVersionRank,
+      resolveExplicitExpDirection,
+      resolveCvComparisonKey,
+      summarizeCompetitionStrategyVersions,
+      groupExperimentsByVersion,
       isEmptyScoreExperiment,
       classifyExperimentCvScheme,
       groupExperimentsByCvScheme,

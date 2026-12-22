@@ -17,6 +17,7 @@ import type {
   RsiCompetitionZhSummary,
   RsiExperiment,
   RsiExperimentDetails,
+  RsiExperimentRuntimeMeta,
   RsiExperimentsSnapshot,
   RsiExperimentZhSummary,
   RsiMedalCutoffsBoard,
@@ -352,11 +353,362 @@ function normalizeExperimentDetails(raw: unknown): RsiExperimentDetails | null {
   return out
 }
 
+
+const SHORT_GIT_SHA_RE = /^[0-9a-f]{7,12}$/i
+const FULL_GIT_SHA_RE = /^[0-9a-f]{40}$/i
+
+export function sanitizeCodeSha(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/^@/, '')
+  if (!trimmed) return null
+  if (/[\s_:]/.test(trimmed) || /sha256/i.test(trimmed)) return null
+  if (SHORT_GIT_SHA_RE.test(trimmed)) return trimmed.toLowerCase()
+  if (FULL_GIT_SHA_RE.test(trimmed)) return trimmed.slice(0, 7).toLowerCase()
+  return null
+}
+
+function isTruncatedToken(value: string): boolean {
+  return value.endsWith('…') || value.endsWith('...')
+}
+
+const NON_IMAGE_PREFIXES = new Set([
+  'gpu',
+  'cpu',
+  'cuda',
+  'cudnn',
+  'rocm',
+  'nccl',
+  'ram',
+  'vram',
+  'mem',
+  'memory',
+  'disk',
+  'nvme',
+  'pcie',
+  'driver',
+  'fp16',
+  'bf16',
+  'int8',
+  'int4',
+  'http',
+  'https',
+  'ssh',
+  'tcp',
+  'udp',
+  'port',
+  'host',
+  'node',
+  'slot'
+])
+
+function looksLikeDockerImageRef(raw: string): boolean {
+  const s = raw.trim()
+  if (s.length < 3 || s.length > 160) return false
+  if (/\s/.test(s)) return false
+  if (/^https?:\/\//i.test(s)) return false
+  if (!s.includes(':') && !s.includes('/')) return false
+
+  const withoutDigest = s.replace(/@sha256:[0-9a-f]+$/i, '')
+  const lastSlash = withoutDigest.lastIndexOf('/')
+  const lastColon = withoutDigest.lastIndexOf(':')
+  const hasTag = lastColon > lastSlash
+  const repo = hasTag ? withoutDigest.slice(0, lastColon) : withoutDigest
+  const tag = hasTag ? withoutDigest.slice(lastColon + 1) : ''
+
+  if (!repo) return false
+  // OCI/Docker repository names are strictly lowercase (rejects CUDA:12.4, A100:80GB, etc.)
+  if (/[A-Z]/.test(repo)) return false
+  if (!hasTag && !repo.includes('/')) return false
+
+  const repoSegments = repo.split('/')
+  for (let i = 0; i < repoSegments.length; i += 1) {
+    const seg = repoSegments[i]
+    if (!seg) return false
+    // Registry host (first segment when containing '.' or ':' port) vs repo path segment
+    if (i === 0 && repoSegments.length > 1 && (seg.includes('.') || seg.includes(':'))) {
+      if (!/^[a-z0-9][a-z0-9.-]*(?::\d{1,5})?$/.test(seg)) return false
+    } else if (!/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(seg)) {
+      return false
+    }
+  }
+
+  if (repoSegments.length === 1 && NON_IMAGE_PREFIXES.has(repoSegments[0])) {
+    return false
+  }
+  if (hasTag) {
+    if (!tag || !/^[A-Za-z0-9_][A-Za-z0-9._-]*(?:…|\.\.\.)?$/.test(tag)) return false
+  }
+  return true
+}
+
+function escapeRegExpToken(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function formatDockerShortTag(dockerImage: unknown): string | null {
+  const cleaned = cleanStr(dockerImage, 160)
+  if (!cleaned) return null
+  const withoutDigest = cleaned.replace(/@sha256:[0-9a-f]+$/i, '').trim()
+  if (!withoutDigest) return null
+
+  const lastSlash = withoutDigest.lastIndexOf('/')
+  const lastColon = withoutDigest.lastIndexOf(':')
+  const hasTag = lastColon > lastSlash
+  const repoPart = hasTag ? withoutDigest.slice(0, lastColon) : withoutDigest
+  const repoBase = repoPart.slice(repoPart.lastIndexOf('/') + 1).trim()
+  const rawTag = hasTag ? withoutDigest.slice(lastColon + 1).trim() : ''
+
+  if (!rawTag) {
+    const base = (repoBase || withoutDigest).replace(/-…$/, '…')
+    return base.length > 24 ? `${base.slice(0, 23)}…` : base
+  }
+
+  // Case A: v10.0.0-py313-pi110 -> v10.0-pi110 (preserve non-zero patch)
+  const pyPiMatch = /^v(\d+)\.(\d+)(?:\.(\d+))?-py\d+-(pi\d+)$/i.exec(rawTag)
+  if (pyPiMatch) {
+    const [, maj, min, patch, pi] = pyPiMatch
+    const ver = patch && patch !== '0' ? `v${maj}.${min}.${patch}` : `v${maj}.${min}`
+    return `${ver}-${pi.toLowerCase()}`
+  }
+
+  // Case B: v10.0.0-pi110 -> v10.0-pi110
+  const piMatch = /^v(\d+)\.(\d+)(?:\.(\d+))?-(pi\d+)$/i.exec(rawTag)
+  if (piMatch) {
+    const [, maj, min, patch, pi] = piMatch
+    const ver = patch && patch !== '0' ? `v${maj}.${min}.${patch}` : `v${maj}.${min}`
+    return `${ver}-${pi.toLowerCase()}`
+  }
+
+  // Case C: trailing version in rsi-auto tags (e.g. v7-llm-nlp-vision-pi-v9.5.2 -> v9.5.2)
+  const trailingVer = /(?:^|[-_])(v\d+\.\d+(?:\.\d+)?(?:…|\.\.\.)?)$/i.exec(rawTag)
+  if (trailingVer) {
+    return trailingVer[1].replace(/\.\.\.$/, '…').toLowerCase()
+  }
+
+  // Case D: v10.0.0-py313 -> v10.0-py313
+  const pyOnlyMatch = /^v(\d+)\.(\d+)(?:\.(\d+))?-(py\d+)$/i.exec(rawTag)
+  if (pyOnlyMatch) {
+    const [, maj, min, patch, py] = pyOnlyMatch
+    const ver = patch && patch !== '0' ? `v${maj}.${min}.${patch}` : `v${maj}.${min}`
+    return `${ver}-${py.toLowerCase()}`
+  }
+
+  // Case E: generic image -> strip registry/repo prefix, keep core tag
+  const normalizedTag = rawTag.replace(/\.\.\.$/, '…').replace(/-…$/, '…')
+  if (normalizedTag.toLowerCase() === 'latest' && repoBase) {
+    const combined = `${repoBase}:latest`
+    return combined.length > 24 ? `${combined.slice(0, 23)}…` : combined
+  }
+  return normalizedTag.length > 24 ? `${normalizedTag.slice(0, 23)}…` : normalizedTag
+}
+
+function extractDockerImageFromHardware(hardware: unknown): string | null {
+  if (typeof hardware !== 'string' || !hardware.trim()) return null
+  let bestTruncated: string | null = null
+  for (const m of hardware.matchAll(/\(([^()\s]+)\)/g)) {
+    const token = cleanStr(m[1], 128)
+    if (!token || !looksLikeDockerImageRef(token)) continue
+    if (!isTruncatedToken(token)) return token
+    if (!bestTruncated || token.length > bestTruncated.length) bestTruncated = token
+  }
+  const truncated = /\(([^()\s]+(?:…|\.\.\.))\s*$/.exec(hardware)
+  if (truncated) {
+    const token = cleanStr(truncated[1], 128)
+    if (token && looksLikeDockerImageRef(token)) {
+      if (!bestTruncated || token.length > bestTruncated.length) bestTruncated = token
+    }
+  }
+  return bestTruncated
+}
+
+function extractDockerImageFromMethodSummary(summary: unknown): string | null {
+  if (typeof summary !== 'string' || !summary.trim()) return null
+  const m = /(?:^|[\s·,;])image=([^\s·,;)]+)/i.exec(summary)
+  if (m && looksLikeDockerImageRef(m[1])) {
+    return cleanStr(m[1], 128)
+  }
+  return null
+}
+
+function extractDockerImageFromLiveContainers(
+  runId: string | null,
+  competition: string | null,
+  liveDockerContainers?: readonly LiveDockerContainer[]
+): string | null {
+  if (!runId || !Array.isArray(liveDockerContainers) || liveDockerContainers.length === 0) {
+    return null
+  }
+  const rid = runId.trim().toLowerCase()
+  if (!rid) return null
+
+  const exactImages = new Set<string>()
+  const decoratedImages = new Set<string>()
+  const knownDecoratedNames = new Set([`rsi-${rid}`, `kaggle-${rid}`, `auto-${rid}`, `${rid}-container`])
+
+  for (const d of liveDockerContainers) {
+    if (!d || !d.image) continue
+    if (d.competition && competition && d.competition !== competition) continue
+    const cname = String(d.container_name || '').trim().toLowerCase()
+    if (!cname) continue
+    const img = cleanStr(d.image, 128)
+    if (!img || !looksLikeDockerImageRef(img)) continue
+    if (cname === rid) {
+      exactImages.add(img)
+    } else if (knownDecoratedNames.has(cname)) {
+      decoratedImages.add(img)
+    }
+  }
+
+  if (exactImages.size === 1) return Array.from(exactImages)[0]
+  if (exactImages.size > 1) return null
+  if (decoratedImages.size === 1) return Array.from(decoratedImages)[0]
+  return null
+}
+
+function extractVersionFamilyFromText(text: string | null | undefined): string | null {
+  if (!text) return null
+  const s = text.trim()
+  if (!s) return null
+  if (/(?:^|[-_:.])v10(?:\.\d+(?:\.\d+)?)?(?:[-_.]|$)/i.test(s)) return 'v10'
+  if (/(?:^|[-_:.])v9(?:\.5(?:\.\d+)?|5\d?)(?:[-_.]|$)/i.test(s)) return 'v9.5'
+  if (/(?:^|[-_:.])v9(?:\.4(?:\.\d+)?|4\d?)(?:[-_.]|$)/i.test(s)) return 'v9.4'
+  if (/(?:^|[-_:.])v9(?:\.2(?:\.\d+)?|2\d?)(?:[-_.]|$)/i.test(s)) return 'v9.2'
+  const v9Other = /(?:^|[-_:.])v9\.(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(s)
+  if (v9Other) return `v9.${v9Other[1]}`
+  if (/(?:^|[-_:.])v9(?:00)?(?:[-_.]|$)/i.test(s)) return 'v9.0'
+  if (/(?:^|[-_:.])v8(?:\.6(?:\.\d+)?|6\d?)(?:[-_.]|$)/i.test(s)) return 'v8.6'
+  const v8Other = /(?:^|[-_:.])v8\.(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(s)
+  if (v8Other) return `v8.${v8Other[1]}`
+  const genericSemver = /(?:^|[-_:.])v(\d+)\.(\d+)(?:\.\d+)?(?:[-_.]|$)/i.exec(s)
+  if (genericSemver) {
+    const maj = Number(genericSemver[1])
+    if (Number.isFinite(maj) && maj >= 7) {
+      return `v${maj}.${genericSemver[2]}`
+    }
+  }
+  return null
+}
+
+function inferEngineFromRunId(runId: string | null): string | null {
+  if (!runId) return null
+  if (/(?:^|[-_])simple(?:[-_]|$)/i.test(runId)) return 'simple'
+  if (/(?:^|[-_])classic(?:[-_]|$)/i.test(runId)) return 'classic'
+  return null
+}
+
+function parseEngineFlavor(rawEngine: string | null): 'simple' | 'classic' | null {
+  if (!rawEngine) return null
+  const low = rawEngine.trim().toLowerCase()
+  if (!low) return null
+  const isSimple = low === 'simple' || /(?:^|[-_·\s])simple(?:[-_·\s]|$)/i.test(low)
+  const isClassic = low === 'classic' || /(?:^|[-_·\s])classic(?:[-_·\s]|$)/i.test(low)
+  if (isSimple && !isClassic) return 'simple'
+  if (isClassic && !isSimple) return 'classic'
+  return null
+}
+
+function resolveStrategyVersionFallback(
+  rawEngine: string | null,
+  runId: string | null,
+  dockerImage: string | null
+): string | null {
+  // Structured engine takes strict precedence; only inspect run_id engine tokens when structured engine is absent/unrecognized.
+  const structuredFlavor = parseEngineFlavor(rawEngine)
+  const runIdSimple = Boolean(runId && /(?:^|[-_])simple(?:[-_]|$)/i.test(runId))
+  const runIdClassic = Boolean(runId && /(?:^|[-_])classic(?:[-_]|$)/i.test(runId))
+  const hasSimple = structuredFlavor ? structuredFlavor === 'simple' : runIdSimple && !runIdClassic
+  const hasClassic = structuredFlavor ? structuredFlavor === 'classic' : runIdClassic && !runIdSimple
+
+  const dockerTag = dockerImage
+    ? (() => {
+        const lastSlash = dockerImage.lastIndexOf('/')
+        const lastColon = dockerImage.lastIndexOf(':')
+        return lastColon > lastSlash ? dockerImage.slice(lastColon + 1) : dockerImage
+      })()
+    : null
+
+  const ver = extractVersionFamilyFromText(runId) ?? extractVersionFamilyFromText(dockerTag)
+
+  if (ver === 'v10') {
+    if (hasSimple) return 'v10·simple'
+    if (hasClassic) return 'v10·classic'
+    return 'v10'
+  }
+  if (ver) return ver
+  if (hasSimple) return 'v10·simple'
+  if (hasClassic) return 'v10·classic'
+  if (runId && /(?:^|[-_])(baseline|opensota)(?:[-_]|$)/i.test(runId)) return 'baseline'
+  return null
+}
+
+export function resolveExperimentRuntimeMeta(
+  raw: unknown,
+  liveDockerContainers?: readonly LiveDockerContainer[],
+  canonicalCompetition?: string | null
+): RsiExperimentRuntimeMeta {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      strategy_version: null,
+      engine: null,
+      docker_image: null,
+      docker_short: null,
+      code_sha: null
+    }
+  }
+  const r = raw as Record<string, unknown>
+  const detailsObj =
+    r.details && typeof r.details === 'object' ? (r.details as Record<string, unknown>) : null
+  const runId = cleanStr(r.run_id, 96)
+  const competition = canonicalCompetition ?? cleanStr(r.competition, 128)
+
+  // 1. docker_image: structured top-level first, then ordered fallback (preferring non-truncated over truncated)
+  let dockerImage = cleanStr(r.docker_image, 128)
+  if (dockerImage && !looksLikeDockerImageRef(dockerImage)) {
+    dockerImage = null
+  }
+  if (!dockerImage) {
+    const candidates = [
+      extractDockerImageFromHardware(detailsObj?.hardware),
+      extractDockerImageFromMethodSummary(r.method_summary),
+      extractDockerImageFromLiveContainers(runId, competition, liveDockerContainers)
+    ].filter((c): c is string => Boolean(c))
+
+    const complete = candidates.find((c) => !isTruncatedToken(c))
+    if (complete) {
+      dockerImage = complete
+    } else if (candidates.length > 0) {
+      dockerImage = candidates.reduce((best, cur) => (cur.length > best.length ? cur : best), candidates[0])
+    }
+  }
+  const dockerShort = formatDockerShortTag(dockerImage)
+
+  // 2. engine & strategy_version: structured top-level first, conservative fallback otherwise
+  const rawEngine = cleanStr(r.engine, 32)
+  const engine = rawEngine ?? inferEngineFromRunId(runId)
+  const strategyVersion =
+    cleanStr(r.strategy_version, 32) ?? resolveStrategyVersionFallback(rawEngine, runId, dockerImage)
+
+  // 3. code_sha: strict 7-12 hex or 40-char git SHA (truncated to 7), rejecting 64-char sha256 & artifact hashes
+  const codeSha =
+    sanitizeCodeSha(r.code_sha) ??
+    sanitizeCodeSha(detailsObj?.commit_id) ??
+    sanitizeCodeSha(r.commit_id)
+
+  return {
+    strategy_version: strategyVersion,
+    engine,
+    docker_image: dockerImage,
+    docker_short: dockerShort,
+    code_sha: codeSha
+  }
+}
+
 export function normalizeRsiExperiment(
   raw: unknown,
   index: number,
   compBySlug?: Map<string, RsiCompetition>,
-  knownSlugs?: readonly string[]
+  knownSlugs?: readonly string[],
+  liveDockerContainers?: readonly LiveDockerContainer[]
 ): RsiExperiment | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Record<string, unknown>
@@ -431,6 +783,12 @@ export function normalizeRsiExperiment(
   if (optTags) exp.optimization_tags = optTags
   const subRef = cleanStr(r.submission_ref, 48)
   if (subRef) exp.submission_ref = subRef
+  const runtimeMeta = resolveExperimentRuntimeMeta(r, liveDockerContainers, competition)
+  if (runtimeMeta.strategy_version) exp.strategy_version = runtimeMeta.strategy_version
+  if (runtimeMeta.engine) exp.engine = runtimeMeta.engine
+  if (runtimeMeta.docker_image) exp.docker_image = runtimeMeta.docker_image
+  if (runtimeMeta.docker_short) exp.docker_short = runtimeMeta.docker_short
+  if (runtimeMeta.code_sha) exp.code_sha = runtimeMeta.code_sha
   const brainModel = cleanStr(r.brain_model, 48)
   if (brainModel) exp.brain_model = brainModel
   const workerModel = cleanStr(r.worker_model, 48)
@@ -471,7 +829,7 @@ export function normalizeLiveDockerContainer(
   if (comp) out.competition = comp
   const status = cleanStr(r.status ?? r.statusText, 48)
   if (status) out.status = status
-  const image = cleanStr(r.image ?? r.imageTag, 64)
+  const image = cleanStr(r.image ?? r.imageTag, 128)
   if (image) out.image = image
   const stage = cleanStr(r.stage, 32)
   if (stage) out.stage = stage
@@ -651,9 +1009,11 @@ export function enforceExperimentsPayloadBudget(
       hi = mid - 1
     }
   }
-  if (best && best.budget.bytes <= maxBytes) return best
+  if (best && best.budget.bytes <= maxBytes && (best.experiments.length > 0 || ordered.length === 0)) {
+    return best
+  }
 
-  // Stage 5 (fail-closed ceiling): strip heavy competition metadata & Docker containers if still oversized
+  // Stage 5 (fail-closed ceiling): strip heavy competition metadata & Docker containers, then retry priority binary search
   const slimComps = boundedBase.competitions.map((c) => {
     const { zh_summary: _z, account_bests: _a, medal_cutoffs: _m, private_medal_cutoffs: _pm, ...rest } = c
     return rest
@@ -664,8 +1024,24 @@ export function enforceExperimentsPayloadBudget(
     liveDockerContainers: boundedBase.liveDockerContainers.slice(0, 8),
     experiments: []
   }
-  const slimCand = finalize(slimBase, true)
-  if (slimCand.budget.bytes <= maxBytes) return slimCand
+  const slimEmptyCand = finalize(slimBase, true)
+  if (slimEmptyCand.budget.bytes <= maxBytes) {
+    let slo = 0
+    let shi = ordered.length
+    let slimBest: RsiExperimentsSnapshot = slimEmptyCand
+    while (slo <= shi) {
+      const smid = Math.floor((slo + shi) / 2)
+      const slice = ordered.slice(0, smid).sort(sortExperimentsDesc)
+      const cand = finalize({ ...slimBase, experiments: slice }, true)
+      if (cand.budget.bytes <= maxBytes) {
+        slimBest = cand
+        slo = smid + 1
+      } else {
+        shi = smid - 1
+      }
+    }
+    return slimBest
+  }
 
   // Absolute fail-closed fallback (strictly <= maxBytes)
   return finalize(
@@ -714,20 +1090,20 @@ export function normalizeRsiExperimentsPayload(
   }
 
   const knownSlugs = competitions.map((c) => c.slug)
-  const rawExps = Array.isArray(obj.experiments) ? obj.experiments : []
-  const experiments: RsiExperiment[] = []
-  for (let i = 0; i < rawExps.length; i += 1) {
-    const e = normalizeRsiExperiment(rawExps[i], i, compBySlug, knownSlugs)
-    if (e) experiments.push(e)
-  }
-  experiments.sort(sortExperimentsDesc)
-
   const rawDockers = Array.isArray(obj.live_docker_containers) ? obj.live_docker_containers : []
   const liveDockerContainers: LiveDockerContainer[] = []
   for (const rd of rawDockers) {
     const d = normalizeLiveDockerContainer(rd, knownSlugs)
     if (d) liveDockerContainers.push(d)
   }
+
+  const rawExps = Array.isArray(obj.experiments) ? obj.experiments : []
+  const experiments: RsiExperiment[] = []
+  for (let i = 0; i < rawExps.length; i += 1) {
+    const e = normalizeRsiExperiment(rawExps[i], i, compBySlug, knownSlugs, liveDockerContainers)
+    if (e) experiments.push(e)
+  }
+  experiments.sort(sortExperimentsDesc)
 
   const acctSet = new Set<string>()
   if (Array.isArray(obj.accounts)) {

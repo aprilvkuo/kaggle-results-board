@@ -2504,3 +2504,426 @@ describe('v1.0.0 dual-shard caching, <180 KiB payload budgets & kaggle.experimen
     assert.equal(filtered.visible.length, 2)
   })
 })
+
+describe('v1.1.0 Option 3: resolveExperimentRuntimeMeta, budget preservation & ui-filters expGroupBy migration', () => {
+  test('prefers structured upstream fields and computes deterministic docker_short tags', async () => {
+    const {
+      formatDockerShortTag,
+      resolveExperimentRuntimeMeta,
+      sanitizeCodeSha
+    } = await import('./experiments-probe')
+
+    // Deterministic docker_short rules
+    assert.equal(formatDockerShortTag('rsi-auto:v10.0.0-py313-pi110'), 'v10.0-pi110')
+    assert.equal(formatDockerShortTag('rsi-auto:v10.0.2-py313-pi112'), 'v10.0.2-pi112')
+    assert.equal(formatDockerShortTag('rsi-auto:v7-llm-nlp-vision-pi-v9.5.2'), 'v9.5.2')
+    assert.equal(formatDockerShortTag('rsi-auto:v7-llm-nlp-vision-v9.2.0'), 'v9.2.0')
+    assert.equal(formatDockerShortTag('rsi-auto:v7-llm-nlp-vision-v8.6.5'), 'v8.6.5')
+    assert.equal(formatDockerShortTag('ghcr.io/aprilvkuo/custom-worker:cuda12.4-v2'), 'cuda12.4-v2')
+    assert.equal(formatDockerShortTag('nvcr.io/nvidia/pytorch:latest'), 'pytorch:latest')
+    assert.equal(formatDockerShortTag(null), null)
+
+    // Structured upstream fields win over fallback hints
+    const meta = resolveExperimentRuntimeMeta({
+      run_id: 'rogii-rsi-v865-old-20261210',
+      strategy_version: 'v10·simple',
+      engine: 'simple',
+      docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+      code_sha: 'D7BA870123456789012345678901234567890abc',
+      details: {
+        hardware: 'gpu:0 (rsi-auto:v7-llm-nlp-vision-v8.6.5)',
+        commit_id: '1111111'
+      },
+      method_summary: 'image=rsi-auto:v7-llm-nlp-vision-v8.6.5'
+    })
+    assert.equal(meta.strategy_version, 'v10·simple')
+    assert.equal(meta.engine, 'simple')
+    assert.equal(meta.docker_image, 'rsi-auto:v10.0.0-py313-pi110')
+    assert.equal(meta.docker_short, 'v10.0-pi110')
+    assert.equal(meta.code_sha, 'd7ba870')
+
+    // code_sha strictly accepts 7-12 hex or 40 hex (truncated to 7), rejects 64-char sha256 & artifact hashes
+    assert.equal(sanitizeCodeSha('e01e30a'), 'e01e30a')
+    assert.equal(sanitizeCodeSha('@b17422ff7127'), 'b17422ff7127')
+    assert.equal(sanitizeCodeSha('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'), 'a1b2c3d')
+    assert.equal(
+      sanitizeCodeSha('fb20ecd2147fccee74e2b79def1fd2d06ea233bcc7279a3fc98e16c114020f65'),
+      null
+    )
+    assert.equal(sanitizeCodeSha('e014_sha256_2c4b1b8edaa62f15'), null)
+    assert.equal(sanitizeCodeSha('e013_cand_sha256_a25f6209ee9c'), null)
+    assert.equal(sanitizeCodeSha('r5:635023a0a80ffac4'), null)
+    assert.equal(sanitizeCodeSha('r2'), null)
+  })
+
+  test('falls back accurately on legacy records, prefers complete method_summary over truncated hardware, and never fabricates missing images', async () => {
+    const { normalizeRsiExperimentsPayload, resolveExperimentRuntimeMeta } = await import(
+      './experiments-probe'
+    )
+
+    // 1. Hardware complete image wins
+    const mHw = resolveExperimentRuntimeMeta({
+      run_id: 'rogii-rsi-v865-phanthy-flash-a-20261210',
+      details: { hardware: 'gpu:3 (rsi-auto:v7-llm-nlp-vision-v8.6.5)' },
+      method_summary: 'round=3 · image=rsi-auto:v7-llm-nlp-vision-v8.6.4'
+    })
+    assert.equal(mHw.docker_image, 'rsi-auto:v7-llm-nlp-vision-v8.6.5')
+    assert.equal(mHw.docker_short, 'v8.6.5')
+    assert.equal(mHw.strategy_version, 'v8.6')
+
+    // 2. Compact-truncated hardware yields to complete method_summary image=...
+    const mTrunc = resolveExperimentRuntimeMeta({
+      run_id: 'rogii-rsi-v865-phanthy-flash-c-20261210',
+      details: { hardware: 'gpu:0 (rsi-auto:v7-llm-nlp-visi…' },
+      method_summary: 'round=3, stage=Stage 4 · image=rsi-auto:v7-llm-nlp-vision-v8.6.5'
+    })
+    assert.equal(mTrunc.docker_image, 'rsi-auto:v7-llm-nlp-vision-v8.6.5')
+    assert.equal(mTrunc.docker_short, 'v8.6.5')
+
+    // 3. Matching liveDockerContainers supplies image when hardware & summary lack it
+    const snap = normalizeRsiExperimentsPayload(
+      {
+        generated_at: '2026-12-23T00:10:00Z',
+        live_docker_containers: [
+          {
+            container_name: 'novartis-simple-item566-live',
+            competition: 'novartis-breastcancer',
+            status: 'Up 12m',
+            image: 'rsi-auto:v10.0.0-py313-pi110'
+          }
+        ],
+        competitions: [
+          { slug: 'novartis-breastcancer', title: 'Novartis', direction: 'maximize', count: 3 }
+        ],
+        experiments: [
+          {
+            id: 'e-live',
+            run_id: 'novartis-simple-item566-live',
+            competition: 'novartis-breastcancer',
+            title: 'Live e007',
+            status: 'running',
+            cv_score: 0.675,
+            details: { commit_id: 'd7ba870' }
+          },
+          {
+            id: 'e-old-no-img',
+            run_id: 'novartis-simple-item487-cpu-codex-20261220',
+            competition: 'novartis-breastcancer',
+            title: 'Historical simple run without docker',
+            status: 'complete',
+            cv_score: 0.6511,
+            details: { commit_id: 'e013_cand_sha256_a25f6209ee9c' }
+          },
+          {
+            id: 'e-unlabeled',
+            run_id: 'ntl-w4-item465-fa2b200-codex-20261222',
+            competition: 'novartis-breastcancer',
+            title: 'Unrecognized version pattern',
+            status: 'complete',
+            cv_score: 0.61,
+            details: {
+              commit_id: 'fb20ecd2147fccee74e2b79def1fd2d06ea233bcc7279a3fc98e16c114020f65'
+            }
+          }
+        ]
+      },
+      {
+        collectedAt: 1000,
+        lastAttemptAt: 1000,
+        durationMs: 10,
+        connectedVia: 'gpu3_ali',
+        attemptedTargets: ['gpu3_ali']
+      }
+    )
+
+    const liveExp = snap.experiments.find((e) => e.id === 'e-live')!
+    assert.equal(liveExp.strategy_version, 'v10·simple')
+    assert.equal(liveExp.docker_image, 'rsi-auto:v10.0.0-py313-pi110')
+    assert.equal(liveExp.docker_short, 'v10.0-pi110')
+    assert.equal(liveExp.code_sha, 'd7ba870')
+
+    const noImgExp = snap.experiments.find((e) => e.id === 'e-old-no-img')!
+    assert.equal(noImgExp.strategy_version, 'v10·simple')
+    assert.equal(noImgExp.docker_image, undefined)
+    assert.equal(noImgExp.docker_short, undefined)
+    assert.equal(noImgExp.code_sha, undefined)
+
+    const unlabeledExp = snap.experiments.find((e) => e.id === 'e-unlabeled')!
+    assert.equal(unlabeledExp.strategy_version, undefined)
+    assert.equal(unlabeledExp.docker_image, undefined)
+    assert.equal(unlabeledExp.code_sha, undefined)
+
+    // Conservative strategy version family matrix
+    assert.equal(
+      resolveExperimentRuntimeMeta({ run_id: 'siclink-v10-92b4467-item449-armA-classic-20261219' })
+        .strategy_version,
+      'v10·classic'
+    )
+    assert.equal(
+      resolveExperimentRuntimeMeta({ run_id: 'rogii-v952-item372-w4c-flagship-20261217' })
+        .strategy_version,
+      'v9.5'
+    )
+    assert.equal(
+      resolveExperimentRuntimeMeta({ run_id: 'dal-v942-item373-w7b-20261216' }).strategy_version,
+      'v9.4'
+    )
+    assert.equal(
+      resolveExperimentRuntimeMeta({ run_id: 'rogii-v920-item372-nvme-w1b-20261216' })
+        .strategy_version,
+      'v9.2'
+    )
+    assert.equal(
+      resolveExperimentRuntimeMeta({ run_id: 'enveda-v900-w5-arm3-20261214' }).strategy_version,
+      'v9.0'
+    )
+    assert.equal(
+      resolveExperimentRuntimeMeta({ run_id: 'gga-ghjhit-opensota-0429-v2-20261221' })
+        .strategy_version,
+      'baseline'
+    )
+  })
+
+  test('preserves strategy_version, docker_image/docker_short & code_sha across payload budget trimming (< 160 KiB)', async () => {
+    const {
+      MAX_EXPERIMENTS_SNAPSHOT_BYTES,
+      measureExperimentsSnapshotBytes,
+      normalizeRsiExperimentsPayload
+    } = await import('./experiments-probe')
+
+    const bigExps = Array.from({ length: 150 }, (_, idx) => ({
+      id: `exp-${idx}`,
+      run_id: `rogii-v10-item372-simple-${idx}`,
+      competition: `comp-${idx % 10}`,
+      title: `Experiment #${idx} full resolution blend`,
+      status: idx === 0 ? 'running' : 'complete',
+      strategy_version: idx % 2 === 0 ? 'v10·simple' : 'v10·classic',
+      engine: idx % 2 === 0 ? 'simple' : 'classic',
+      docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+      code_sha: 'd7ba870',
+      cv_score: 0.8 + (idx % 50) * 0.001,
+      public_score: 0.79 + (idx % 50) * 0.001,
+      method_summary: 'Verbose method summary '.repeat(12),
+      optimization_tags: ['tag1', 'tag2', 'tag3', 'tag4', 'tag5', 'tag6'],
+      details: {
+        description: 'Long English description '.repeat(12),
+        notes: 'Long notes '.repeat(12),
+        hypothesis: 'Hypothesis '.repeat(10)
+      },
+      zh_summary: {
+        headline: `中文实验摘要 #${idx}`,
+        takeaway: '详细收益拆解与验证结论 '.repeat(8),
+        strategy_summary: '策略说明 '.repeat(12),
+        key_changes: ['改动一', '改动二', '改动三', '改动四']
+      },
+      timestamp: `2026-12-22T${String(idx % 24).padStart(2, '0')}:00:00Z`
+    }))
+
+    const snap = normalizeRsiExperimentsPayload(
+      {
+        generated_at: '2026-12-23T00:00:00Z',
+        live_docker_containers: [],
+        competitions: Array.from({ length: 10 }, (_, i) => ({
+          slug: `comp-${i}`,
+          title: `Competition ${i}`,
+          direction: 'maximize',
+          count: 15
+        })),
+        experiments: bigExps
+      },
+      {
+        collectedAt: 1000,
+        lastAttemptAt: 1000,
+        durationMs: 20,
+        connectedVia: 'gpu3_ali',
+        attemptedTargets: ['gpu3_ali']
+      }
+    )
+
+    const bytes = measureExperimentsSnapshotBytes(snap)
+    assert.ok(bytes <= MAX_EXPERIMENTS_SNAPSHOT_BYTES)
+    assert.ok(bytes < 160 * 1024)
+    assert.ok(snap.experiments.length > 0)
+    for (const exp of snap.experiments) {
+      assert.ok(exp.strategy_version === 'v10·simple' || exp.strategy_version === 'v10·classic')
+      assert.equal(exp.docker_image, 'rsi-auto:v10.0.0-py313-pi110')
+      assert.equal(exp.docker_short, 'v10.0-pi110')
+      assert.equal(exp.code_sha, 'd7ba870')
+    }
+  })
+
+  test('persists expGroupBy in ui-filters.json, migrates legacy files without expGroupBy, and preserves expGroupBy on partial Tab 1 updates', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'krb-exp-groupby-'))
+    try {
+      const filterCachePath = join(tmpDir, 'ui-filters.json')
+      // Legacy ui-filters.json written by v1.0.1 without expGroupBy
+      writeFileSync(
+        filterCachePath,
+        JSON.stringify({
+          accountId: null,
+          groupId: 'grp-4pd',
+          officialMedal: 'yes',
+          hasLeaderboard: 'all',
+          phase: 'active',
+          boardMode: 'auto',
+          onlyRunning: false,
+          search: ''
+        }),
+        'utf8'
+      )
+      const migrated = loadPersistedUiFilters(filterCachePath)
+      assert.equal(migrated.groupId, 'grp-4pd')
+      assert.equal(migrated.expGroupBy, 'cv')
+
+      const host = mockHost({
+        settings: { sshHosts: 'gpu3_ali', refreshIntervalSec: 0, statusBarMode: 'summary' }
+      })
+      let cleanup: (() => void) | undefined
+      const worker = await mountWorker(
+        {
+          default: (api) => {
+            cleanup = activateWithDeps(api, {
+              disableBackgroundPolling: true,
+              filterCachePath,
+              snapshotCachePath: join(tmpDir, 'results-v1.json'),
+              experimentsCachePath: join(tmpDir, 'experiments-v1.json'),
+              runner: async () => ({ stdout: '{}', stderr: '' })
+            })
+          },
+          deactivate: () => cleanup?.()
+        },
+        { host }
+      )
+      try {
+        // Switch Tab 2 groupBy to 'version'
+        const res1 = await worker.request('kaggle.setFilters', {
+          groupId: 'grp-4pd',
+          expGroupBy: 'version'
+        })
+        assert.equal(res1.filters.expGroupBy, 'version')
+        assert.equal(loadPersistedUiFilters(filterCachePath).expGroupBy, 'version')
+
+        // Tab 1 update omitting expGroupBy must NOT clobber persisted 'version'
+        const res2 = await worker.request('kaggle.setFilters', {
+          groupId: 'all',
+          phase: 'active'
+        })
+        assert.equal(res2.filters.expGroupBy, 'version')
+        assert.equal(loadPersistedUiFilters(filterCachePath).expGroupBy, 'version')
+      } finally {
+        await worker.deactivate()
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('v1.1.0 Codex blind-review regressions (P2 #6, #7, #8, #10)', () => {
+  test('P2 #6/#7/#8: structured engine wins over contradictory run_id, hardware ignores CUDA:12.4 and finds later image, live containers match exact first and reject sibling mismatch', async () => {
+    const { resolveExperimentRuntimeMeta } = await import('./experiments-probe')
+
+    // P2 #6: structured engine='classic' beats contradictory run_id='job-v10-simple'
+    const mEng = resolveExperimentRuntimeMeta({
+      engine: 'classic',
+      run_id: 'job-v10-simple'
+    })
+    assert.equal(mEng.engine, 'classic')
+    assert.equal(mEng.strategy_version, 'v10·classic')
+
+    // P2 #7: hardware descriptor CUDA:12.4 rejected so method_summary image wins
+    const mCuda = resolveExperimentRuntimeMeta({
+      run_id: 'rogii-v952-run',
+      details: { hardware: 'A100 (CUDA:12.4)' },
+      method_summary: 'image=rsi-auto:v7-llm-nlp-vision-pi-v9.5.2'
+    })
+    assert.equal(mCuda.docker_image, 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2')
+    assert.equal(mCuda.docker_short, 'v9.5.2')
+
+    // P2 #7: iterates past (80GB) to find second parenthesized image
+    const mMultiParen = resolveExperimentRuntimeMeta({
+      run_id: 'rogii-v952-run',
+      details: { hardware: 'A100 (80GB) (rsi-auto:v7-llm-nlp-vision-pi-v9.5.2)' }
+    })
+    assert.equal(mMultiParen.docker_image, 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2')
+
+    // P2 #8: exact container match beats earlier sibling prefix (run-1-retry), and sibling alone never matches
+    const mExact = resolveExperimentRuntimeMeta(
+      { run_id: 'run-1', competition: 'rogii' },
+      [
+        { container_name: 'run-1-retry', competition: 'rogii', image: 'rsi-auto:v9.2.0' },
+        { container_name: 'run-1', competition: 'rogii', image: 'rsi-auto:v10.0.0-py313-pi110' }
+      ],
+      'rogii'
+    )
+    assert.equal(mExact.docker_image, 'rsi-auto:v10.0.0-py313-pi110')
+
+    const mSiblingOnly = resolveExperimentRuntimeMeta(
+      { run_id: 'run-1', competition: 'rogii' },
+      [{ container_name: 'run-1-retry', competition: 'rogii', image: 'rsi-auto:v9.2.0' }],
+      'rogii'
+    )
+    assert.equal(mSiblingOnly.docker_image, null)
+  })
+
+  test('P2 #10: Stage 5 retries priority binary search after slimming competition metadata instead of discarding all experiments', async () => {
+    const { measureExperimentsSnapshotBytes, normalizeRsiExperimentsPayload } = await import(
+      './experiments-probe'
+    )
+    // Heavy competition metadata pushes Stage 4 to 0 rows under tight budget, but slimming comps makes room for experiments!
+    const heavyComps = Array.from({ length: 18 }, (_, i) => ({
+      slug: `comp-${i}`,
+      title: `Competition ${i}`,
+      direction: 'maximize',
+      count: 2,
+      zh_summary: {
+        overview: '长赛题中文综述文本'.repeat(12),
+        key_routes: ['路线一较长说明', '路线二较长说明', '路线三较长说明', '路线四较长说明'],
+        next_focus: '下一步重点方向说明'.repeat(6)
+      },
+      account_bests: Array.from({ length: 6 }, (__, j) => ({
+        account: `acct-${j}`,
+        account_role: j === 0 ? 'main' : 'test',
+        best_public_score: 0.8 + j * 0.01,
+        best_cv_score: 0.81 + j * 0.01
+      }))
+    }))
+    const exps = Array.from({ length: 12 }, (_, idx) => ({
+      id: `e-${idx}`,
+      competition: `comp-${idx % 4}`,
+      title: `Run ${idx}`,
+      status: idx === 0 ? 'running' : 'complete',
+      strategy_version: 'v10·simple',
+      docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+      code_sha: 'd7ba870',
+      cv_score: 0.9 - idx * 0.01,
+      timestamp: `2026-12-22T${String(10 + idx).padStart(2, '0')}:00:00Z`
+    }))
+
+    // Tight 12 KiB budget: full competitions alone exceed 12 KiB, slimmed competitions are ~2.5 KiB -> Stage 5 must retain priority experiments!
+    const tightLimit = 12 * 1024
+    const snap = normalizeRsiExperimentsPayload(
+      {
+        generated_at: '2026-12-23T00:00:00Z',
+        live_docker_containers: [],
+        competitions: heavyComps,
+        experiments: exps
+      },
+      {
+        collectedAt: 1000,
+        lastAttemptAt: 1000,
+        durationMs: 10,
+        connectedVia: 'gpu3_ali',
+        attemptedTargets: ['gpu3_ali']
+      },
+      tightLimit
+    )
+
+    const bytes = measureExperimentsSnapshotBytes(snap)
+    assert.ok(bytes <= tightLimit)
+    assert.ok(snap.experiments.length > 0, 'Stage 5 should retain experiments after slimming competition metadata')
+    assert.equal(snap.experiments[0].strategy_version, 'v10·simple')
+    assert.equal(snap.experiments[0].docker_short, 'v10.0-pi110')
+    assert.equal(snap.experiments[0].code_sha, 'd7ba870')
+  })
+})

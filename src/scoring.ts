@@ -24,7 +24,9 @@ import type {
   EvaluatedCompetition,
   EvaluatedIterationPoint,
   ExperimentFilterState,
+  ExperimentGroupBy,
   ExperimentLedgerEntry,
+  ExperimentVersionGroup,
   FairRankInfo,
   FilteredBoardSummary,
   FilteredOptimizationSummary,
@@ -61,6 +63,8 @@ import type {
   SotaStatus,
   StatusBarMode,
   StatusBarSummary,
+  StrategyScoreSource,
+  StrategyVersionSummary,
   TieClusterInfo,
   TriFilter,
   UiFilterState
@@ -86,7 +90,8 @@ export const DEFAULT_UI_FILTERS: UiFilterState = {
   phase: 'all',
   boardMode: 'auto',
   onlyRunning: false,
-  search: ''
+  search: '',
+  expGroupBy: 'cv'
 }
 
 const MEDAL_PRIORITY: Record<MedalTier, number> = {
@@ -1619,6 +1624,10 @@ function parseBoardMode(raw: unknown): BoardMode {
   return 'auto'
 }
 
+export function parseExperimentGroupBy(raw: unknown): ExperimentGroupBy {
+  return raw === 'version' ? 'version' : 'cv'
+}
+
 export function normalizeUiFilterState(raw: unknown): UiFilterState {
   if (!raw || typeof raw !== 'object') {
     return { ...DEFAULT_UI_FILTERS }
@@ -1654,7 +1663,8 @@ export function normalizeUiFilterState(raw: unknown): UiFilterState {
     phase: parsePhaseFilter(obj.phase),
     boardMode: parseBoardMode(obj.boardMode),
     onlyRunning: Boolean(obj.onlyRunning),
-    search: rawSearch
+    search: rawSearch,
+    expGroupBy: parseExperimentGroupBy(obj.expGroupBy ?? obj.groupBy)
   }
 }
 
@@ -2917,8 +2927,11 @@ export const DEFAULT_EXPERIMENT_FILTERS: ExperimentFilterState = {
   source: 'all',
   lifecycle: 'active',
   account: 'main',
+  strategyVersion: 'all',
+  dockerImage: 'all',
   search: '',
   viewMode: 'grouped',
+  groupBy: 'cv',
   hideEmpty: true
 }
 
@@ -3870,6 +3883,458 @@ export function groupExperimentsByCvScheme(experiments: RsiExperiment[]): CvSche
   return list
 }
 
+
+export const STRATEGY_UNLABELED_KEY = '__unlabeled__'
+export const DOCKER_UNRECORDED_KEY = '__unrecorded__'
+
+export function strategyVersionRank(label: string | null | undefined): number {
+  if (!label) return -1000
+  const s = label.trim().toLowerCase()
+  if (!s || s === STRATEGY_UNLABELED_KEY || s === '未标注') return -1000
+  if (s === 'baseline') return 10
+  const v10 = /^v(\d+)(?:\.(\d+))?(?:[·\-_\s]+(simple|classic))?$/i.exec(s)
+  if (v10) {
+    const maj = Number(v10[1])
+    const min = v10[2] ? Number(v10[2]) : 0
+    const sub = v10[3] === 'simple' ? 20 : v10[3] === 'classic' ? 10 : 5
+    return maj * 10000 + min * 100 + sub
+  }
+  const sem = /^v(\d+)(?:\.(\d+))?/i.exec(s)
+  if (sem) {
+    return Number(sem[1]) * 10000 + (sem[2] ? Number(sem[2]) : 0) * 100
+  }
+  return 50
+}
+
+const BROAD_CV_COMPARE_KEYS = new Set(['10fold', 'projected'])
+
+export function resolveExplicitDirection(
+  comp?: Pick<RsiCompetition, 'direction'> | null,
+  experiments?: readonly RsiExperiment[]
+): 'maximize' | 'minimize' | null {
+  const parse = (raw: unknown): 'maximize' | 'minimize' | null => {
+    const s = String(raw || '').trim().toLowerCase()
+    if (s === 'minimize' || s === 'lower') return 'minimize'
+    if (s === 'maximize' || s === 'higher') return 'maximize'
+    return null
+  }
+  const compDir = parse(comp?.direction)
+  if (compDir) return compDir
+  for (const exp of experiments || []) {
+    const expDir = parse(exp.direction)
+    if (expDir) return expDir
+  }
+  return null
+}
+
+function isBetterScore(candidate: number, current: number, direction: 'maximize' | 'minimize' | null): boolean {
+  if (!direction) return false
+  if (direction === 'minimize') {
+    return candidate < current - SCORE_EPS
+  }
+  return candidate > current + SCORE_EPS
+}
+
+function formatVersionDeltaNumber(absDiff: number): string {
+  if (!Number.isFinite(absDiff)) return '0'
+  if (absDiff >= 100) return absDiff.toFixed(1).replace(/\.0$/, '')
+  if (absDiff >= 10) return absDiff.toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+  if (absDiff >= 1) return absDiff.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
+  return absDiff.toFixed(4)
+}
+
+/**
+ * Strict comparison identity for cross-version CV deltas & common-basis ranking.
+ * Broad or custom buckets require an exact, non-truncated normalized cv_scheme string
+ * so distinct protocols (e.g. `10-fold random` vs `10-fold temporal`) are NEVER subtracted.
+ */
+export function resolveCvComparisonKey(
+  exp: RsiExperiment,
+  cls: CvSchemeClassification = classifyExperimentCvScheme(exp)
+): string | null {
+  if (!cls.comparable || cls.key === 'lb_only' || cls.key === 'no_score') return null
+  const rawScheme = typeof exp.cv_scheme === 'string' ? exp.cv_scheme.trim() : ''
+  const isTruncatedScheme = rawScheme.endsWith('…') || rawScheme.endsWith('...')
+  if (cls.key.startsWith('custom_') || BROAD_CV_COMPARE_KEYS.has(cls.key)) {
+    if (!rawScheme || isTruncatedScheme) return null
+    const fullNorm = rawScheme.toLowerCase().normalize('NFKC').replace(/\s+/g, ' ')
+    return `scheme:${cls.key}:${fullNorm}`
+  }
+  return `proto:${cls.key}`
+}
+
+function resolveEffectiveExperimentScore(
+  exp: RsiExperiment
+): { score: number; source: StrategyScoreSource; basis: string | null } | null {
+  const hasCv = typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+  const hasPub = typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
+  const hasPriv = typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)
+  if (hasCv) {
+    const cls = classifyExperimentCvScheme(exp)
+    const cmpKey = resolveCvComparisonKey(exp, cls)
+    if (cls.comparable && cmpKey) {
+      return { score: exp.cv_score as number, source: 'cv', basis: `cv:${cmpKey}` }
+    }
+    if (hasPub) return { score: exp.public_score as number, source: 'public_lb', basis: 'public_lb' }
+    if (hasPriv) return { score: exp.private_score as number, source: 'private_lb', basis: 'private_lb' }
+    return { score: exp.cv_score as number, source: 'cv_uncomp', basis: null }
+  }
+  if (hasPub) return { score: exp.public_score as number, source: 'public_lb', basis: 'public_lb' }
+  if (hasPriv) return { score: exp.private_score as number, source: 'private_lb', basis: 'private_lb' }
+  return null
+}
+
+export function summarizeCompetitionStrategyVersions(
+  experiments: RsiExperiment[],
+  comp?: Pick<RsiCompetition, 'direction'> | null,
+  liveDockers?: LiveDockerContainer[],
+  liveDockerAvailable = false
+): StrategyVersionSummary[] {
+  const dir = resolveExplicitDirection(comp, experiments)
+  const buckets = new Map<
+    string,
+    {
+      key: string
+      label: string
+      bestScore: number | null
+      bestScoreSource: StrategyScoreSource | null
+      bestScoreBasis: string | null
+      count: number
+      isLive: boolean
+      scoresByBasis: Map<string, number>
+    }
+  >()
+
+  const sourcePriority = (s: StrategyScoreSource | null): number => {
+    if (s === 'cv') return 4
+    if (s === 'public_lb') return 3
+    if (s === 'private_lb') return 2
+    if (s === 'cv_uncomp') return 1
+    return 0
+  }
+
+  for (const exp of experiments) {
+    const rawVer = typeof exp.strategy_version === 'string' ? exp.strategy_version.trim() : ''
+    const key = rawVer || STRATEGY_UNLABELED_KEY
+    const label = rawVer || '未标注'
+    let entry = buckets.get(key)
+    if (!entry) {
+      entry = {
+        key,
+        label,
+        bestScore: null,
+        bestScoreSource: null,
+        bestScoreBasis: null,
+        count: 0,
+        isLive: false,
+        scoresByBasis: new Map()
+      }
+      buckets.set(key, entry)
+    }
+    entry.count += 1
+    if (isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)) {
+      entry.isLive = true
+    }
+
+    // Track per-basis best scores (comparable CV, public LB, private LB) separately
+    if (typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)) {
+      const cls = classifyExperimentCvScheme(exp)
+      const cmpKey = resolveCvComparisonKey(exp, cls)
+      if (cls.comparable && cmpKey) {
+        const bKey = `cv:${cmpKey}`
+        const cur = entry.scoresByBasis.get(bKey)
+        if (cur === undefined || isBetterScore(exp.cv_score, cur, dir)) {
+          entry.scoresByBasis.set(bKey, exp.cv_score)
+        }
+      }
+    }
+    if (typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) {
+      const cur = entry.scoresByBasis.get('public_lb')
+      if (cur === undefined || isBetterScore(exp.public_score, cur, dir)) {
+        entry.scoresByBasis.set('public_lb', exp.public_score)
+      }
+    }
+    if (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)) {
+      const cur = entry.scoresByBasis.get('private_lb')
+      if (cur === undefined || isBetterScore(exp.private_score, cur, dir)) {
+        entry.scoresByBasis.set('private_lb', exp.private_score)
+      }
+    }
+
+    const eff = resolveEffectiveExperimentScore(exp)
+    if (eff) {
+      const curPrio = sourcePriority(entry.bestScoreSource)
+      const nextPrio = sourcePriority(eff.source)
+      if (
+        entry.bestScore === null ||
+        nextPrio > curPrio ||
+        (nextPrio === curPrio &&
+          entry.bestScoreBasis === eff.basis &&
+          isBetterScore(eff.score, entry.bestScore, dir))
+      ) {
+        entry.bestScore = eff.score
+        entry.bestScoreSource = eff.source
+        entry.bestScoreBasis = eff.basis
+      }
+    }
+  }
+
+  const list = Array.from(buckets.values())
+  const hasAnyLabeled = list.some((item) => item.key !== STRATEGY_UNLABELED_KEY)
+  const filtered = hasAnyLabeled ? list : list.filter((item) => item.key !== STRATEGY_UNLABELED_KEY)
+  if (filtered.length === 0) return []
+
+  filtered.sort((a, b) => {
+    const ra = strategyVersionRank(a.label)
+    const rb = strategyVersionRank(b.label)
+    if (ra !== rb) return rb - ra
+    return a.label.localeCompare(b.label)
+  })
+
+  // Common comparison basis selection:
+  // Exclude cv_uncomp completely. Only highlight a winner when direction is known AND
+  // every comparable version with a displayed score shares the SAME comparison basis.
+  const comparableItems = filtered.filter((item) => item.bestScore !== null && item.bestScoreBasis !== null)
+  const distinctBases = new Set(comparableItems.map((item) => item.bestScoreBasis as string))
+
+  let commonBasis: string | null = null
+  if (dir && comparableItems.length > 0) {
+    if (distinctBases.size === 1) {
+      commonBasis = Array.from(distinctBases)[0]
+    } else {
+      // Check if all comparable versions share a fallback common basis (e.g. public_lb or private_lb)
+      for (const candidateBasis of ['public_lb', 'private_lb']) {
+        if (comparableItems.every((item) => item.scoresByBasis.has(candidateBasis))) {
+          commonBasis = candidateBasis
+          break
+        }
+      }
+    }
+  }
+
+  let overallBest: number | null = null
+  if (dir && commonBasis) {
+    for (const item of comparableItems) {
+      const scoreOnBasis = item.scoresByBasis.get(commonBasis)
+      if (scoreOnBasis === undefined) continue
+      if (overallBest === null || isBetterScore(scoreOnBasis, overallBest, dir)) {
+        overallBest = scoreOnBasis
+      }
+    }
+  }
+
+  return filtered.map((item) => {
+    const scoreOnBasis = commonBasis ? item.scoresByBasis.get(commonBasis) : undefined
+    return {
+      key: item.key,
+      label: item.label,
+      bestScore: item.bestScore,
+      bestScoreSource: item.bestScoreSource,
+      bestScoreBasis: item.bestScoreBasis,
+      count: item.count,
+      isLive: item.isLive,
+      isBest:
+        dir !== null &&
+        commonBasis !== null &&
+        overallBest !== null &&
+        scoreOnBasis !== undefined &&
+        Math.abs(scoreOnBasis - overallBest) <= SCORE_EPS
+    }
+  })
+}
+
+export function groupExperimentsByVersion(
+  experiments: RsiExperiment[],
+  comp?: Pick<RsiCompetition, 'direction'> | null,
+  liveDockers?: LiveDockerContainer[],
+  liveDockerAvailable = false
+): ExperimentVersionGroup[] {
+  const dir = resolveExplicitDirection(comp, experiments)
+  const byKey = new Map<
+    string,
+    {
+      key: string
+      strategyKey: string
+      strategyLabel: string
+      dockerKey: string
+      dockerImage: string | null
+      dockerShort: string | null
+      experiments: RsiExperiment[]
+      hasLive: boolean
+      latestTimestamp: string | null
+    }
+  >()
+
+  for (const exp of experiments) {
+    const rawStrategy = typeof exp.strategy_version === 'string' ? exp.strategy_version.trim() : ''
+    const strategyKey = rawStrategy || STRATEGY_UNLABELED_KEY
+    const strategyLabel = rawStrategy || '未标注'
+    const rawDockerImg = typeof exp.docker_image === 'string' ? exp.docker_image.trim() : ''
+    const rawDockerShort = typeof exp.docker_short === 'string' ? exp.docker_short.trim() : ''
+    // Use full docker_image as group identity to prevent collisions between different repos sharing a short tag
+    const dockerKey = rawDockerImg || rawDockerShort || DOCKER_UNRECORDED_KEY
+    const key = `${strategyKey}::${dockerKey}`
+
+    let bucket = byKey.get(key)
+    if (!bucket) {
+      bucket = {
+        key,
+        strategyKey,
+        strategyLabel,
+        dockerKey,
+        dockerImage: rawDockerImg || null,
+        dockerShort: rawDockerShort || null,
+        experiments: [],
+        hasLive: false,
+        latestTimestamp: null
+      }
+      byKey.set(key, bucket)
+    }
+    bucket.experiments.push(exp)
+    if (!bucket.dockerImage && rawDockerImg) bucket.dockerImage = rawDockerImg
+    if (!bucket.dockerShort && rawDockerShort) bucket.dockerShort = rawDockerShort
+    if (isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)) {
+      bucket.hasLive = true
+    }
+    if (exp.timestamp && (!bucket.latestTimestamp || exp.timestamp > bucket.latestTimestamp)) {
+      bucket.latestTimestamp = exp.timestamp
+    }
+  }
+
+  // Step 1: Sort strictly in historical chronological/version order (independent of live-first display bubbling)
+  const historyGroups = Array.from(byKey.values()).sort((a, b) => {
+    const ta = a.latestTimestamp || ''
+    const tb = b.latestTimestamp || ''
+    if (ta !== tb) return tb.localeCompare(ta)
+    const ra = strategyVersionRank(a.strategyLabel)
+    const rb = strategyVersionRank(b.strategyLabel)
+    if (ra !== rb) return rb - ra
+    return a.key.localeCompare(b.key)
+  })
+
+  // Step 2: Enrich each group with best CV (preserving strict comparison identity) and best LB
+  const enriched = historyGroups.map((g) => {
+    const cvBuckets = groupExperimentsByCvScheme(g.experiments)
+    let bestCvScore: number | null = null
+    let bestCvKey: string | null = null
+    let bestCvCompareKey: string | null = null
+    let bestCvComparable = false
+
+    const chosenBucket =
+      cvBuckets.find(
+        (b) => b.comparable && b.experiments.some((e) => typeof e.cv_score === 'number' && Number.isFinite(e.cv_score))
+      ) ??
+      cvBuckets.find((b) => b.experiments.some((e) => typeof e.cv_score === 'number' && Number.isFinite(e.cv_score))) ??
+      null
+
+    if (chosenBucket) {
+      bestCvKey = chosenBucket.key
+      bestCvComparable = chosenBucket.comparable
+      const distinctCmpKeys = new Set<string>()
+      let hasNullCmpKey = false
+      for (const e of chosenBucket.experiments) {
+        if (typeof e.cv_score === 'number' && Number.isFinite(e.cv_score)) {
+          const ck = resolveCvComparisonKey(e, chosenBucket)
+          if (ck) distinctCmpKeys.add(ck)
+          else hasNullCmpKey = true
+          if (bestCvScore === null || isBetterScore(e.cv_score, bestCvScore, dir)) {
+            bestCvScore = e.cv_score
+          }
+        }
+      }
+      bestCvCompareKey = !hasNullCmpKey && distinctCmpKeys.size === 1 ? Array.from(distinctCmpKeys)[0] : null
+    }
+
+    let bestLbScore: number | null = null
+    for (const e of g.experiments) {
+      const lb =
+        typeof e.public_score === 'number' && Number.isFinite(e.public_score)
+          ? e.public_score
+          : typeof e.private_score === 'number' && Number.isFinite(e.private_score)
+            ? e.private_score
+            : null
+      if (lb !== null && (bestLbScore === null || isBetterScore(lb, bestLbScore, dir))) {
+        bestLbScore = lb
+      }
+    }
+
+    return {
+      ...g,
+      bestCvScore,
+      bestCvKey,
+      bestCvCompareKey,
+      bestCvComparable,
+      bestLbScore
+    }
+  })
+
+  // Step 3: Compute deltas strictly against historical predecessor (idx + 1 in history order)
+  const withDeltas: ExperimentVersionGroup[] = enriched.map((g, idx) => {
+    if (idx === enriched.length - 1) {
+      return {
+        ...g,
+        delta: { kind: 'baseline', text: '基线代际', diff: null, vsLabel: null }
+      }
+    }
+    const prev = enriched[idx + 1]
+    const vsLabel =
+      prev.strategyLabel !== g.strategyLabel
+        ? prev.strategyLabel
+        : prev.dockerShort || prev.dockerImage || (prev.latestTimestamp ? prev.latestTimestamp.slice(5, 10) : '前批')
+
+    if (
+      !dir ||
+      g.bestCvScore === null ||
+      prev.bestCvScore === null ||
+      !g.bestCvComparable ||
+      !prev.bestCvComparable ||
+      !g.bestCvCompareKey ||
+      g.bestCvCompareKey !== prev.bestCvCompareKey
+    ) {
+      return {
+        ...g,
+        delta: { kind: 'incomparable', text: !dir ? '方向未知' : '口径不同', diff: null, vsLabel }
+      }
+    }
+
+    const diff = g.bestCvScore - prev.bestCvScore
+    if (Math.abs(diff) <= SCORE_EPS) {
+      return {
+        ...g,
+        delta: { kind: 'tie', text: `= 持平 vs ${vsLabel}`, diff: 0, vsLabel }
+      }
+    }
+    const fmt = formatVersionDeltaNumber(Math.abs(diff))
+    if (dir === 'minimize') {
+      if (diff < 0) {
+        return {
+          ...g,
+          delta: { kind: 'better', text: `↓ -${fmt} vs ${vsLabel}`, diff, vsLabel }
+        }
+      }
+      return {
+        ...g,
+        delta: { kind: 'worse', text: `↑ +${fmt} vs ${vsLabel}`, diff, vsLabel }
+      }
+    }
+    if (diff > 0) {
+      return {
+        ...g,
+        delta: { kind: 'better', text: `↑ +${fmt} vs ${vsLabel}`, diff, vsLabel }
+      }
+    }
+    return {
+      ...g,
+      delta: { kind: 'worse', text: `↓ -${fmt} vs ${vsLabel}`, diff, vsLabel }
+    }
+  })
+
+  // Step 4: Apply live-first display order while preserving relative historical order
+  const liveFirst = withDeltas.filter((g) => g.hasLive)
+  const nonLive = withDeltas.filter((g) => !g.hasLive)
+  return [...liveFirst, ...nonLive]
+}
+
 export function filterExperiments(
   experiments: RsiExperiment[],
   filters: ExperimentFilterState,
@@ -3921,6 +4386,30 @@ export function filterExperiments(
       if (filters.source === 'manual' && isAuto) continue
     }
 
+    if (filters.strategyVersion && filters.strategyVersion !== 'all') {
+      const sv = typeof exp.strategy_version === 'string' ? exp.strategy_version.trim() : ''
+      if (filters.strategyVersion === STRATEGY_UNLABELED_KEY) {
+        if (sv) continue
+      } else if (sv !== filters.strategyVersion) {
+        continue
+      }
+    }
+
+    if (filters.dockerImage && filters.dockerImage !== 'all') {
+      const ds = typeof exp.docker_short === 'string' ? exp.docker_short.trim() : ''
+      const di = typeof exp.docker_image === 'string' ? exp.docker_image.trim() : ''
+      if (filters.dockerImage === DOCKER_UNRECORDED_KEY) {
+        if (ds || di) continue
+      } else {
+        const isFullRefFilter = filters.dockerImage.includes(':') || filters.dockerImage.includes('/')
+        if (isFullRefFilter) {
+          if (di !== filters.dockerImage) continue
+        } else if (ds !== filters.dockerImage && di !== filters.dockerImage) {
+          continue
+        }
+      }
+    }
+
     if (q) {
       const hay = [
         exp.competition,
@@ -3928,6 +4417,11 @@ export function filterExperiments(
         exp.title,
         exp.run_id || '',
         exp.cv_scheme || '',
+        exp.strategy_version || '',
+        exp.engine || '',
+        exp.docker_image || '',
+        exp.docker_short || '',
+        exp.code_sha || '',
         exp.method_summary || '',
         exp.zh_summary?.headline || '',
         exp.zh_summary?.takeaway || '',

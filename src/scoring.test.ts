@@ -27,11 +27,15 @@ import {
   detectTieCluster,
   evaluateCompetition,
   evaluateFilteredBoardSummary,
+  DOCKER_UNRECORDED_KEY,
   filterExperiments,
   formatAccountShortName,
   formatCompactScore,
   formatCompactSignedDelta,
   groupExperimentsByCvScheme,
+  groupExperimentsByVersion,
+  STRATEGY_UNLABELED_KEY,
+  summarizeCompetitionStrategyVersions,
   isActiveOrcaItemStatus,
   isEmptyScoreExperiment,
   isRunningOrcaItem,
@@ -2270,5 +2274,297 @@ describe('v1.0.0 unified board pure scoring: rank_min, Novartis tie, enveda guar
     assert.equal(optIndex.size, 1)
     assert.equal(optSummary.rsiDockerCount, 2)
     assert.equal(optSummary.rsiDockerCompCount, 1)
+  })
+})
+
+describe('v1.1.0 Option 3: strategy version scoreboard, version-grouped anti-miscomparison delta & runtime filters', () => {
+  test('computes direction-aware best version highlight for maximize and minimize competitions', () => {
+    const maxExps = [
+      { id: '1', competition: 'rogii', title: 'W7A', status: 'complete', strategy_version: 'v10·simple', cv_score: 0.8981, cv_scheme: 'v1 selection' },
+      { id: '2', competition: 'rogii', title: 'W5', status: 'complete', strategy_version: 'v10·classic', cv_score: 0.8927, cv_scheme: 'v1 selection' },
+      { id: '3', competition: 'rogii', title: 'W4c', status: 'complete', strategy_version: 'v9.5', cv_score: 0.8335, cv_scheme: 'v1 selection' }
+    ]
+    const maxSum = summarizeCompetitionStrategyVersions(maxExps, { direction: 'maximize' })
+    assert.deepEqual(
+      maxSum.map((v) => [v.label, v.bestScore, v.isBest]),
+      [
+        ['v10·simple', 0.8981, true],
+        ['v10·classic', 0.8927, false],
+        ['v9.5', 0.8335, false]
+      ]
+    )
+
+    const minExps = [
+      { id: 's1', competition: 'santa-2026', title: 'Simple', status: 'complete', strategy_version: 'v10·simple', cv_score: 124124, cv_scheme: '1000/1000 exact' },
+      { id: 's2', competition: 'santa-2026', title: 'Classic', status: 'complete', strategy_version: 'v10·classic', cv_score: 124177, cv_scheme: '1000/1000 exact' },
+      { id: 's3', competition: 'santa-2026', title: 'Legacy', status: 'complete', strategy_version: 'v9.5', cv_score: 124310, cv_scheme: '1000/1000 exact' }
+    ]
+    const minSum = summarizeCompetitionStrategyVersions(minExps, { direction: 'minimize' })
+    assert.deepEqual(
+      minSum.map((v) => [v.label, v.bestScore, v.isBest]),
+      [
+        ['v10·simple', 124124, true],
+        ['v10·classic', 124177, false],
+        ['v9.5', 124310, false]
+      ]
+    )
+  })
+
+  test('groupExperimentsByVersion computes same-CV semantic deltas and strictly refuses cross-CV subtraction', () => {
+    // Same CV maximize & cross-CV guard
+    const rogiiExps = [
+      {
+        id: 'r1',
+        competition: 'rogii',
+        title: 'W7A-v3',
+        status: 'complete',
+        strategy_version: 'v10·simple',
+        docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+        docker_short: 'v10.0-pi110',
+        cv_score: 0.8981,
+        public_score: 0.8843,
+        cv_scheme: 'v1 selection',
+        timestamp: '2026-12-22T12:00:00Z'
+      },
+      {
+        id: 'r2',
+        competition: 'rogii',
+        title: 'W4c',
+        status: 'complete',
+        strategy_version: 'v9.5',
+        docker_image: 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2',
+        docker_short: 'v9.5.2',
+        cv_score: 0.8335,
+        public_score: 0.8049,
+        cv_scheme: 'v1 selection',
+        timestamp: '2026-12-17T12:00:00Z'
+      },
+      {
+        id: 'r3',
+        competition: 'rogii',
+        title: 'Legacy v8.6',
+        status: 'complete',
+        strategy_version: 'v8.6',
+        docker_image: 'rsi-auto:v7-llm-nlp-vision-v8.6.5',
+        docker_short: 'v8.6.5',
+        cv_score: 0.791,
+        cv_scheme: '5-fold GroupKFold',
+        timestamp: '2026-12-10T12:00:00Z'
+      }
+    ]
+
+    const groups = groupExperimentsByVersion(rogiiExps, { direction: 'maximize' })
+    assert.equal(groups.length, 3)
+    assert.equal(groups[0].strategyLabel, 'v10·simple')
+    assert.equal(groups[0].delta.kind, 'better')
+    assert.equal(groups[0].delta.text, '↑ +0.0646 vs v9.5')
+    // v9.5 (v1 selection) vs v8.6 (GroupKFold non-comparable): MUST NOT subtract
+    assert.equal(groups[1].strategyLabel, 'v9.5')
+    assert.equal(groups[1].delta.kind, 'incomparable')
+    assert.equal(groups[1].delta.text, '口径不同')
+    // Oldest block
+    assert.equal(groups[2].strategyLabel, 'v8.6')
+    assert.equal(groups[2].delta.kind, 'baseline')
+    assert.equal(groups[2].delta.text, '基线代际')
+
+    // Minimize direction: lower score is BETTER
+    const santaExps = [
+      {
+        id: 'sa1',
+        competition: 'santa-2026',
+        title: 'v10 simple',
+        status: 'complete',
+        strategy_version: 'v10·simple',
+        docker_short: 'v10.0-pi110',
+        cv_score: 124124,
+        cv_scheme: '1000/1000 exact',
+        timestamp: '2026-12-22T15:00:00Z'
+      },
+      {
+        id: 'sa2',
+        competition: 'santa-2026',
+        title: 'v9.5',
+        status: 'complete',
+        strategy_version: 'v9.5',
+        docker_short: 'v9.5.2',
+        cv_score: 124177,
+        cv_scheme: '1000/1000 exact',
+        timestamp: '2026-12-18T15:00:00Z'
+      }
+    ]
+    const santaGroups = groupExperimentsByVersion(santaExps, { direction: 'minimize' })
+    assert.equal(santaGroups[0].delta.kind, 'better')
+    assert.equal(santaGroups[0].delta.text, '↓ -53 vs v9.5')
+  })
+
+  test('filterExperiments filters by strategyVersion, dockerImage, missing markers, and runtime metadata search', () => {
+    const compMap = new Map([
+      ['rogii', { slug: 'rogii', title: 'ROGII', direction: 'maximize', count: 3, is_expired: false }]
+    ])
+    const exps = [
+      {
+        id: 'a',
+        competition: 'rogii',
+        title: 'Run A',
+        status: 'complete',
+        strategy_version: 'v10·simple',
+        docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+        docker_short: 'v10.0-pi110',
+        code_sha: 'd7ba870',
+        cv_score: 0.89
+      },
+      {
+        id: 'b',
+        competition: 'rogii',
+        title: 'Run B',
+        status: 'complete',
+        strategy_version: 'v10·classic',
+        cv_score: 0.88
+      },
+      {
+        id: 'c',
+        competition: 'rogii',
+        title: 'Run C',
+        status: 'complete',
+        cv_score: 0.81
+      }
+    ]
+
+    assert.deepEqual(
+      filterExperiments(exps, { ...DEFAULT_EXPERIMENT_FILTERS, strategyVersion: 'v10·simple' }, compMap).visible.map((e) => e.id),
+      ['a']
+    )
+    assert.deepEqual(
+      filterExperiments(exps, { ...DEFAULT_EXPERIMENT_FILTERS, strategyVersion: STRATEGY_UNLABELED_KEY }, compMap).visible.map((e) => e.id),
+      ['c']
+    )
+    assert.deepEqual(
+      filterExperiments(exps, { ...DEFAULT_EXPERIMENT_FILTERS, dockerImage: 'v10.0-pi110' }, compMap).visible.map((e) => e.id),
+      ['a']
+    )
+    assert.deepEqual(
+      filterExperiments(exps, { ...DEFAULT_EXPERIMENT_FILTERS, dockerImage: DOCKER_UNRECORDED_KEY }, compMap).visible.map((e) => e.id),
+      ['b', 'c']
+    )
+    assert.deepEqual(
+      filterExperiments(exps, { ...DEFAULT_EXPERIMENT_FILTERS, search: 'd7ba870' }, compMap).visible.map((e) => e.id),
+      ['a']
+    )
+  })
+})
+
+describe('v1.1.0 Codex blind-review regressions (P1 #1-#5 in scoring)', () => {
+  test('P1 #2: refuses cross-CV subtraction between distinct 10-fold protocols and truncated custom schemes', () => {
+    const exps = [
+      {
+        id: 't1',
+        competition: 'c1',
+        title: 'Temporal',
+        status: 'complete',
+        strategy_version: 'v10·simple',
+        docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+        docker_short: 'v10.0-pi110',
+        cv_score: 0.91,
+        cv_scheme: '10-fold temporal split',
+        timestamp: '2026-12-22T12:00:00Z'
+      },
+      {
+        id: 't2',
+        competition: 'c1',
+        title: 'Random',
+        status: 'complete',
+        strategy_version: 'v9.5',
+        docker_image: 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2',
+        docker_short: 'v9.5.2',
+        cv_score: 0.95,
+        cv_scheme: '10-fold random split',
+        timestamp: '2026-12-20T12:00:00Z'
+      }
+    ]
+    const groups = groupExperimentsByVersion(exps, { direction: 'maximize' })
+    assert.equal(groups[0].delta.kind, 'incomparable')
+    assert.equal(groups[0].delta.text, '口径不同')
+
+    // Truncated custom scheme must also refuse subtraction
+    const truncExps = [
+      { ...exps[0], cv_scheme: 'custom very long protocol description…' },
+      { ...exps[1], cv_scheme: 'custom very long protocol description…' }
+    ]
+    const truncGroups = groupExperimentsByVersion(truncExps, { direction: 'maximize' })
+    assert.equal(truncGroups[0].delta.kind, 'incomparable')
+    assert.equal(truncGroups[0].delta.text, '口径不同')
+  })
+
+  test('P1 #3: excludes cv_uncomp from scoreboard winner and suppresses highlight when no common basis exists', () => {
+    // Comparable CV (1.0) MUST beat uncomparable audit CV (2.0)
+    const auditVsReal = [
+      { id: '1', competition: 'c1', title: 'Real', status: 'complete', strategy_version: 'v10·simple', cv_score: 1.0, cv_scheme: 'v1 selection' },
+      { id: '2', competition: 'c1', title: 'Audit', status: 'complete', strategy_version: 'v9.5', cv_score: 2.0, cv_scheme: 'smoke audit' }
+    ]
+    const res1 = summarizeCompetitionStrategyVersions(auditVsReal, { direction: 'maximize' })
+    assert.equal(res1.find((v) => v.label === 'v10·simple')?.isBest, true)
+    assert.equal(res1.find((v) => v.label === 'v9.5')?.isBest, false)
+
+    // Disjoint bases (only CV vs only public LB) -> suppress highlight on both
+    const disjoint = [
+      { id: '1', competition: 'c1', title: 'CV only', status: 'complete', strategy_version: 'v10·simple', cv_score: 0.9, cv_scheme: 'v1 selection' },
+      { id: '2', competition: 'c1', title: 'LB only', status: 'complete', strategy_version: 'v9.5', public_score: 0.95 }
+    ]
+    const res2 = summarizeCompetitionStrategyVersions(disjoint, { direction: 'maximize' })
+    assert.equal(res2.every((v) => v.isBest === false), true)
+  })
+
+  test('P1 #5: live-first display ordering preserves true historical predecessor deltas', () => {
+    const liveDockers = [
+      { container_name: 'run-v95-live', competition: 'rogii', status: 'Up 5m', image: 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2' }
+    ]
+    const exps = [
+      {
+        id: 'new-done',
+        run_id: 'run-v10-done',
+        competition: 'rogii',
+        title: 'v10 finished',
+        status: 'complete',
+        strategy_version: 'v10·simple',
+        docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+        docker_short: 'v10.0-pi110',
+        cv_score: 0.9,
+        cv_scheme: 'v1 selection',
+        timestamp: '2026-12-22T12:00:00Z'
+      },
+      {
+        id: 'mid-live',
+        run_id: 'run-v95-live',
+        competition: 'rogii',
+        title: 'v9.5 still running',
+        status: 'running',
+        strategy_version: 'v9.5',
+        docker_image: 'rsi-auto:v7-llm-nlp-vision-pi-v9.5.2',
+        docker_short: 'v9.5.2',
+        cv_score: 0.85,
+        cv_scheme: 'v1 selection',
+        timestamp: '2026-12-20T12:00:00Z'
+      },
+      {
+        id: 'old-base',
+        run_id: 'run-v86-old',
+        competition: 'rogii',
+        title: 'v8.6 baseline',
+        status: 'complete',
+        strategy_version: 'v8.6',
+        docker_image: 'rsi-auto:v7-llm-nlp-vision-v8.6.5',
+        docker_short: 'v8.6.5',
+        cv_score: 0.8,
+        cv_scheme: 'v1 selection',
+        timestamp: '2026-12-10T12:00:00Z'
+      }
+    ]
+    const groups = groupExperimentsByVersion(exps, { direction: 'maximize' }, liveDockers, true)
+    // Display order: live v9.5 bubbles to index 0, then v10·simple, then v8.6
+    assert.deepEqual(groups.map((g) => g.strategyLabel), ['v9.5', 'v10·simple', 'v8.6'])
+    // Historical deltas preserved: v9.5 compares vs v8.6 (+0.05), v10·simple compares vs v9.5 (+0.05), v8.6 is 基线代际
+    assert.equal(groups[0].delta.text, '↑ +0.0500 vs v8.6')
+    assert.equal(groups[1].delta.text, '↑ +0.0500 vs v9.5')
+    assert.equal(groups[2].delta.text, '基线代际')
   })
 })
