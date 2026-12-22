@@ -198,7 +198,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-plan-card/)
     assert.match(collapsedHtml, /<svg class="krb-rank-svg"/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle · RSI v1\.0\.1/)
+    assert.match(collapsedHtml, /Kaggle · RSI v1\.1\.0/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -553,7 +553,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '1.0.1')
+    assert.equal(manifest.version, '1.1.0')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -884,7 +884,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(htmlAll, /UTC 00:00 \/ 北京时间 08:00 重置/)
     assert.match(htmlAll, /官方实测\+今日提交/)
     assert.match(htmlAll, /08:00 重置/)
-    assert.match(htmlAll, /Kaggle · RSI v1\.0\.1/)
+    assert.match(htmlAll, /Kaggle · RSI v1\.1\.0/)
     // XSS escaping on account name in tooltip and detail bar
     assert.equal(htmlAll.includes('demo_primary<b>'), false)
     assert.match(htmlAll, /demo_primary&lt;b&gt;/)
@@ -1065,7 +1065,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">4<\/span><span class="krb-kpi-slash"> \/ <\/span><span>14<\/span>/
     )
     assert.match(html14, /<span class="krb-sum-sub mono">可比 9 · Top10% 4场<\/span>/)
-    assert.match(html14, /Kaggle · RSI v1\.0\.1/)
+    assert.match(html14, /Kaggle · RSI v1\.1\.0/)
 
     // Case 2: comparable === total (4 active, all 4 have OpenSOTA, 2 beat)
     const snapAllComparable: KaggleBoardSnapshot = {

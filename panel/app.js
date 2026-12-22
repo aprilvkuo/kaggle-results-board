@@ -6400,7 +6400,7 @@
       <main class="krb-list krb-exp-main-list" data-morph-key="exp-list">${bodyHtml}</main>
       <footer class="krb-footer" data-morph-key="exp-footer">
         <span>实验分片 · ${escapeHtml(kbBytes)}${expSnap.budget && expSnap.budget.truncated ? ' (已预算裁剪)' : ''}</span>
-        <span class="mono">Kaggle · RSI v1.0.1</span>
+        <span class="mono">Kaggle · RSI v1.1.0</span>
       </footer>
     `
   }
@@ -6609,7 +6609,7 @@
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH 双分片 · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle · RSI v1.0.1</span>
+        <span class="mono">Kaggle · RSI v1.1.0</span>
       </footer>
     `
   }

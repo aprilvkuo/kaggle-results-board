@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "kaggle-results-board",
   "name": "Kaggle · RSI Board",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Unified HTML sidebar dashboard combining Kaggle leaderboard standings (official/non-medal split, real prize, tie-aware rank_min medals, nonlinear SVG rank bars, daily quota, GPU & Orca item tracking) and RSI experiment runs (same-CV auto-grouping, empty-record hiding, live Docker & detail drawer) over dual-sharded read-only SSH caches.",
   "author": {
     "name": "aprilvkuo",
