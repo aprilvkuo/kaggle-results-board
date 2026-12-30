@@ -2376,8 +2376,8 @@ html, body {
 
 html.dark,
 html.dark body {
-  background: #0B0C0E;
-  color: #F4F4F5;
+  background: #0d1014;
+  color: #f3f5f8;
   color-scheme: dark;
 }
 
@@ -6799,4 +6799,1170 @@ html.dark .krb-exp-env-cell {
 .krb-exp-env-val.is-dim {
   color: var(--krb-muted-fg);
   font-weight: 400;
+}
+
+
+/* ==========================================================================
+   v1.2.0 Live Campaigns (campaign_v1 Search Tree Hero Cards)
+   Obsidian Dark (#0d1014 canvas, #14181f cards, 1px rgba(255,255,255,0.08))
+   + Clean Light Mode + Zero Inline Style Quantized Width Utilities (.w-0..w-100)
+   ========================================================================== */
+
+.w-0 { width: 0%; }
+.w-1 { width: 1%; }
+.w-2 { width: 2%; }
+.w-3 { width: 3%; }
+.w-4 { width: 4%; }
+.w-5 { width: 5%; }
+.w-6 { width: 6%; }
+.w-7 { width: 7%; }
+.w-8 { width: 8%; }
+.w-9 { width: 9%; }
+.w-10 { width: 10%; }
+.w-11 { width: 11%; }
+.w-12 { width: 12%; }
+.w-13 { width: 13%; }
+.w-14 { width: 14%; }
+.w-15 { width: 15%; }
+.w-16 { width: 16%; }
+.w-17 { width: 17%; }
+.w-18 { width: 18%; }
+.w-19 { width: 19%; }
+.w-20 { width: 20%; }
+.w-21 { width: 21%; }
+.w-22 { width: 22%; }
+.w-23 { width: 23%; }
+.w-24 { width: 24%; }
+.w-25 { width: 25%; }
+.w-26 { width: 26%; }
+.w-27 { width: 27%; }
+.w-28 { width: 28%; }
+.w-29 { width: 29%; }
+.w-30 { width: 30%; }
+.w-31 { width: 31%; }
+.w-32 { width: 32%; }
+.w-33 { width: 33%; }
+.w-34 { width: 34%; }
+.w-35 { width: 35%; }
+.w-36 { width: 36%; }
+.w-37 { width: 37%; }
+.w-38 { width: 38%; }
+.w-39 { width: 39%; }
+.w-40 { width: 40%; }
+.w-41 { width: 41%; }
+.w-42 { width: 42%; }
+.w-43 { width: 43%; }
+.w-44 { width: 44%; }
+.w-45 { width: 45%; }
+.w-46 { width: 46%; }
+.w-47 { width: 47%; }
+.w-48 { width: 48%; }
+.w-49 { width: 49%; }
+.w-50 { width: 50%; }
+.w-51 { width: 51%; }
+.w-52 { width: 52%; }
+.w-53 { width: 53%; }
+.w-54 { width: 54%; }
+.w-55 { width: 55%; }
+.w-56 { width: 56%; }
+.w-57 { width: 57%; }
+.w-58 { width: 58%; }
+.w-59 { width: 59%; }
+.w-60 { width: 60%; }
+.w-61 { width: 61%; }
+.w-62 { width: 62%; }
+.w-63 { width: 63%; }
+.w-64 { width: 64%; }
+.w-65 { width: 65%; }
+.w-66 { width: 66%; }
+.w-67 { width: 67%; }
+.w-68 { width: 68%; }
+.w-69 { width: 69%; }
+.w-70 { width: 70%; }
+.w-71 { width: 71%; }
+.w-72 { width: 72%; }
+.w-73 { width: 73%; }
+.w-74 { width: 74%; }
+.w-75 { width: 75%; }
+.w-76 { width: 76%; }
+.w-77 { width: 77%; }
+.w-78 { width: 78%; }
+.w-79 { width: 79%; }
+.w-80 { width: 80%; }
+.w-81 { width: 81%; }
+.w-82 { width: 82%; }
+.w-83 { width: 83%; }
+.w-84 { width: 84%; }
+.w-85 { width: 85%; }
+.w-86 { width: 86%; }
+.w-87 { width: 87%; }
+.w-88 { width: 88%; }
+.w-89 { width: 89%; }
+.w-90 { width: 90%; }
+.w-91 { width: 91%; }
+.w-92 { width: 92%; }
+.w-93 { width: 93%; }
+.w-94 { width: 94%; }
+.w-95 { width: 95%; }
+.w-96 { width: 96%; }
+.w-97 { width: 97%; }
+.w-98 { width: 98%; }
+.w-99 { width: 99%; }
+.w-100 { width: 100%; }
+
+/* Subtle breathing health pulse (restrained, calm) */
+@keyframes krb-camp-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
+}
+
+/* Results Tab Compact Live Campaign Entry Pill */
+.krb-live-camp-pill-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 8px 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+  text-align: left;
+}
+.krb-live-camp-pill-bar:hover {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.18);
+}
+html.dark .krb-live-camp-pill-bar {
+  background: #14181f;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #e6ebf2;
+}
+html.dark .krb-live-camp-pill-bar:hover {
+  background: #191f29;
+  border-color: rgba(255, 255, 255, 0.15);
+}
+.krb-live-camp-pill-l {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.krb-live-camp-pill-tag {
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.krb-live-camp-pill-runs {
+  font-size: 11px;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+html.dark .krb-live-camp-pill-runs {
+  color: #9aa4b2;
+}
+.krb-live-camp-pill-cta {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #0284c7;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+html.dark .krb-live-camp-pill-cta {
+  color: #7dd3fc;
+}
+
+/* Pinned Live Campaigns Section (Tab 2) */
+.krb-camp-live-sec {
+  margin: 2px 0 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.krb-camp-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0 2px;
+}
+.krb-camp-sec-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #0f172a;
+}
+html.dark .krb-camp-sec-title {
+  color: #e6ebf2;
+}
+.krb-camp-live-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
+  animation: krb-camp-breathe 2.4s ease-in-out infinite;
+  flex: 0 0 auto;
+}
+.krb-camp-sec-sub {
+  font-size: 10.5px;
+  color: #64748b;
+  letter-spacing: 0.02em;
+}
+html.dark .krb-camp-sec-sub {
+  color: #788291;
+}
+.krb-camp-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+/* Live Campaign Hero Card */
+.krb-camp-card {
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.krb-camp-card:hover {
+  border-color: rgba(15, 23, 42, 0.17);
+}
+html.dark .krb-camp-card {
+  background: #14181f;
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+}
+html.dark .krb-camp-card:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #161b23;
+}
+html.dark .krb-camp-card.is-open {
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+.krb-camp-summary {
+  padding: 11px 12px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  outline: none;
+  min-width: 0;
+}
+.krb-camp-summary:focus-visible {
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.45) inset;
+  border-radius: 9px;
+}
+
+/* 1. Header line */
+.krb-camp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.krb-camp-head-l {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.krb-camp-head-r {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  max-width: 52%;
+  min-width: 0;
+}
+.krb-camp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  animation: krb-camp-breathe 2.6s ease-in-out infinite;
+}
+.krb-camp-dot.is-green {
+  background: #22c55e;
+  box-shadow: 0 0 0 2.5px rgba(34, 197, 94, 0.18);
+}
+.krb-camp-dot.is-yellow {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2.5px rgba(245, 158, 11, 0.18);
+}
+.krb-camp-dot.is-red {
+  background: #ef4444;
+  box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.2);
+}
+.krb-camp-run {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+}
+html.dark .krb-camp-run {
+  color: #f3f5f8;
+}
+.krb-camp-comp {
+  font-size: 11px;
+  font-weight: 500;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+html.dark .krb-camp-comp {
+  color: #828c9b;
+}
+.krb-camp-pill {
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 1.5px 5.5px;
+  border-radius: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: #f1f5f9;
+  color: #334155;
+  white-space: nowrap;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.dark .krb-camp-pill {
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #a6b0bf;
+}
+.krb-camp-pill.is-sha {
+  color: #64748b;
+}
+html.dark .krb-camp-pill.is-sha {
+  color: #7c8696;
+}
+.krb-camp-chev {
+  font-size: 12px;
+  line-height: 1;
+  color: #475569;
+  width: 14px;
+  text-align: center;
+  flex: 0 0 auto;
+}
+html.dark .krb-camp-chev {
+  color: #9aa4b2;
+}
+
+/* 2. Hero Score + Gain + SVG Sparkline */
+.krb-camp-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.krb-camp-score-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.krb-camp-score-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.krb-camp-score {
+  font-size: 21px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+}
+html.dark .krb-camp-score {
+  color: #f8fafc;
+}
+.krb-camp-gain {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.krb-camp-gain.is-gain {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+}
+html.dark .krb-camp-gain.is-gain {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.11);
+  border-color: rgba(52, 211, 153, 0.22);
+}
+.krb-camp-gain.is-loss {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.22);
+}
+html.dark .krb-camp-gain.is-loss {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.11);
+  border-color: rgba(248, 113, 113, 0.22);
+}
+.krb-camp-gain.is-flat {
+  color: #475569;
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+html.dark .krb-camp-gain.is-flat {
+  color: #9aa4b2;
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+.krb-camp-eval-meta {
+  font-size: 10.5px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.dark .krb-camp-eval-meta {
+  color: #828c9b;
+}
+
+.krb-camp-spark-col {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+.krb-camp-spark-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 92px;
+  height: 34px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.025);
+}
+html.dark .krb-camp-spark-wrap {
+  background: rgba(255, 255, 255, 0.025);
+}
+.krb-camp-spark {
+  display: block;
+  overflow: visible;
+}
+.krb-camp-spark.is-gain {
+  color: #10b981;
+}
+html.dark .krb-camp-spark.is-gain {
+  color: #34d399;
+}
+.krb-camp-spark.is-loss {
+  color: #ef4444;
+}
+html.dark .krb-camp-spark.is-loss {
+  color: #f87171;
+}
+.krb-camp-spark.is-flat {
+  color: #64748b;
+}
+html.dark .krb-camp-spark.is-flat {
+  color: #60a5fa;
+}
+.krb-camp-spark-base {
+  stroke: currentColor;
+  stroke-width: 1;
+  stroke-dasharray: 2.5 2.5;
+  opacity: 0.35;
+}
+.krb-camp-spark-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.krb-camp-spark-pt {
+  fill: currentColor;
+  opacity: 0.55;
+}
+.krb-camp-spark-glow {
+  fill: currentColor;
+  opacity: 0.22;
+}
+.krb-camp-spark-end {
+  fill: currentColor;
+}
+.krb-camp-spark-empty-lbl {
+  position: absolute;
+  font-size: 9.5px;
+  color: #475569;
+  letter-spacing: 0.02em;
+}
+html.dark .krb-camp-spark-empty-lbl {
+  color: #647082;
+}
+
+/* 3. Budget Progress Row */
+.krb-camp-budget-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.krb-camp-budget-track {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  min-width: 48px;
+}
+html.dark .krb-camp-budget-track {
+  background: rgba(255, 255, 255, 0.075);
+}
+.krb-camp-budget-track.is-indeterminate {
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(15, 23, 42, 0.12) 0 10px,
+    rgba(15, 23, 42, 0.04) 10px 18px
+  );
+}
+html.dark .krb-camp-budget-track.is-indeterminate {
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.12) 0 10px,
+    rgba(255, 255, 255, 0.04) 10px 18px
+  );
+}
+.krb-camp-budget-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #3b82f6;
+}
+html.dark .krb-camp-budget-fill {
+  background: #60a5fa;
+}
+.krb-camp-budget-lbl {
+  font-size: 10.5px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+html.dark .krb-camp-budget-lbl {
+  color: #8b95a5;
+}
+
+/* 4. Search Tree Layer Capsules + Health Alerts */
+.krb-camp-tree-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.krb-camp-orch {
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  color: #334155;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html.dark .krb-camp-orch {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+.krb-camp-bucket {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #f8fafc;
+  color: #334155;
+  white-space: nowrap;
+}
+html.dark .krb-camp-bucket {
+  background: rgba(255, 255, 255, 0.035);
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+}
+.krb-camp-bucket.is-free {
+  border-color: rgba(16, 185, 129, 0.25);
+  background: rgba(16, 185, 129, 0.06);
+}
+html.dark .krb-camp-bucket.is-free {
+  border-color: rgba(52, 211, 153, 0.2);
+  background: rgba(52, 211, 153, 0.065);
+}
+.krb-camp-blbl {
+  font-weight: 600;
+  color: #475569;
+}
+html.dark .krb-camp-blbl {
+  color: #9aa4b2;
+}
+.krb-camp-bucket.is-free .krb-camp-blbl {
+  color: #047857;
+}
+html.dark .krb-camp-bucket.is-free .krb-camp-blbl {
+  color: #34d399;
+}
+.krb-camp-bseg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  font-variant-numeric: tabular-nums;
+}
+.krb-bdot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+.krb-bdot.is-running { background: #38bdf8; }
+.krb-bdot.is-ok { background: #22c55e; }
+.krb-bdot.is-fail { background: #ef4444; }
+.krb-bdot.is-pruned { background: #64748b; }
+.krb-bdot.is-max-turns { background: #f59e0b; }
+.krb-camp-bzero {
+  color: #475569;
+}
+html.dark .krb-camp-bzero {
+  color: #647082;
+}
+.krb-camp-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 2px 6px;
+  border-radius: 5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.krb-camp-alert-pill.is-yellow {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+}
+html.dark .krb-camp-alert-pill.is-yellow {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.11);
+  border-color: rgba(245, 158, 11, 0.24);
+}
+.krb-camp-alert-pill.is-red {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.28);
+}
+html.dark .krb-camp-alert-pill.is-red {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.26);
+}
+
+/* 5. Paid vs $0 Free Token Dual-Color Slim Bar */
+.krb-camp-tok-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 2px;
+}
+.krb-camp-tok-track {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.08);
+}
+html.dark .krb-camp-tok-track {
+  background: rgba(255, 255, 255, 0.07);
+}
+.krb-camp-tok-paid {
+  display: block;
+  height: 100%;
+  background: #64748b;
+}
+html.dark .krb-camp-tok-paid {
+  background: #475569;
+}
+.krb-camp-tok-free {
+  display: block;
+  height: 100%;
+  background: #10b981;
+}
+html.dark .krb-camp-tok-free {
+  background: #34d399;
+}
+.krb-camp-tok-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #475569;
+  min-width: 0;
+}
+html.dark .krb-camp-tok-legend {
+  color: #9aa4b2;
+}
+.krb-camp-tok-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  min-width: 0;
+}
+.krb-camp-tok-share strong {
+  color: #047857;
+  font-weight: 600;
+}
+html.dark .krb-camp-tok-share strong {
+  color: #34d399;
+}
+.krb-tok-swatch {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+}
+.krb-tok-swatch.is-free {
+  background: #10b981;
+}
+html.dark .krb-tok-swatch.is-free {
+  background: #34d399;
+}
+.krb-camp-tok-nums {
+  font-size: 10.5px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+html.dark .krb-camp-tok-nums {
+  color: #7c8696;
+}
+
+/* Expanded Campaign Drawer */
+.krb-camp-drawer {
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  background: #f8fafc;
+  padding: 10px 12px 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+html.dark .krb-camp-drawer {
+  border-top-color: rgba(255, 255, 255, 0.065);
+  background: #0f1319;
+}
+.krb-camp-drawer-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.krb-camp-drawer-stitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #475569;
+  letter-spacing: 0.01em;
+}
+html.dark .krb-camp-drawer-stitle {
+  color: #9aa4b2;
+}
+.krb-camp-dmeta {
+  font-size: 10px;
+  font-weight: 400;
+  color: #64748b;
+}
+html.dark .krb-camp-dmeta {
+  color: #6e7888;
+}
+.krb-camp-incomp {
+  font-size: 10px;
+  color: #d97706;
+}
+html.dark .krb-camp-incomp {
+  color: #fbbf24;
+}
+.krb-camp-br-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.krb-camp-br-group {
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 7px;
+  background: #ffffff;
+  overflow: hidden;
+}
+html.dark .krb-camp-br-group {
+  background: #14181f;
+  border-color: rgba(255, 255, 255, 0.07);
+}
+.krb-camp-br-ghead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #475569;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  background: rgba(15, 23, 42, 0.02);
+}
+html.dark .krb-camp-br-ghead {
+  color: #9aa4b2;
+  border-bottom-color: rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.02);
+}
+.krb-camp-br-group.is-free .krb-camp-br-ghead {
+  color: #047857;
+}
+html.dark .krb-camp-br-group.is-free .krb-camp-br-ghead {
+  color: #34d399;
+}
+.krb-camp-br-list {
+  display: flex;
+  flex-direction: column;
+}
+.krb-camp-br-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 38px 66px;
+  align-items: center;
+  gap: 6px;
+  padding: 4.5px 8px;
+  font-size: 10.5px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.045);
+}
+.krb-camp-br-row:last-child {
+  border-bottom: none;
+}
+html.dark .krb-camp-br-row {
+  border-bottom-color: rgba(255, 255, 255, 0.045);
+}
+.krb-camp-br-id {
+  color: #0f172a;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.dark .krb-camp-br-id {
+  color: #e2e8f0;
+}
+.krb-camp-br-state {
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+  text-transform: lowercase;
+  white-space: nowrap;
+}
+.krb-camp-br-state.is-running {
+  color: #0284c7;
+  background: rgba(56, 189, 248, 0.14);
+}
+html.dark .krb-camp-br-state.is-running {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+}
+.krb-camp-br-state.is-ok {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+html.dark .krb-camp-br-state.is-ok {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.14);
+}
+.krb-camp-br-state.is-fail {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
+}
+html.dark .krb-camp-br-state.is-fail {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.14);
+}
+.krb-camp-br-state.is-pruned {
+  color: #64748b;
+  background: rgba(148, 163, 184, 0.14);
+}
+html.dark .krb-camp-br-state.is-pruned {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.12);
+}
+.krb-camp-br-state.is-max-turns {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+}
+html.dark .krb-camp-br-state.is-max-turns {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+}
+.krb-camp-br-turns {
+  text-align: right;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+html.dark .krb-camp-br-turns {
+  color: #828c9b;
+}
+.krb-camp-br-score {
+  text-align: right;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+html.dark .krb-camp-br-score {
+  color: #e6ebf2;
+}
+.krb-camp-legacy-note {
+  font-size: 10px;
+  color: #64748b;
+  padding-left: 2px;
+}
+html.dark .krb-camp-legacy-note {
+  color: #707a8a;
+}
+
+/* Recent Evals List */
+.krb-camp-ev-list {
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 7px;
+  background: #ffffff;
+  overflow: hidden;
+}
+html.dark .krb-camp-ev-list {
+  background: #14181f;
+  border-color: rgba(255, 255, 255, 0.07);
+}
+.krb-camp-ev-row {
+  display: grid;
+  grid-template-columns: 72px auto minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 6px;
+  padding: 4.5px 8px;
+  font-size: 10.5px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.045);
+}
+.krb-camp-ev-row:last-child {
+  border-bottom: none;
+}
+html.dark .krb-camp-ev-row {
+  border-bottom-color: rgba(255, 255, 255, 0.045);
+}
+.krb-camp-ev-id {
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.dark .krb-camp-ev-id {
+  color: #828c9b;
+}
+.krb-camp-ev-st {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1px 4.5px;
+  border-radius: 4px;
+  letter-spacing: 0.02em;
+}
+.krb-camp-ev-st.is-ok {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.13);
+}
+html.dark .krb-camp-ev-st.is-ok {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.13);
+}
+.krb-camp-ev-st.is-fail {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
+}
+html.dark .krb-camp-ev-st.is-fail {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.13);
+}
+.krb-camp-ev-st.is-dim {
+  color: #64748b;
+  background: rgba(148, 163, 184, 0.14);
+}
+.krb-camp-ev-score {
+  text-align: right;
+  font-weight: 600;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+html.dark .krb-camp-ev-score {
+  color: #f1f5f9;
+}
+.krb-camp-ev-ts {
+  text-align: right;
+  font-size: 10px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+html.dark .krb-camp-ev-ts {
+  color: #6e7888;
+}
+
+/* Token Comparison Table */
+.krb-camp-tok-table {
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 7px;
+  background: #ffffff;
+  overflow: hidden;
+}
+html.dark .krb-camp-tok-table {
+  background: #14181f;
+  border-color: rgba(255, 255, 255, 0.07);
+}
+.krb-camp-tok-trow {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  font-size: 10.5px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.045);
+  font-variant-numeric: tabular-nums;
+}
+.krb-camp-tok-trow:last-child {
+  border-bottom: none;
+}
+html.dark .krb-camp-tok-trow {
+  border-bottom-color: rgba(255, 255, 255, 0.045);
+  color: #dbe3ee;
+}
+.krb-camp-tok-trow.is-head {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #64748b;
+  background: rgba(15, 23, 42, 0.02);
+}
+html.dark .krb-camp-tok-trow.is-head {
+  color: #788291;
+  background: rgba(255, 255, 255, 0.02);
+}
+.krb-camp-tok-trow > span:nth-child(4) {
+  text-align: right;
+}
+.krb-camp-tok-scope {
+  font-weight: 600;
+  color: #475569;
+}
+html.dark .krb-camp-tok-scope {
+  color: #9aa4b2;
+}
+.krb-camp-calls {
+  font-style: normal;
+  font-size: 9.5px;
+  color: #64748b;
+}
+html.dark .krb-camp-calls {
+  color: #727d8e;
+}
+.krb-camp-tok-trow .is-free-val {
+  color: #047857;
+}
+html.dark .krb-camp-tok-trow .is-free-val {
+  color: #34d399;
+}
+
+.krb-camp-alert-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.krb-camp-drawer-empty {
+  padding: 6px 8px;
+  font-size: 10.5px;
+  color: #475569;
+}
+html.dark .krb-camp-drawer-empty {
+  color: #687280;
+}
+.krb-camp-drawer-foot {
+  font-size: 9.5px;
+  color: #64748b;
+  padding-top: 2px;
+  word-break: break-all;
+}
+html.dark .krb-camp-drawer-foot {
+  color: #667080;
+}
+
+/* Historical campaign_v1 Micro-Badge in Lower Experiment List */
+.krb-camp-engine-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  padding: 1px 5px;
+  border-radius: 4px;
+  color: #047857;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html.dark .krb-camp-engine-badge {
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.1);
+  border-color: rgba(52, 211, 153, 0.22);
 }

@@ -198,7 +198,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-plan-card/)
     assert.match(collapsedHtml, /<svg class="krb-rank-svg"/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle · RSI v1\.1\.0/)
+    assert.match(collapsedHtml, /Kaggle · RSI v1\.2\.0/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -553,7 +553,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '1.1.0')
+    assert.equal(manifest.version, '1.2.0')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -884,7 +884,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(htmlAll, /UTC 00:00 \/ 北京时间 08:00 重置/)
     assert.match(htmlAll, /官方实测\+今日提交/)
     assert.match(htmlAll, /08:00 重置/)
-    assert.match(htmlAll, /Kaggle · RSI v1\.1\.0/)
+    assert.match(htmlAll, /Kaggle · RSI v1\.2\.0/)
     // XSS escaping on account name in tooltip and detail bar
     assert.equal(htmlAll.includes('demo_primary<b>'), false)
     assert.match(htmlAll, /demo_primary&lt;b&gt;/)
@@ -1065,7 +1065,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">4<\/span><span class="krb-kpi-slash"> \/ <\/span><span>14<\/span>/
     )
     assert.match(html14, /<span class="krb-sum-sub mono">可比 9 · Top10% 4场<\/span>/)
-    assert.match(html14, /Kaggle · RSI v1\.1\.0/)
+    assert.match(html14, /Kaggle · RSI v1\.2\.0/)
 
     // Case 2: comparable === total (4 active, all 4 have OpenSOTA, 2 beat)
     const snapAllComparable: KaggleBoardSnapshot = {
@@ -1801,5 +1801,524 @@ describe('v1.1.0 Codex blind-review regressions (P1 #1-#5 & P2 #9/#11)', () => {
     assert.match(css, /\.krb-ver-badge\s*\{[^}]*max-width:\s*100%[^}]*text-overflow:\s*ellipsis/s)
     assert.match(css, /\.krb-docker-badge\s*\{[^}]*max-width:\s*100%[^}]*text-overflow:\s*ellipsis/s)
     assert.match(css, /\.krb-ver-chip\s*\{[^}]*max-width:\s*100%[^}]*overflow:\s*hidden/s)
+  })
+})
+
+
+describe('v1.2.0 Live Campaigns UI: direction-aware net gain, leg/cumulative tokens, SVG sparkline, zero inline style= & expand/collapse', () => {
+  const sampleSantaLive = {
+    id: 'run:santa-bt2',
+    run_id: 'santa-bt2',
+    competition: 'santa-2026',
+    competition_slug: 'santa-2026',
+    competition_title: 'Santa 2026 - The Elf Calculator',
+    direction: 'minimize',
+    title: 'santa-bt2',
+    status: 'running',
+    engine: 'campaign_v1',
+    strategy_version: 'v10.1·campaign_v1',
+    docker_image: 'rsi-auto:v10.1.0-py313-pi110',
+    docker_short: 'v10.1-pi110',
+    code_sha: '37dc46d',
+    snapshot_sha: '37dc46d',
+    gpu_label: 'gpu3:1',
+    cv_score: 120989.0,
+    cv_scheme: 'campaign_v1',
+    best_score: 120989.0,
+    baseline_score: 120990.0,
+    best_checkpoint_id: 'ckpt_03319772c93c',
+    n_evals: 4,
+    n_promoted: 1,
+    uptime_s: 5831.2,
+    remaining_s: 15768.8,
+    health: 'yellow',
+    alerts: ['tls_econnreset=7'],
+    campaign_tree: {
+      session_id: 'sess_0d1a08c44d9b',
+      leg_attribution: 'session',
+      orchestrator_model: 'gpt-6.3-astra',
+      thinking_level: 'max',
+      orchestrator_display: 'gpt-6.3-astra (max)',
+      flagship: {
+        running: 1,
+        ok: 1,
+        fail: 0,
+        pruned: 0,
+        max_turns: 0,
+        total: 2,
+        branches: [
+          { id: 'boulder', state: 'running', turns: 64, score: null },
+          { id: 'summit', state: 'ok', turns: 18, score: null }
+        ]
+      },
+      free: {
+        running: 2,
+        ok: 0,
+        fail: 0,
+        pruned: 1,
+        max_turns: 0,
+        total: 3,
+        branches: [
+          { id: 'pearl', state: 'running', turns: 120, score: null },
+          { id: 'geode', state: 'running', turns: 71, score: null },
+          { id: 'amber', state: 'pruned', turns: 115, score: null }
+        ]
+      },
+      legacy_branches_filtered: 4,
+      recent_evals: [
+        { eval_id: 'eval_5bf8d31c844d', score: 120990.0, status: 'SCORED', ts: '2026-12-30T03:58:41Z' },
+        { eval_id: 'eval_2cef0c4636fe', score: 120989.0, status: 'SCORED', ts: '2026-12-30T05:33:36Z' },
+        { eval_id: 'eval_2494742713fb', score: null, status: 'REJECTED', ts: '2026-12-30T07:38:59Z' }
+      ]
+    },
+    campaign_tokens: {
+      paid_tokens: 125938638,
+      free_tokens: 17922833,
+      total_tokens: 143861471,
+      free_share_pct: 12.5,
+      paid_calls: 1426,
+      free_calls: 306,
+      total_calls: 1732,
+      leg_paid_tokens: 25289807,
+      leg_free_tokens: 17922833,
+      leg_free_share_pct: 41.5,
+      leg_paid_calls: 315,
+      leg_free_calls: 306,
+      accounting_incomplete: false,
+      source: 'pi_sessions'
+    }
+  }
+
+  const sampleNtlLive = {
+    id: 'run:ntl-bt4',
+    run_id: 'ntl-bt4',
+    competition: 'name-that-llm',
+    competition_slug: 'name-that-llm',
+    competition_title: 'Name That LLM',
+    direction: 'maximize',
+    title: 'ntl-bt4',
+    status: 'running',
+    engine: 'campaign_v1',
+    strategy_version: 'v10.1·campaign_v1',
+    docker_image: 'rsi-auto:v10.1.0-py313-pi110',
+    docker_short: 'v10.1-pi110',
+    code_sha: '37dc46d',
+    snapshot_sha: '37dc46d',
+    gpu_label: 'gpu3:0',
+    cv_score: 0.5817408,
+    cv_scheme: 'campaign_v1',
+    best_score: 0.5817408,
+    baseline_score: 0.27430198,
+    best_checkpoint_id: 'ckpt_69eed3bc3e67',
+    n_evals: 6,
+    n_promoted: 4,
+    uptime_s: 5831.8,
+    remaining_s: 15768.2,
+    health: 'green',
+    alerts: [],
+    campaign_tree: {
+      session_id: 'sess_94ba4b77d33c',
+      leg_attribution: 'session',
+      orchestrator_model: 'gpt-6.3-astra',
+      thinking_level: 'max',
+      orchestrator_display: 'gpt-6.3-astra (max)',
+      flagship: {
+        running: 0,
+        ok: 1,
+        fail: 0,
+        pruned: 0,
+        max_turns: 0,
+        total: 1,
+        branches: [{ id: 'pairs', state: 'ok', turns: 32, score: 0.737584 }]
+      },
+      free: {
+        running: 2,
+        ok: 0,
+        fail: 0,
+        pruned: 4,
+        max_turns: 0,
+        total: 6,
+        branches: [
+          { id: 'finger', state: 'running', turns: 66, score: null },
+          { id: 'deberta', state: 'running', turns: 42, score: null }
+        ]
+      },
+      legacy_branches_filtered: 0,
+      recent_evals: [
+        { eval_id: 'eval_1', score: 0.27430198, status: 'SCORED', ts: '2026-12-30T07:38:18Z' },
+        { eval_id: 'eval_2', score: 0.46598262, status: 'SCORED', ts: '2026-12-30T08:01:16Z' },
+        { eval_id: 'eval_3', score: 0.5817408, status: 'SCORED', ts: '2026-12-30T09:12:09Z' }
+      ]
+    },
+    campaign_tokens: {
+      paid_tokens: 12063237,
+      free_tokens: 4524601,
+      total_tokens: 16587838,
+      free_share_pct: 27.3,
+      paid_calls: 192,
+      free_calls: 193,
+      total_calls: 385,
+      leg_paid_tokens: 12063237,
+      leg_free_tokens: 4524601,
+      leg_free_share_pct: 27.3,
+      leg_paid_calls: 192,
+      leg_free_calls: 193,
+      accounting_incomplete: false,
+      source: 'pi_sessions'
+    }
+  }
+
+  const sampleHistoricalCamp = {
+    id: 'run:ntl-bt3',
+    run_id: 'ntl-bt3',
+    competition: 'name-that-llm',
+    competition_slug: 'name-that-llm',
+    title: 'ntl-bt3',
+    status: 'local',
+    engine: 'campaign_v1',
+    strategy_version: 'v10.1·campaign_v1',
+    docker_image: 'rsi-auto:v10.1.0-py313-pi110',
+    docker_short: 'v10.1-pi110',
+    cv_score: 0.5123,
+    cv_scheme: 'campaign_v1',
+    best_score: 0.5123,
+    baseline_score: 0.2743,
+    n_evals: 5,
+    n_promoted: 2,
+    campaign_tokens: {
+      paid_tokens: 8000000,
+      free_tokens: 2000000,
+      total_tokens: 10000000,
+      free_share_pct: 20.0
+    },
+    timestamp: '2026-12-29T12:00:00Z'
+  }
+
+  test('computes direction-aware net gain strictly for minimize and maximize competitions with baseline wording', () => {
+    assert.equal(panelApp.resolveCampaignDirection({ competition: 'santa-2026' }, null), 'lower')
+    assert.equal(
+      panelApp.resolveCampaignDirection({ competition: 'google-verifiable-quantum-circuit-compilation' }, null),
+      'lower'
+    )
+    assert.equal(panelApp.resolveCampaignDirection({ competition: 'name-that-llm' }, null), 'higher')
+    assert.equal(panelApp.resolveCampaignDirection({ competition: 'generalist-gaming-agent' }, null), 'higher')
+
+    const santaGain = panelApp.computeCampaignNetGain(120989, 120990, 'lower')
+    assert.equal(santaGain.kind, 'gain')
+    assert.equal(santaGain.text, '↓ -1 vs baseline')
+
+    const quantumLoss = panelApp.computeCampaignNetGain(512, 500, 'lower')
+    assert.equal(quantumLoss.kind, 'loss')
+    assert.equal(quantumLoss.text, '↑ +12 vs baseline')
+
+    const ntlGain = panelApp.computeCampaignNetGain(0.5817408, 0.27430198, 'higher')
+    assert.equal(ntlGain.kind, 'gain')
+    assert.equal(ntlGain.text, '↑ +0.3074 vs baseline')
+
+    const flat = panelApp.computeCampaignNetGain(0.5, 0.5, 'higher')
+    assert.equal(flat.kind, 'flat')
+    assert.equal(flat.text, '= baseline')
+  })
+
+  test('resolves leg tokens first, falls back to cumulative when leg fields absent, and marks accounting_incomplete with ~', () => {
+    const legRes = panelApp.resolveCampaignTokenSummary(sampleSantaLive.campaign_tokens)
+    assert.equal(legRes.scope, 'leg')
+    assert.equal(legRes.scopeLabel, '本轮')
+    assert.equal(legRes.freeSharePct, 41.5)
+    assert.equal(legRes.freePctInt, 42)
+    assert.equal(legRes.paidPctInt, 58)
+    assert.equal(legRes.incomplete, false)
+
+    const fallbackRes = panelApp.resolveCampaignTokenSummary({
+      paid_tokens: 7000000,
+      free_tokens: 3000000,
+      total_tokens: 10000000,
+      free_share_pct: 30.0,
+      accounting_incomplete: true
+    })
+    assert.equal(fallbackRes.scope, 'total')
+    assert.equal(fallbackRes.scopeLabel, '累计')
+    assert.equal(fallbackRes.freeSharePct, 30.0)
+    assert.equal(fallbackRes.freePctInt, 30)
+    assert.equal(fallbackRes.paidPctInt, 70)
+    assert.equal(fallbackRes.incomplete, true)
+  })
+
+  test('renders SVG sparkline with direction-aware upward trend, zero inline style=, and graceful <2 points fallback', () => {
+    const santaSpark = panelApp.renderCampaignSparklineSvg(
+      sampleSantaLive.campaign_tree.recent_evals,
+      'lower',
+      0
+    )
+    assert.match(santaSpark, /<svg class="krb-camp-spark is-gain"/)
+    assert.match(santaSpark, /<linearGradient id="krb-csg-0"/)
+    assert.match(santaSpark, /<polyline class="krb-camp-spark-line"/)
+    assert.match(santaSpark, /<circle class="krb-camp-spark-end"/)
+    assert.equal(/\sstyle=/.test(santaSpark), false)
+
+    const onePt = panelApp.renderCampaignSparklineSvg(
+      [{ eval_id: 'e1', score: 0.42, status: 'SCORED' }],
+      'higher',
+      1
+    )
+    assert.match(onePt, /krb-camp-spark-end/)
+    assert.equal(/\sstyle=/.test(onePt), false)
+
+    const zeroPt = panelApp.renderCampaignSparklineSvg(
+      [{ eval_id: 'e1', score: null, status: 'REJECTED' }],
+      'higher',
+      2
+    )
+    assert.match(zeroPt, /待评测/)
+    assert.equal(/\sstyle=/.test(zeroPt), false)
+  })
+
+  test('renders pinned Live Campaigns hero cards (collapsed & expanded), historical campaign_v1 badge, Tab 1 entry pill, zero inline style=, and zero forbidden wording', () => {
+    const expSnap = {
+      ok: true,
+      stale: false,
+      error: null,
+      collectedAt: Date.now(),
+      lastAttemptAt: Date.now(),
+      durationMs: 50,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali'],
+      generatedAt: '2026-12-30T09:24:25Z',
+      sources: {
+        docker_probe_available: true,
+        docker_inventory_complete: true,
+        campaign_v1_scanned: 3
+      },
+      liveDockerAvailable: true,
+      liveDockerContainers: [
+        {
+          container_name: 'rsi-camp-santa-bt2-08c44d9b-r0',
+          competition: 'santa-2026',
+          run_id: 'santa-bt2',
+          engine: 'campaign_v1',
+          snapshot_sha: '37dc46d',
+          gpu_label: 'gpu3:1',
+          status: 'running'
+        },
+        {
+          container_name: 'rsi-camp-ntl-bt4-4b77d33c-r0',
+          competition: 'name-that-llm',
+          run_id: 'ntl-bt4',
+          engine: 'campaign_v1',
+          snapshot_sha: '37dc46d',
+          gpu_label: 'gpu3:0',
+          status: 'running'
+        }
+      ],
+      competitions: [
+        { slug: 'santa-2026', title: 'Santa 2026 - The Elf Calculator', direction: 'minimize', count: 1 },
+        { slug: 'name-that-llm', title: 'Name That LLM', direction: 'maximize', count: 2 }
+      ],
+      experiments: [sampleSantaLive, sampleNtlLive, sampleHistoricalCamp],
+      accounts: ['ghjhit'],
+      budget: { bytes: 8000, maxBytes: 156 * 1024, truncated: false, returnedCount: 3, totalCount: 3 }
+    }
+
+    // 1. Collapsed Tab 2 render
+    const collapsedHtml = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS },
+        expandedCampaignIds: {}
+      },
+      Date.now()
+    )
+    assert.equal(/\sstyle=/.test(collapsedHtml), false, 'collapsed Tab 2 must have zero inline style=')
+    assert.equal(collapsedHtml.includes('标杆'), false, 'must never use 标杆')
+    assert.match(collapsedHtml, /krb-camp-live-sec/)
+    assert.match(collapsedHtml, /santa-bt2/)
+    assert.match(collapsedHtml, /ntl-bt4/)
+    assert.match(collapsedHtml, /gpu3:1/)
+    assert.match(collapsedHtml, /gpu3:0/)
+    assert.match(collapsedHtml, /37dc46d/)
+    assert.match(collapsedHtml, /↓ -1 vs baseline/)
+    assert.match(collapsedHtml, /↑ \+0\.3074 vs baseline/)
+    assert.match(collapsedHtml, /gpt-6\.3-astra \(max\)/)
+    assert.match(collapsedHtml, /tls_econnreset=7/)
+    assert.match(collapsedHtml, /本轮 \$0 免费 <strong class="mono">41\.5%<\/strong>/)
+    assert.match(collapsedHtml, /w-42/)
+    assert.match(collapsedHtml, /w-58/)
+    assert.equal(collapsedHtml.includes('krb-camp-drawer'), false, 'drawer must stay closed by default')
+    // Historical campaign_v1 appears in lower list with campaign_v1 micro-badge
+    assert.match(collapsedHtml, /krb-camp-engine-badge mono">campaign_v1</)
+    assert.match(collapsedHtml, /ntl-bt3/)
+    assert.match(collapsedHtml, /v1\.2\.0/)
+
+    // 2. Expanded Tab 2 render (santa-bt2 expanded)
+    const expandedHtml = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS },
+        expandedCampaignIds: { 'run:santa-bt2': true }
+      },
+      Date.now()
+    )
+    assert.equal(/\sstyle=/.test(expandedHtml), false, 'expanded Tab 2 must have zero inline style=')
+    assert.match(expandedHtml, /krb-camp-drawer/)
+    assert.match(expandedHtml, /boulder/)
+    assert.match(expandedHtml, /pearl/)
+    assert.match(expandedHtml, /已过滤 4 条历史 leg 旧分支/)
+    assert.match(expandedHtml, /SCORED/)
+    assert.match(expandedHtml, /REJECTED/)
+    assert.match(expandedHtml, /Token 与调用对比/)
+    assert.match(expandedHtml, /12\.5%/)
+    assert.match(expandedHtml, /41\.5%/)
+
+    // 3. Tab 1 Results compact entry pill
+    const resultsHtml = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'results',
+        experimentsSnapshot: expSnap
+      },
+      Date.now()
+    )
+    assert.equal(/\sstyle=/.test(resultsHtml), false, 'Tab 1 must have zero inline style=')
+    assert.match(resultsHtml, /data-action="jump-live-campaigns"/)
+    assert.match(resultsHtml, /santa-bt2 · ntl-bt4/)
+    assert.match(resultsHtml, /v1\.2\.0/)
+
+    // 4. CSS width classes & obsidian dark palette present
+    const css = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf8')
+    assert.match(css, /\.w-0\s*\{\s*width:\s*0%;\s*\}/)
+    assert.match(css, /\.w-100\s*\{\s*width:\s*100%;\s*\}/)
+    assert.match(css, /#0d1014/i)
+    assert.match(css, /#14181f/i)
+  })
+})
+
+
+describe('v1.2.0 Codex blind-review regressions (P1 #3 & P2 #8-#16)', () => {
+  test('P1 #3 & P2 #8/#10/#11/#12/#14: explicit exp minimize wins, filters apply to pinned cards, partial leg avoids 0/0, ~ applies everywhere, indeterminate budget & best-score-only historical row work', () => {
+    // P1 #3: exp minimize overrides missing/wrong comp direction
+    assert.equal(
+      panelApp.resolveCampaignDirection({ competition: 'santa-2026', direction: 'minimize' }, { slug: 'santa-2026', direction: '' }),
+      'lower'
+    )
+
+    // P2 #10: leg percentage alone does not fabricate 0 / 0
+    const partialLeg = panelApp.resolveCampaignTokenSummary({
+      leg_free_share_pct: 25.0,
+      paid_tokens: 8000000,
+      free_tokens: 2000000,
+      total_tokens: 10000000,
+      accounting_incomplete: true
+    })
+    assert.equal(partialLeg.scope, 'leg')
+    assert.equal(partialLeg.hasCounts, false)
+    assert.equal(partialLeg.totalTokens, null)
+
+    const expSnap = {
+      ok: true,
+      stale: false,
+      error: null,
+      collectedAt: Date.now(),
+      lastAttemptAt: Date.now(),
+      durationMs: 20,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali'],
+      generatedAt: '2026-12-30T09:24:25Z',
+      liveDockerAvailable: true,
+      liveDockerContainers: [],
+      competitions: [
+        { slug: 'santa-2026', title: 'Santa 2026', direction: 'minimize', count: 2 }
+      ],
+      experiments: [
+        {
+          id: 'run:santa-bt2',
+          run_id: 'santa-bt2',
+          competition: 'santa-2026',
+          direction: 'minimize',
+          title: 'santa-bt2',
+          status: 'running',
+          engine: 'campaign_v1',
+          best_score: 120989,
+          baseline_score: 120990,
+          uptime_s: 3600,
+          remaining_s: null,
+          snapshot_sha: '0123456789abcdef0123456789abcdef01234567',
+          gpu_label: 'gpu3:1-super-long-label',
+          health: 'green',
+          alerts: [],
+          campaign_tokens: {
+            leg_free_share_pct: 25.0,
+            accounting_incomplete: true
+          }
+        },
+        {
+          id: 'run:santa-hist-best-only',
+          run_id: 'santa-hist-best-only',
+          competition: 'santa-2026',
+          direction: 'minimize',
+          title: 'santa-hist-best-only',
+          status: 'local',
+          engine: 'campaign_v1',
+          best_score: 120991,
+          baseline_score: 120995,
+          n_evals: 3,
+          n_promoted: 1,
+          campaign_tokens: {
+            paid_tokens: 4000000,
+            free_tokens: 1000000,
+            total_tokens: 5000000,
+            free_share_pct: 20.0,
+            accounting_incomplete: true
+          },
+          timestamp: '2026-12-29T10:00:00Z'
+        }
+      ],
+      accounts: ['ghjhit'],
+      budget: { bytes: 2000, maxBytes: 156 * 1024, truncated: false, returnedCount: 2, totalCount: 2 }
+    }
+
+    const html = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS },
+        expandedCampaignIds: {}
+      },
+      Date.now()
+    )
+    // P2 #14: unknown remaining_s renders indeterminate track & w-0, NOT w-100
+    assert.match(html, /krb-camp-budget-track is-indeterminate/)
+    assert.match(html, /已跑 1h · 余未知/)
+    // P2 #10 & #11: partial leg omits 0/0 and includes ~ in tooltip and historical row
+    assert.match(html, /明细未知/)
+    assert.match(html, /~25\.0%/)
+    assert.match(html, /\$0:~20%/)
+    // P2 #5: 40-char snapshot_sha abbreviated to 7 chars in pill with full SHA in title
+    assert.match(html, /title="0123456789abcdef0123456789abcdef01234567">0123456</)
+    // P2 #12: historical best_score-only campaign_v1 enters campaign_v1_best group and shows score
+    assert.match(html, /campaign_v1 评测分/)
+    assert.match(html, /120,?991|120\.99k/i)
+
+    // P2 #8: active search filter excludes non-matching pinned live campaigns cleanly
+    const filteredOut = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS, search: 'nonexistent-xyz' }
+      },
+      Date.now()
+    )
+    assert.equal(filteredOut.includes('krb-camp-live-sec'), false)
+    assert.match(filteredOut, /当前筛选条件下暂无实验记录/)
   })
 })

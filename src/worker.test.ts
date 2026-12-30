@@ -27,6 +27,7 @@ import { DEFAULT_UI_FILTERS, resolveCompetitionDailyQuota } from './scoring'
 import type { KaggleBoardSnapshot } from './types'
 import {
   enforceExperimentsPayloadBudget,
+  isRunningCampaignV1,
   MAX_EXPERIMENTS_SNAPSHOT_BYTES,
   normalizeRsiExperimentsPayload
 } from './experiments-probe'
@@ -2925,5 +2926,477 @@ describe('v1.1.0 Codex blind-review regressions (P2 #6, #7, #8, #10)', () => {
     assert.equal(snap.experiments[0].strategy_version, 'v10·simple')
     assert.equal(snap.experiments[0].docker_short, 'v10.0-pi110')
     assert.equal(snap.experiments[0].code_sha, 'd7ba870')
+  })
+})
+
+
+describe('v1.2.0 Stage 2: campaign_v1 fidelity, sources/docker pass-through & >270 KiB budget protection', () => {
+  const makeCampaignExp = (overrides: Record<string, unknown> = {}) => ({
+    id: 'run:santa-bt2',
+    timestamp: '2026-12-30T09:24:24Z',
+    competition: 'santa-2026',
+    competition_slug: 'santa-2026',
+    competition_title: 'Santa 2026 - The Elf Calculator',
+    metric: 'Santa 2026 Metric',
+    direction: 'minimize',
+    account: null,
+    account_role: 'unknown',
+    source_type: 'pure_rsi_container',
+    run_id: 'santa-bt2',
+    title: 'santa-bt2',
+    status: 'running',
+    engine: 'campaign_v1',
+    strategy_version: 'v10.1·campaign_v1',
+    docker_image: 'rsi-auto:v10.1.0-py313-pi110',
+    code_sha: '37dc46d',
+    snapshot_sha: '37dc46d',
+    gpu_label: 'gpu3:1',
+    cv_score: 120989.0,
+    cv_scheme: 'campaign_v1',
+    best_score: 120989.0,
+    baseline_score: 120990.0,
+    best_checkpoint_id: 'ckpt_03319772c93c',
+    n_evals: 4,
+    n_promoted: 1,
+    started_at: '2026-12-30T07:47:22Z',
+    updated_at: '2026-12-30T09:24:24Z',
+    uptime_s: 5831.2,
+    remaining_s: 15768.8,
+    health: 'yellow',
+    alerts: ['tls_econnreset=7'],
+    campaign_tree: {
+      session_id: 'sess_0d1a08c44d9b',
+      leg_started_at: '2026-12-30T07:47:22Z',
+      leg_attribution: 'session',
+      orchestrator_model: 'gpt-6.3-astra',
+      thinking_level: 'max',
+      orchestrator_display: 'gpt-6.3-astra (max)',
+      flagship: {
+        running: 1,
+        ok: 1,
+        fail: 0,
+        pruned: 0,
+        max_turns: 0,
+        total: 2,
+        branches: [
+          { id: 'boulder', state: 'running', turns: 64, score: null },
+          { id: 'summit', state: 'ok', turns: 18, score: 120989.0 }
+        ]
+      },
+      free: {
+        running: 2,
+        ok: 0,
+        fail: 0,
+        pruned: 1,
+        max_turns: 0,
+        total: 3,
+        branches: [
+          { id: 'pearl', state: 'running', turns: 120, score: null },
+          { id: 'geode', state: 'running', turns: 71, score: null },
+          { id: 'amber', state: 'pruned', turns: 115, score: null }
+        ]
+      },
+      legacy_branches_filtered: 4,
+      recent_evals: [
+        { eval_id: 'eval_5bf8d31c844d', score: 120990.0, status: 'SCORED', ts: '2026-12-30T03:58:41Z' },
+        { eval_id: 'eval_2cef0c4636fe', score: 120989.0, status: 'SCORED', ts: '2026-12-30T05:33:36Z' },
+        { eval_id: 'eval_2494742713fb', score: null, status: 'REJECTED', ts: '2026-12-30T07:38:59Z' }
+      ]
+    },
+    campaign_tokens: {
+      paid_tokens: 125938638,
+      free_tokens: 17922833,
+      total_tokens: 143861471,
+      free_share_pct: 12.5,
+      paid_calls: 1426,
+      free_calls: 306,
+      total_calls: 1732,
+      leg_paid_tokens: 25289807,
+      leg_free_tokens: 17922833,
+      leg_free_share_pct: 41.5,
+      leg_paid_calls: 315,
+      leg_free_calls: 306,
+      accounting_incomplete: false,
+      source: 'pi_sessions'
+    },
+    ...overrides
+  })
+
+  test('passes through Stage 1 sources, extended live_docker_containers, and complete campaign_v1 fields', () => {
+    const rawPayload = {
+      generated_at: '2026-12-30T09:24:25Z',
+      sources: {
+        docker_probe_available: true,
+        docker_inventory_complete: true,
+        campaign_v1_scanned: 11,
+        truncated_by_byte_budget: false
+      },
+      live_docker_containers: [
+        {
+          container_name: 'rsi-camp-santa-bt2-08c44d9b-r0',
+          image: 'rsi-auto:v10.1.0-py313-pi110',
+          status: 'running',
+          competition: 'santa-2026',
+          run_id: 'santa-bt2',
+          engine: 'campaign_v1',
+          snapshot_sha: '37dc46d',
+          gpu_slot: 'local:1',
+          gpu_uuid: 'GPU-1291c91a-ef39-63e8-04c6-9f28c06ff3e3',
+          gpu_label: 'gpu3:1',
+          started_at: '2026-12-30T07:47:22Z'
+        }
+      ],
+      competitions: [
+        { slug: 'santa-2026', title: 'Santa 2026', direction: 'minimize', count: 2 }
+      ],
+      experiments: [makeCampaignExp()]
+    }
+
+    const snap = normalizeRsiExperimentsPayload(rawPayload, {
+      collectedAt: 1700000000000,
+      lastAttemptAt: 1700000000000,
+      durationMs: 42,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali']
+    })
+
+    assert.equal(snap.liveDockerAvailable, true)
+    assert.deepEqual(snap.sources, {
+      docker_probe_available: true,
+      docker_inventory_complete: true,
+      campaign_v1_scanned: 11,
+      truncated_by_byte_budget: false
+    })
+    assert.equal(snap.liveDockerContainers.length, 1)
+    assert.equal(snap.liveDockerContainers[0].engine, 'campaign_v1')
+    assert.equal(snap.liveDockerContainers[0].snapshot_sha, '37dc46d')
+    assert.equal(snap.liveDockerContainers[0].gpu_slot, 'local:1')
+    assert.equal(snap.liveDockerContainers[0].gpu_uuid, 'GPU-1291c91a-ef39-63e8-04c6-9f28c06ff3e3')
+    assert.equal(snap.liveDockerContainers[0].gpu_label, 'gpu3:1')
+
+    const exp = snap.experiments[0]
+    assert.equal(isRunningCampaignV1(exp), true)
+    assert.equal(exp.competition_slug, 'santa-2026')
+    assert.equal(exp.best_score, 120989.0)
+    assert.equal(exp.baseline_score, 120990.0)
+    assert.equal(exp.best_checkpoint_id, 'ckpt_03319772c93c')
+    assert.equal(exp.n_evals, 4)
+    assert.equal(exp.n_promoted, 1)
+    assert.equal(exp.uptime_s, 5831.2)
+    assert.equal(exp.remaining_s, 15768.8)
+    assert.equal(exp.snapshot_sha, '37dc46d')
+    assert.equal(exp.gpu_label, 'gpu3:1')
+    assert.equal(exp.health, 'yellow')
+    assert.deepEqual(exp.alerts, ['tls_econnreset=7'])
+    assert.equal(exp.campaign_tree?.orchestrator_display, 'gpt-6.3-astra (max)')
+    assert.equal(exp.campaign_tree?.flagship?.branches?.length, 2)
+    assert.equal(exp.campaign_tree?.free?.branches?.length, 3)
+    assert.equal(exp.campaign_tree?.legacy_branches_filtered, 4)
+    assert.equal(exp.campaign_tree?.recent_evals?.length, 3)
+    assert.equal(exp.campaign_tokens?.leg_free_share_pct, 41.5)
+    assert.equal(exp.campaign_tokens?.accounting_incomplete, false)
+    assert.equal(exp.campaign_tokens?.source, 'pi_sessions')
+  })
+
+  test('under >270 KiB byte pressure, slims historical campaign_v1 first and NEVER drops or strips running campaign_v1', () => {
+    const runningSanta = makeCampaignExp({
+      id: 'run:santa-bt2',
+      run_id: 'santa-bt2',
+      competition: 'santa-2026',
+      competition_slug: 'santa-2026',
+      status: 'running',
+      gpu_label: 'gpu3:1'
+    })
+    const runningNtl = makeCampaignExp({
+      id: 'run:ntl-bt4',
+      run_id: 'ntl-bt4',
+      competition: 'name-that-llm',
+      competition_slug: 'name-that-llm',
+      direction: 'maximize',
+      status: 'running',
+      best_score: 0.5817408,
+      baseline_score: 0.27430198,
+      gpu_label: 'gpu3:0',
+      alerts: ['tls_econnreset=4']
+    })
+
+    // 12 verbose historical (non-running) campaign_v1 runs + 140 verbose legacy runs (> 280 KiB raw)
+    const histCampaigns = Array.from({ length: 12 }, (_, idx) =>
+      makeCampaignExp({
+        id: `run:hist-camp-${idx}`,
+        run_id: `hist-camp-${idx}`,
+        status: 'local',
+        timestamp: `2026-12-28T0${idx % 9}:00:00Z`,
+        campaign_tree: {
+          ...runningSanta.campaign_tree,
+          flagship: {
+            running: 0,
+            ok: 5,
+            fail: 1,
+            pruned: 2,
+            max_turns: 0,
+            total: 8,
+            branches: Array.from({ length: 14 }, (__, b) => ({
+              id: `hist-flag-branch-${idx}-${b}-longname`,
+              state: 'ok',
+              turns: 45 + b,
+              score: 0.5 + b * 0.001
+            }))
+          },
+          free: {
+            running: 0,
+            ok: 3,
+            fail: 2,
+            pruned: 6,
+            max_turns: 1,
+            total: 12,
+            branches: Array.from({ length: 18 }, (__, b) => ({
+              id: `hist-free-branch-${idx}-${b}-longname`,
+              state: 'pruned',
+              turns: 30 + b,
+              score: null
+            }))
+          },
+          recent_evals: Array.from({ length: 20 }, (__, e) => ({
+            eval_id: `eval_hist_${idx}_${e}_abcdef1234`,
+            score: 0.4 + e * 0.01,
+            status: 'SCORED',
+            ts: `2026-12-28T01:${String(e).padStart(2, '0')}:00Z`
+          }))
+        }
+      })
+    )
+
+    const legacyRuns = Array.from({ length: 140 }, (_, idx) => ({
+      id: `legacy:${idx}`,
+      competition: idx % 2 === 0 ? 'santa-2026' : 'name-that-llm',
+      title: `Legacy experiment #${idx} with verbose metadata payload`,
+      status: 'complete',
+      engine: 'simple',
+      strategy_version: 'v10·simple',
+      docker_image: 'rsi-auto:v10.0.0-py313-pi110',
+      cv_score: 0.5 + idx * 0.0001,
+      timestamp: `2026-12-20T${String(idx % 24).padStart(2, '0')}:00:00Z`,
+      method_summary: 'x'.repeat(160),
+      optimization_tags: ['tag1', 'tag2', 'tag3', 'tag4', 'tag5'],
+      details: {
+        description: 'd'.repeat(200),
+        notes: 'n'.repeat(200),
+        hypothesis: 'h'.repeat(160)
+      },
+      zh_summary: {
+        headline: '这是一条非常长的中文实验摘要标题用于触发字节预算裁剪保护机制验证',
+        takeaway: 'k'.repeat(180),
+        strategy_summary: 's'.repeat(160)
+      }
+    }))
+
+    const rawPayload = {
+      generated_at: '2026-12-30T09:24:25Z',
+      sources: {
+        docker_probe_available: true,
+        docker_inventory_complete: true,
+        campaign_v1_scanned: 14,
+        truncated_by_byte_budget: false
+      },
+      live_docker_containers: [
+        {
+          container_name: 'rsi-camp-santa-bt2-08c44d9b-r0',
+          competition: 'santa-2026',
+          run_id: 'santa-bt2',
+          engine: 'campaign_v1',
+          snapshot_sha: '37dc46d',
+          gpu_label: 'gpu3:1',
+          status: 'running'
+        }
+      ],
+      competitions: [
+        { slug: 'santa-2026', title: 'Santa 2026', direction: 'minimize', count: 80 },
+        { slug: 'name-that-llm', title: 'Name That LLM', direction: 'maximize', count: 74 }
+      ],
+      experiments: [runningSanta, runningNtl, ...histCampaigns, ...legacyRuns]
+    }
+
+    const rawBytes = Buffer.byteLength(JSON.stringify(rawPayload), 'utf8')
+    assert.ok(rawBytes > 270 * 1024, `expected raw payload > 270 KiB, got ${rawBytes}`)
+
+    const snap = normalizeRsiExperimentsPayload(
+      rawPayload,
+      {
+        collectedAt: 1700000000000,
+        lastAttemptAt: 1700000000000,
+        durationMs: 80,
+        connectedVia: 'gpu3_ali',
+        attemptedTargets: ['gpu3_ali']
+      },
+      MAX_EXPERIMENTS_SNAPSHOT_BYTES
+    )
+
+    const finalBytes = Buffer.byteLength(JSON.stringify(snap), 'utf8')
+    assert.ok(finalBytes <= MAX_EXPERIMENTS_SNAPSHOT_BYTES, `expected <= 156 KiB, got ${finalBytes}`)
+    assert.ok(finalBytes < 160 * 1024, `expected strictly < 160 KiB, got ${finalBytes}`)
+
+    // Running campaign_v1 runs MUST be 100% intact
+    const santaOut = snap.experiments.find((e) => e.run_id === 'santa-bt2')
+    const ntlOut = snap.experiments.find((e) => e.run_id === 'ntl-bt4')
+    assert.ok(santaOut, 'running santa-bt2 must never be dropped')
+    assert.ok(ntlOut, 'running ntl-bt4 must never be dropped')
+    assert.equal(santaOut.campaign_tree?.flagship?.branches?.length, 2)
+    assert.equal(santaOut.campaign_tree?.free?.branches?.length, 3)
+    assert.equal(santaOut.campaign_tree?.recent_evals?.length, 3)
+    assert.equal(santaOut.campaign_tokens?.leg_free_share_pct, 41.5)
+    assert.equal(santaOut.health, 'yellow')
+    assert.deepEqual(santaOut.alerts, ['tls_econnreset=7'])
+    assert.equal(ntlOut.campaign_tree?.flagship?.branches?.length, 2)
+    assert.deepEqual(ntlOut.alerts, ['tls_econnreset=4'])
+
+    // Historical non-running campaign_v1 runs should have verbose branches[] & recent_evals[] slimmed
+    // while keeping compact counts and campaign_tokens
+    const histOut = snap.experiments.find((e) => e.run_id?.startsWith('hist-camp-'))
+    assert.ok(histOut, 'expected historical campaign_v1 runs preserved in compact form')
+    assert.equal(histOut.campaign_tree?.flagship?.branches, undefined)
+    assert.equal(histOut.campaign_tree?.recent_evals, undefined)
+    assert.equal(histOut.campaign_tree?.flagship?.ok, 5)
+    assert.equal(histOut.campaign_tokens?.free_share_pct, 12.5)
+
+    // Re-running enforceExperimentsPayloadBudget (as loadPersistedExperimentsSnapshot does) is lossless
+    const reloaded = enforceExperimentsPayloadBudget(snap, MAX_EXPERIMENTS_SNAPSHOT_BYTES)
+    assert.equal(reloaded.sources?.campaign_v1_scanned, 14)
+    assert.equal(reloaded.liveDockerContainers[0].gpu_label, 'gpu3:1')
+    assert.equal(
+      reloaded.experiments.find((e) => e.run_id === 'santa-bt2')?.campaign_tree?.free?.branches?.length,
+      3
+    )
+  })
+})
+
+
+describe('v1.2.0 Codex blind-review regressions (P1 #1-#3 & P2 #4-#7)', () => {
+  test('P1 #1 & P2 #4/#7: Stage 5 preserves protected running campaigns over heavy metadata, marks trimmed dockers incomplete, and keeps fallback <= maxBytes', () => {
+    const runningCamps = Array.from({ length: 6 }, (_, i) => ({
+      id: `run:camp-${i}`,
+      run_id: `camp-${i}`,
+      competition: 'santa-2026',
+      competition_slug: 'santa-2026',
+      title: `camp-${i}`,
+      status: 'running',
+      engine: 'campaign_v1',
+      best_score: 120989 - i,
+      baseline_score: 120990,
+      snapshot_sha: '0123456789abcdef0123456789abcdef01234567',
+      gpu_label: `gpu3:${i}`,
+      health: 'green',
+      alerts: [],
+      campaign_tree: {
+        orchestrator_display: 'gpt-6.3-astra (max)',
+        flagship: {
+          running: 1,
+          ok: 0,
+          fail: 0,
+          pruned: 0,
+          max_turns: 0,
+          total: 1,
+          branches: Array.from({ length: 55 }, (__, b) => ({
+            id: `br-${i}-${b}`,
+            state: 'running',
+            turns: b,
+            score: null
+          }))
+        },
+        recent_evals: Array.from({ length: 36 }, (__, e) => ({
+          eval_id: `eval_${i}_${e}`,
+          score: 120990 - e,
+          status: 'SCORED',
+          ts: `2026-12-30T01:${String(e % 60).padStart(2, '0')}:00Z`
+        }))
+      }
+    }))
+
+    // Heavy competitions metadata (> 110 KiB) + 30 docker containers
+    const heavyComps = Array.from({ length: 180 }, (_, i) => ({
+      slug: `comp-${i}`,
+      title: `Competition ${i} ` + 'T'.repeat(80),
+      direction: 'maximize',
+      count: 10,
+      zh_summary: { overview: 'O'.repeat(200), next_focus: 'N'.repeat(120) }
+    }))
+    const manyDockers = Array.from({ length: 30 }, (_, i) => ({
+      container_name: `rsi-camp-c${i}`,
+      competition: 'santa-2026',
+      status: 'running',
+      engine: 'campaign_v1',
+      snapshot_sha: '0123456789abcdef0123456789abcdef01234567'
+    }))
+
+    const snap = normalizeRsiExperimentsPayload(
+      {
+        generated_at: '2026-12-30T09:24:25Z',
+        sources: {
+          docker_probe_available: true,
+          docker_inventory_complete: true,
+          campaign_v1_scanned: 6
+        },
+        live_docker_containers: manyDockers,
+        competitions: heavyComps,
+        experiments: runningCamps
+      },
+      {
+        collectedAt: 1700000000000,
+        lastAttemptAt: 1700000000000,
+        durationMs: 30,
+        connectedVia: 'g'.repeat(500),
+        attemptedTargets: ['gpu3_ali']
+      },
+      MAX_EXPERIMENTS_SNAPSHOT_BYTES
+    )
+
+    assert.ok(snap.budget.bytes <= MAX_EXPERIMENTS_SNAPSHOT_BYTES)
+    // P1 #1: ALL 6 running campaigns survived by dropping heavy competition metadata first
+    assert.equal(snap.experiments.filter((e) => isRunningCampaignV1(e)).length, 6)
+    // P1 #2: Running campaign arrays (>48 branches, >32 evals) were NOT silently capped
+    assert.equal(snap.experiments[0].campaign_tree?.flagship?.branches?.length, 55)
+    assert.equal(snap.experiments[0].campaign_tree?.recent_evals?.length, 36)
+    // P2 #5: Full 40-char snapshot_sha preserved on both experiments & dockers
+    assert.equal(snap.experiments[0].snapshot_sha, '0123456789abcdef0123456789abcdef01234567')
+    // P2 #7: Trimmed docker inventory explicitly marked incomplete
+    assert.equal(snap.sources?.docker_inventory_complete, false)
+    // P2 #4: connectedVia bounded even on huge input
+    assert.ok((snap.connectedVia || '').length <= 64)
+  })
+
+  test('P1 #3 & P2 #6: missing competition direction stays empty instead of overriding minimize, and differing campaign metric/title are preserved', () => {
+    const snap = normalizeRsiExperimentsPayload(
+      {
+        generated_at: '2026-12-30T09:24:25Z',
+        competitions: [
+          { slug: 'santa-2026', title: 'Santa Short', count: 1 }
+        ],
+        experiments: [
+          {
+            id: 'run:santa-bt2',
+            run_id: 'santa-bt2',
+            competition: 'santa-2026',
+            competition_title: 'Santa 2026 - The Elf Calculator',
+            metric: 'Santa 2026 Metric',
+            direction: 'minimize',
+            status: 'running',
+            engine: 'campaign_v1',
+            best_score: 120989,
+            baseline_score: 120990
+          }
+        ]
+      },
+      {
+        collectedAt: 1700000000000,
+        lastAttemptAt: 1700000000000,
+        durationMs: 10,
+        connectedVia: 'gpu3_ali',
+        attemptedTargets: ['gpu3_ali']
+      }
+    )
+    assert.equal(snap.competitions[0].direction, '')
+    assert.equal(snap.experiments[0].direction, 'minimize')
+    assert.equal(snap.experiments[0].metric, 'Santa 2026 Metric')
+    assert.equal(snap.experiments[0].competition_title, 'Santa 2026 - The Elf Calculator')
   })
 })

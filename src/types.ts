@@ -888,10 +888,74 @@ export interface RsiExperimentDetails {
   extra?: Record<string, string | number | boolean | null> | null
 }
 
+export type CampaignHealth = 'green' | 'yellow' | 'red'
+
+export interface CampaignBranchItem {
+  id: string
+  state: string
+  turns?: number | null
+  score?: number | null
+}
+
+export interface CampaignBranchBucket {
+  running: number
+  ok: number
+  fail: number
+  pruned: number
+  max_turns: number
+  total: number
+  branches?: CampaignBranchItem[]
+}
+
+export interface CampaignRecentEval {
+  eval_id: string
+  score: number | null
+  status: string
+  ts?: string | null
+}
+
+export interface CampaignTree {
+  session_id?: string | null
+  leg_started_at?: string | null
+  leg_attribution?: string | null
+  orchestrator_model?: string | null
+  thinking_level?: string | null
+  orchestrator_display?: string | null
+  flagship?: CampaignBranchBucket | null
+  free?: CampaignBranchBucket | null
+  legacy_branches_filtered?: number
+  recent_evals?: CampaignRecentEval[]
+}
+
+export interface CampaignTokens {
+  paid_tokens?: number | null
+  free_tokens?: number | null
+  total_tokens?: number | null
+  free_share_pct?: number | null
+  paid_calls?: number | null
+  free_calls?: number | null
+  total_calls?: number | null
+  leg_paid_tokens?: number | null
+  leg_free_tokens?: number | null
+  leg_free_share_pct?: number | null
+  leg_paid_calls?: number | null
+  leg_free_calls?: number | null
+  accounting_incomplete?: boolean
+  source?: string | null
+}
+
+export interface RsiExperimentsSources {
+  docker_probe_available?: boolean
+  docker_inventory_complete?: boolean
+  campaign_v1_scanned?: number
+  truncated_by_byte_budget?: boolean
+}
+
 export interface RsiExperiment {
   id: string
   run_id?: string | null
   competition: string
+  competition_slug?: string | null
   competition_title?: string | null
   title: string
   status: string
@@ -928,11 +992,27 @@ export interface RsiExperiment {
   is_opensota_derived?: boolean
   zh_summary?: RsiExperimentZhSummary | null
   details?: RsiExperimentDetails | null
+  best_score?: number | null
+  baseline_score?: number | null
+  best_checkpoint_id?: string | null
+  n_evals?: number | null
+  n_promoted?: number | null
+  started_at?: string | null
+  updated_at?: string | null
+  uptime_s?: number | null
+  remaining_s?: number | null
+  snapshot_sha?: string | null
+  gpu_label?: string | null
+  campaign_tree?: CampaignTree | null
+  campaign_tokens?: CampaignTokens | null
+  health?: CampaignHealth | null
+  alerts?: string[]
 }
 
 export interface LiveDockerContainer {
   container_name: string
   competition?: string | null
+  run_id?: string | null
   status?: string | null
   image?: string | null
   stage?: string | null
@@ -940,6 +1020,11 @@ export interface LiveDockerContainer {
   brain_model?: string | null
   worker_model?: string | null
   started_at?: string | null
+  engine?: string | null
+  snapshot_sha?: string | null
+  gpu_slot?: string | null
+  gpu_uuid?: string | null
+  gpu_label?: string | null
 }
 
 export interface RsiExperimentsBudget {
@@ -960,6 +1045,7 @@ export interface RsiExperimentsSnapshot {
   connectedVia: string | null
   attemptedTargets: string[]
   generatedAt: string | null
+  sources?: RsiExperimentsSources | null
   liveDockerAvailable: boolean
   liveDockerContainers: LiveDockerContainer[]
   competitions: RsiCompetition[]

@@ -2790,12 +2790,18 @@
       const tokenRe = new RegExp(`(?:^|[^a-z0-9])${escapeRegExpToken(rid)}(?:[^a-z0-9]|$)`)
       for (const d of liveDockers) {
         if (d && d.competition && exp.competition && d.competition !== exp.competition) continue
+        const drid = String((d && d.run_id) || '').trim().toLowerCase()
+        if (drid && drid === rid) return true
         const cname = String((d && d.container_name) || '').trim().toLowerCase()
         if (!cname) continue
         if (cname === rid || tokenRe.test(cname)) return true
       }
     }
     return false
+  }
+
+  function isRunningCampaignV1Exp(exp) {
+    return Boolean(exp && exp.engine === 'campaign_v1' && String(exp.status || '').trim().toLowerCase() === 'running')
   }
 
   function isEmptyScoreExperiment(exp, liveDockers, liveDockerAvailable) {
@@ -2805,9 +2811,10 @@
     if (exp.sota_verdict === 'pending') return false
     if (isLiveRunningExperiment(exp, liveDockers, liveDockerAvailable)) return false
     const hasCv = typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+    const hasBest = typeof exp.best_score === 'number' && Number.isFinite(exp.best_score)
     const hasPub = typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
     const hasPriv = typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)
-    return !(hasCv || hasPub || hasPriv)
+    return !(hasCv || hasBest || hasPub || hasPriv)
   }
 
   function classifyExperimentCvScheme(exp) {
@@ -2817,6 +2824,9 @@
       ((typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) ||
         (typeof exp.private_score === 'number' && Number.isFinite(exp.private_score)))
     if (!hasCv) {
+      if (exp && exp.engine === 'campaign_v1' && typeof exp.best_score === 'number' && Number.isFinite(exp.best_score)) {
+        return { key: 'campaign_v1_best', badge: 'campaign_v1', tone: 'proxy', groupTitle: 'campaign_v1 评测分', hint: '仅组内互比', comparable: true, order: 20 }
+      }
       if (hasLb) {
         return { key: 'lb_only', badge: '仅LB/无CV', tone: 'none', groupTitle: '仅官方 LB（无 CV）', hint: '以 LB 为准', comparable: true, order: 80 }
       }
@@ -5559,6 +5569,816 @@
     `
   }
 
+  // ===== v1.2.0 Live Campaigns (campaign_v1 Search Tree Hero Cards) =====
+
+  const CAMPAIGN_DIRECTION_FALLBACK = {
+    'santa-2026': 'lower',
+    'google-verifiable-quantum-circuit-compilation': 'lower',
+    'squares-in-squares': 'lower',
+    'name-that-llm': 'higher',
+    'generalist-gaming-agent': 'higher'
+  }
+
+  const CAMPAIGN_COMP_SHORT_NAMES = {
+    'santa-2026': 'Santa 2026',
+    'name-that-llm': 'Name That LLM',
+    'google-verifiable-quantum-circuit-compilation': 'Quantum Circuit',
+    'generalist-gaming-agent': 'Gaming Agent',
+    'squares-in-squares': 'Squares in Squares'
+  }
+
+  function resolveCampaignDirection(exp, comp) {
+    const expDir = normalizeScoreDirection(exp && exp.direction)
+    if (expDir) return expDir
+    const compDir = normalizeScoreDirection(comp && comp.direction)
+    if (compDir) return compDir
+    const slug = String((exp && (exp.competition_slug || exp.competition)) || (comp && comp.slug) || '')
+      .trim()
+      .toLowerCase()
+    if (slug && CAMPAIGN_DIRECTION_FALLBACK[slug]) return CAMPAIGN_DIRECTION_FALLBACK[slug]
+    return 'higher'
+  }
+
+  function formatCampaignCompShort(exp, comp) {
+    const slug = String((exp && (exp.competition_slug || exp.competition)) || (comp && comp.slug) || '')
+      .trim()
+      .toLowerCase()
+    if (slug && CAMPAIGN_COMP_SHORT_NAMES[slug]) return CAMPAIGN_COMP_SHORT_NAMES[slug]
+    const rawTitle = (comp && comp.title) || (exp && exp.competition_title) || slug || ''
+    const cleaned = String(rawTitle).split(/\s+[-–—]\s+/)[0].trim()
+    return clipCompactText(cleaned || slug, 20)
+  }
+
+  function formatCampaignScore(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+    const abs = Math.abs(value)
+    if (abs >= 1000 && Math.abs(value - Math.round(value)) < 1e-6) {
+      return Math.round(value).toLocaleString('en-US')
+    }
+    if (abs >= 100) return Number(value.toFixed(2)).toString()
+    if (abs >= 1) return Number(value.toFixed(4)).toString()
+    if (abs === 0) return '0'
+    if (abs < 0.001) return value.toFixed(5)
+    return value.toFixed(4)
+  }
+
+  function formatCampaignDeltaNumber(rawDiff) {
+    const sign = rawDiff > 0 ? '+' : rawDiff < 0 ? '-' : ''
+    const abs = Math.abs(rawDiff)
+    if (abs >= 1000 && Math.abs(abs - Math.round(abs)) < 1e-6) {
+      return `${sign}${Math.round(abs).toLocaleString('en-US')}`
+    }
+    if (abs >= 10 && Math.abs(abs - Math.round(abs)) < 1e-6) {
+      return `${sign}${Math.round(abs)}`
+    }
+    if (abs >= 1 && Math.abs(abs - Math.round(abs)) < 1e-6) {
+      return `${sign}${Math.round(abs)}`
+    }
+    if (abs >= 10) return `${sign}${Number(abs.toFixed(2)).toString()}`
+    if (abs >= 1) return `${sign}${Number(abs.toFixed(3)).toString()}`
+    if (abs >= 0.0001) return `${sign}${abs.toFixed(4)}`
+    return `${sign}${abs.toExponential(1)}`
+  }
+
+  function computeCampaignNetGain(bestScore, baselineScore, direction) {
+    if (
+      typeof bestScore !== 'number' ||
+      !Number.isFinite(bestScore) ||
+      typeof baselineScore !== 'number' ||
+      !Number.isFinite(baselineScore)
+    ) {
+      return { kind: 'none', text: '', arrow: '', rawDiff: null }
+    }
+    const rawDiff = bestScore - baselineScore
+    if (Math.abs(rawDiff) <= 1e-12) {
+      return { kind: 'flat', text: '= baseline', arrow: '=', rawDiff: 0 }
+    }
+    const lowerIsBetter = direction === 'lower' || direction === 'minimize'
+    const improved = lowerIsBetter ? rawDiff < 0 : rawDiff > 0
+    const arrow = rawDiff > 0 ? '↑' : '↓'
+    return {
+      kind: improved ? 'gain' : 'loss',
+      arrow,
+      rawDiff,
+      text: `${arrow} ${formatCampaignDeltaNumber(rawDiff)} vs baseline`
+    }
+  }
+
+  function formatDurationCompact(seconds) {
+    if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '—'
+    const s = Math.round(seconds)
+    if (s < 60) return `${s}s`
+    const totalMin = Math.floor(s / 60)
+    if (totalMin < 60) return `${totalMin}m`
+    const h = Math.floor(totalMin / 60)
+    const m = totalMin % 60
+    return m > 0 ? `${h}h${String(m).padStart(2, '0')}m` : `${h}h`
+  }
+
+  function formatCompactTokens(tokens) {
+    if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return '—'
+    if (tokens >= 1e9) return `${(tokens / 1e9).toFixed(2)}B`
+    if (tokens >= 1e6) return `${(tokens / 1e6).toFixed(1)}M`
+    if (tokens >= 1e3) return `${(tokens / 1e3).toFixed(1)}K`
+    return `${Math.round(tokens)}`
+  }
+
+  function clampPctInt(pct) {
+    if (typeof pct !== 'number' || !Number.isFinite(pct)) return 0
+    return Math.max(0, Math.min(100, Math.round(pct)))
+  }
+
+  function resolveCampaignTokenSummary(tokens) {
+    if (!tokens || typeof tokens !== 'object') return null
+    const fin = (v) => typeof v === 'number' && Number.isFinite(v)
+    const hasLegCounts = fin(tokens.leg_paid_tokens) || fin(tokens.leg_free_tokens)
+    const hasLegPct = fin(tokens.leg_free_share_pct)
+    const hasTotCounts = fin(tokens.paid_tokens) || fin(tokens.free_tokens) || fin(tokens.total_tokens)
+    const hasTotPct = fin(tokens.free_share_pct)
+    if (!hasLegCounts && !hasLegPct && !hasTotCounts && !hasTotPct) return null
+
+    const useLeg = hasLegCounts || hasLegPct
+    const hasCounts = useLeg ? hasLegCounts : hasTotCounts
+    const paidTokens = useLeg
+      ? fin(tokens.leg_paid_tokens)
+        ? tokens.leg_paid_tokens
+        : 0
+      : fin(tokens.paid_tokens)
+        ? tokens.paid_tokens
+        : 0
+    const freeTokens = useLeg
+      ? fin(tokens.leg_free_tokens)
+        ? tokens.leg_free_tokens
+        : 0
+      : fin(tokens.free_tokens)
+        ? tokens.free_tokens
+        : 0
+    const totalTokens = hasCounts
+      ? useLeg
+        ? paidTokens + freeTokens
+        : fin(tokens.total_tokens)
+          ? tokens.total_tokens
+          : paidTokens + freeTokens
+      : null
+    const rawPct = useLeg
+      ? hasLegPct
+        ? tokens.leg_free_share_pct
+        : totalTokens && totalTokens > 0
+          ? (freeTokens / totalTokens) * 100
+          : 0
+      : hasTotPct
+        ? tokens.free_share_pct
+        : totalTokens && totalTokens > 0
+          ? (freeTokens / totalTokens) * 100
+          : 0
+    const freeSharePct = Math.max(0, Math.min(100, rawPct))
+    const hasBar = (totalTokens !== null && totalTokens > 0) || freeSharePct > 0 || hasLegPct || hasTotPct
+    const freePctInt = hasBar ? clampPctInt(freeSharePct) : 0
+    const paidPctInt = hasBar ? Math.max(0, 100 - freePctInt) : 0
+    return {
+      scope: useLeg ? 'leg' : 'total',
+      scopeLabel: useLeg ? '本轮' : '累计',
+      hasCounts,
+      paidTokens: hasCounts ? paidTokens : null,
+      freeTokens: hasCounts ? freeTokens : null,
+      totalTokens,
+      freeSharePct,
+      freePctInt,
+      paidPctInt,
+      paidCalls: useLeg
+        ? fin(tokens.leg_paid_calls)
+          ? tokens.leg_paid_calls
+          : null
+        : fin(tokens.paid_calls)
+          ? tokens.paid_calls
+          : null,
+      freeCalls: useLeg
+        ? fin(tokens.leg_free_calls)
+          ? tokens.leg_free_calls
+          : null
+        : fin(tokens.free_calls)
+          ? tokens.free_calls
+          : null,
+      incomplete: Boolean(tokens.accounting_incomplete),
+      source: tokens.source || null
+    }
+  }
+
+  function renderCampaignSparklineSvg(recentEvals, direction, sparkIdx) {
+    const scored = Array.isArray(recentEvals)
+      ? recentEvals.filter((e) => e && typeof e.score === 'number' && Number.isFinite(e.score))
+      : []
+    const W = 92
+    const H = 34
+    const padX = 5
+    const padT = 5
+    const padB = 5
+    const lowerIsBetter = direction === 'lower' || direction === 'minimize'
+    const orient = (s) => (lowerIsBetter ? -s : s)
+
+    if (scored.length === 0) {
+      return `
+        <div class="krb-camp-spark-wrap is-empty" title="暂无已评分评测点">
+          <svg class="krb-camp-spark is-flat" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="暂无评测折线">
+            <line class="krb-camp-spark-base" x1="${padX}" y1="${(H / 2).toFixed(1)}" x2="${W - padX}" y2="${(H / 2).toFixed(1)}" />
+          </svg>
+          <span class="krb-camp-spark-empty-lbl">待评测</span>
+        </div>
+      `
+    }
+
+    if (scored.length === 1) {
+      const only = scored[0]
+      const cx = (W / 2).toFixed(1)
+      const cy = (H / 2).toFixed(1)
+      return `
+        <div class="krb-camp-spark-wrap" title="单次已评测: ${escapeHtml(formatCampaignScore(only.score))}">
+          <svg class="krb-camp-spark is-flat" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="单次评测点">
+            <line class="krb-camp-spark-base" x1="${padX}" y1="${cy}" x2="${W - padX}" y2="${cy}" />
+            <circle class="krb-camp-spark-glow" cx="${cx}" cy="${cy}" r="4.5" />
+            <circle class="krb-camp-spark-end" cx="${cx}" cy="${cy}" r="2.4" />
+          </svg>
+        </div>
+      `
+    }
+
+    const oriented = scored.map((p) => orient(p.score))
+    const minO = Math.min(...oriented)
+    const maxO = Math.max(...oriented)
+    const span = maxO - minO
+    const plotW = W - padX * 2
+    const plotH = H - padT - padB
+
+    const coords = scored.map((pt, i) => {
+      const x = padX + (i / (scored.length - 1)) * plotW
+      const y =
+        span <= 1e-12
+          ? padT + plotH * 0.5
+          : padT + (1 - (oriented[i] - minO) / span) * plotH
+      return {
+        x: Number(x.toFixed(1)),
+        y: Number(y.toFixed(1)),
+        score: pt.score
+      }
+    })
+
+    const firstO = oriented[0]
+    const lastO = oriented[oriented.length - 1]
+    const trendCls =
+      lastO > firstO + 1e-12 ? 'is-gain' : lastO < firstO - 1e-12 ? 'is-loss' : 'is-flat'
+    const gradId = `krb-csg-${sparkIdx}`
+    const linePts = coords.map((c) => `${c.x},${c.y}`).join(' ')
+    const areaPath =
+      `M ${coords[0].x},${H - padB} ` +
+      coords.map((c) => `L ${c.x},${c.y}`).join(' ') +
+      ` L ${coords[coords.length - 1].x},${H - padB} Z`
+    const lastPt = coords[coords.length - 1]
+    const dirNote = lowerIsBetter ? '越低越好，向上=改进' : '越高越好'
+    const tip = `${formatCampaignScore(scored[0].score)} → ${formatCampaignScore(scored[scored.length - 1].score)} (${scored.length} 次已评 · ${dirNote})`
+
+    return `
+      <div class="krb-camp-spark-wrap" title="${escapeHtml(tip)}">
+        <svg class="krb-camp-spark ${trendCls}" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeHtml(tip)}">
+          <defs>
+            <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="currentColor" stop-opacity="0.28" />
+              <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <path class="krb-camp-spark-area" d="${areaPath}" fill="url(#${gradId})" />
+          <polyline class="krb-camp-spark-line" points="${linePts}" />
+          ${coords
+            .slice(0, -1)
+            .map((c) => `<circle class="krb-camp-spark-pt" cx="${c.x}" cy="${c.y}" r="1.4" />`)
+            .join('')}
+          <circle class="krb-camp-spark-glow" cx="${lastPt.x}" cy="${lastPt.y}" r="4.5" />
+          <circle class="krb-camp-spark-end" cx="${lastPt.x}" cy="${lastPt.y}" r="2.3" />
+        </svg>
+      </div>
+    `
+  }
+
+  function renderCampaignBucketPill(label, bucket, extraCls) {
+    if (!bucket || typeof bucket !== 'object') return ''
+    const segs = []
+    const addSeg = (cls, count, title) => {
+      if (typeof count === 'number' && count > 0) {
+        segs.push(
+          `<span class="krb-camp-bseg is-${cls}" title="${escapeHtml(title)}"><span class="krb-bdot is-${cls}"></span><span class="mono">${count}</span></span>`
+        )
+      }
+    }
+    addSeg('running', bucket.running, `运行中 ${bucket.running}`)
+    addSeg('ok', bucket.ok, `成功 ${bucket.ok}`)
+    addSeg('fail', bucket.fail, `失败 ${bucket.fail}`)
+    addSeg('pruned', bucket.pruned, `剪枝 ${bucket.pruned}`)
+    addSeg('max-turns', bucket.max_turns, `达上限 ${bucket.max_turns}`)
+    const inner = segs.length > 0 ? segs.join('') : '<span class="krb-camp-bzero mono">0</span>'
+    return `<span class="krb-camp-bucket ${extraCls}"><span class="krb-camp-blbl">${escapeHtml(label)}</span>${inner}</span>`
+  }
+
+  function formatEvalShortClock(iso) {
+    if (!iso || typeof iso !== 'string') return ''
+    const m = /T(\d{2}:\d{2})/.exec(iso)
+    return m ? m[1] : ''
+  }
+
+  function renderCampaignDrawer(exp, comp, tokenSummary) {
+    const tree = exp.campaign_tree || null
+    const tokens = exp.campaign_tokens || null
+    const alerts = Array.isArray(exp.alerts) ? exp.alerts : []
+
+    const renderBranchGroup = (title, bucket, toneCls) => {
+      const branches = bucket && Array.isArray(bucket.branches) ? bucket.branches : []
+      if (branches.length === 0 && (!bucket || !bucket.total)) return ''
+      const rowsHtml =
+        branches.length > 0
+          ? branches
+              .map((b) => {
+                const st = String(b.state || 'unknown').toLowerCase()
+                const stCls =
+                  st === 'running'
+                    ? 'is-running'
+                    : st === 'ok'
+                      ? 'is-ok'
+                      : st === 'fail'
+                        ? 'is-fail'
+                        : st === 'pruned'
+                          ? 'is-pruned'
+                          : 'is-max-turns'
+                const turnsText = typeof b.turns === 'number' && Number.isFinite(b.turns) ? `${b.turns}t` : '—'
+                const scoreText =
+                  typeof b.score === 'number' && Number.isFinite(b.score) ? formatCampaignScore(b.score) : '—'
+                return `
+                  <div class="krb-camp-br-row">
+                    <span class="krb-camp-br-id mono" title="${escapeHtml(b.id)}">${escapeHtml(b.id)}</span>
+                    <span class="krb-camp-br-state ${stCls}">${escapeHtml(st)}</span>
+                    <span class="krb-camp-br-turns mono">${escapeHtml(turnsText)}</span>
+                    <span class="krb-camp-br-score mono">${escapeHtml(scoreText)}</span>
+                  </div>
+                `
+              })
+              .join('')
+          : '<div class="krb-camp-drawer-empty">仅保留计数汇总（无单分支明细）</div>'
+      return `
+        <div class="krb-camp-br-group ${toneCls}">
+          <div class="krb-camp-br-ghead">
+            <span>${escapeHtml(title)}</span>
+            <span class="mono">${branches.length > 0 ? branches.length : (bucket && bucket.total) || 0} 分支</span>
+          </div>
+          <div class="krb-camp-br-list">${rowsHtml}</div>
+        </div>
+      `
+    }
+
+    const flagshipHtml = renderBranchGroup('旗舰分支', tree && tree.flagship, 'is-flagship')
+    const freeHtml = renderBranchGroup('免费 $0 分支', tree && tree.free, 'is-free')
+    const legacyFiltered =
+      tree && typeof tree.legacy_branches_filtered === 'number' && tree.legacy_branches_filtered > 0
+        ? tree.legacy_branches_filtered
+        : 0
+
+    const recentEvals = tree && Array.isArray(tree.recent_evals) ? tree.recent_evals : []
+    const evalsHtml =
+      recentEvals.length > 0
+        ? recentEvals
+            .slice()
+            .reverse()
+            .map((ev) => {
+              const stRaw = String(ev.status || 'UNKNOWN').toUpperCase()
+              const stCls = stRaw === 'SCORED' ? 'is-ok' : stRaw === 'REJECTED' ? 'is-fail' : 'is-dim'
+              const shortId = String(ev.eval_id || '').replace(/^eval_/, '').slice(0, 8)
+              const scoreText =
+                typeof ev.score === 'number' && Number.isFinite(ev.score)
+                  ? formatCampaignScore(ev.score)
+                  : '—'
+              const clock = formatEvalShortClock(ev.ts)
+              return `
+                <div class="krb-camp-ev-row">
+                  <span class="krb-camp-ev-id mono" title="${escapeHtml(ev.eval_id || '')}">${escapeHtml(shortId || '—')}</span>
+                  <span class="krb-camp-ev-st ${stCls}">${escapeHtml(stRaw)}</span>
+                  <span class="krb-camp-ev-score mono">${escapeHtml(scoreText)}</span>
+                  <span class="krb-camp-ev-ts mono">${escapeHtml(clock)}</span>
+                </div>
+              `
+            })
+            .join('')
+        : '<div class="krb-camp-drawer-empty">暂无评测轮次记录</div>'
+
+    const fin = (v) => typeof v === 'number' && Number.isFinite(v)
+    const tilde = tokens && tokens.accounting_incomplete ? '~' : ''
+    const hasLegRow =
+      tokens && (fin(tokens.leg_paid_tokens) || fin(tokens.leg_free_tokens) || fin(tokens.leg_free_share_pct))
+    const hasTotRow =
+      tokens && (fin(tokens.paid_tokens) || fin(tokens.free_tokens) || fin(tokens.total_tokens))
+    const legPaid = hasLegRow && fin(tokens.leg_paid_tokens) ? tokens.leg_paid_tokens : null
+    const legFree = hasLegRow && fin(tokens.leg_free_tokens) ? tokens.leg_free_tokens : null
+    const legPct = hasLegRow && fin(tokens.leg_free_share_pct) ? `${tokens.leg_free_share_pct.toFixed(1)}%` : '—'
+    const legPaidC = hasLegRow && fin(tokens.leg_paid_calls) ? `${tokens.leg_paid_calls}次` : ''
+    const legFreeC = hasLegRow && fin(tokens.leg_free_calls) ? `${tokens.leg_free_calls}次` : ''
+
+    const totPaid = hasTotRow && fin(tokens.paid_tokens) ? tokens.paid_tokens : null
+    const totFree = hasTotRow && fin(tokens.free_tokens) ? tokens.free_tokens : null
+    const totPct = hasTotRow && fin(tokens.free_share_pct) ? `${tokens.free_share_pct.toFixed(1)}%` : '—'
+    const totPaidC = hasTotRow && fin(tokens.paid_calls) ? `${tokens.paid_calls}次` : ''
+    const totFreeC = hasTotRow && fin(tokens.free_calls) ? `${tokens.free_calls}次` : ''
+
+    const tokCompareHtml = tokens
+      ? `
+        <div class="krb-camp-drawer-sec">
+          <div class="krb-camp-drawer-stitle">
+            <span>Token 与调用对比</span>
+            ${tokens.accounting_incomplete ? '<span class="krb-camp-incomp">~ 统计未完整</span>' : tokens.source ? `<span class="krb-camp-dmeta mono">${escapeHtml(tokens.source)}</span>` : ''}
+          </div>
+          <div class="krb-camp-tok-table">
+            <div class="krb-camp-tok-trow is-head">
+              <span>口径</span>
+              <span>付费</span>
+              <span>$0 免费</span>
+              <span>免费占比</span>
+            </div>
+            ${
+              hasLegRow
+                ? `
+              <div class="krb-camp-tok-trow">
+                <span class="krb-camp-tok-scope">本轮</span>
+                <span class="mono">${legPaid !== null ? `${tilde}${formatCompactTokens(legPaid)}` : '—'}${legPaidC ? `<em class="krb-camp-calls"> ${legPaidC}</em>` : ''}</span>
+                <span class="mono is-free-val">${legFree !== null ? `${tilde}${formatCompactTokens(legFree)}` : '—'}${legFreeC ? `<em class="krb-camp-calls"> ${legFreeC}</em>` : ''}</span>
+                <span class="mono is-free-val">${tilde}${legPct}</span>
+              </div>
+            `
+                : ''
+            }
+            ${
+              hasTotRow
+                ? `
+              <div class="krb-camp-tok-trow">
+                <span class="krb-camp-tok-scope">累计</span>
+                <span class="mono">${totPaid !== null ? `${tilde}${formatCompactTokens(totPaid)}` : '—'}${totPaidC ? `<em class="krb-camp-calls"> ${totPaidC}</em>` : ''}</span>
+                <span class="mono is-free-val">${totFree !== null ? `${tilde}${formatCompactTokens(totFree)}` : '—'}${totFreeC ? `<em class="krb-camp-calls"> ${totFreeC}</em>` : ''}</span>
+                <span class="mono is-free-val">${tilde}${totPct}</span>
+              </div>
+            `
+                : ''
+            }
+          </div>
+        </div>
+      `
+      : ''
+
+    const alertTone = exp.health === 'red' ? 'is-red' : 'is-yellow'
+    const alertsHtml =
+      alerts.length > 0
+        ? `
+        <div class="krb-camp-drawer-sec">
+          <div class="krb-camp-drawer-stitle"><span>健康告警 (${alerts.length})</span></div>
+          <div class="krb-camp-alert-list">
+            ${alerts.map((a) => `<span class="krb-camp-alert-pill ${alertTone} mono">⚠ ${escapeHtml(a)}</span>`).join('')}
+          </div>
+        </div>
+      `
+        : ''
+
+    const metaBits = []
+    if (exp.best_checkpoint_id) metaBits.push(`ckpt ${exp.best_checkpoint_id}`)
+    if (tree && tree.session_id) metaBits.push(tree.session_id)
+    if (exp.docker_short || exp.docker_image) metaBits.push(exp.docker_short || formatDockerShortTag(exp.docker_image) || '')
+
+    return `
+      <div class="krb-camp-drawer" data-morph-key="live-camp-drawer:${escapeHtml(exp.id)}">
+        ${
+          flagshipHtml || freeHtml
+            ? `
+          <div class="krb-camp-drawer-sec">
+            <div class="krb-camp-drawer-stitle">
+              <span>搜索树分支明细</span>
+              ${tree && tree.leg_attribution ? `<span class="krb-camp-dmeta mono">leg:${escapeHtml(tree.leg_attribution)}</span>` : ''}
+            </div>
+            <div class="krb-camp-br-grid">${flagshipHtml}${freeHtml}</div>
+            ${legacyFiltered > 0 ? `<div class="krb-camp-legacy-note">已过滤 ${legacyFiltered} 条历史 leg 旧分支</div>` : ''}
+          </div>
+        `
+            : ''
+        }
+        <div class="krb-camp-drawer-sec">
+          <div class="krb-camp-drawer-stitle">
+            <span>最近评测轮次</span>
+            <span class="krb-camp-dmeta mono">${recentEvals.length} 条</span>
+          </div>
+          <div class="krb-camp-ev-list">${evalsHtml}</div>
+        </div>
+        ${tokCompareHtml}
+        ${alertsHtml}
+        ${metaBits.filter(Boolean).length > 0 ? `<div class="krb-camp-drawer-foot mono">${escapeHtml(metaBits.filter(Boolean).join(' · '))}</div>` : ''}
+      </div>
+    `
+  }
+
+  function renderLiveCampaignCard(exp, comp, isOpen, sparkIdx) {
+    const campKey = exp.id || exp.run_id || `camp-${sparkIdx}`
+    const runId = exp.run_id || exp.title || exp.id
+    const compShort = formatCampaignCompShort(exp, comp)
+    const dir = resolveCampaignDirection(exp, comp)
+    const health = exp.health === 'green' || exp.health === 'yellow' || exp.health === 'red' ? exp.health : 'green'
+    const bestScore =
+      typeof exp.best_score === 'number' && Number.isFinite(exp.best_score)
+        ? exp.best_score
+        : typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
+          ? exp.cv_score
+          : null
+    const baselineScore =
+      typeof exp.baseline_score === 'number' && Number.isFinite(exp.baseline_score)
+        ? exp.baseline_score
+        : null
+    const bestText = formatCampaignScore(bestScore)
+    const gain = computeCampaignNetGain(bestScore, baselineScore, dir)
+    const gainHtml =
+      gain.kind !== 'none'
+        ? `<span class="krb-camp-gain is-${gain.kind} mono">${escapeHtml(gain.text)}</span>`
+        : ''
+
+    const evalBits = []
+    if (typeof exp.n_evals === 'number' && Number.isFinite(exp.n_evals)) evalBits.push(`${exp.n_evals} 评测`)
+    if (typeof exp.n_promoted === 'number' && Number.isFinite(exp.n_promoted)) evalBits.push(`${exp.n_promoted} 晋级`)
+    if (baselineScore !== null) evalBits.push(`baseline ${formatCampaignScore(baselineScore)}`)
+    const evalMetaText = evalBits.join(' · ') || '等待首轮评测'
+
+    const tree = exp.campaign_tree || null
+    const sparkHtml = renderCampaignSparklineSvg(tree && tree.recent_evals, dir, sparkIdx)
+
+    // Budget progress bar (zero inline style: quantized .w-0..w-100; determinate only when both uptime & remaining exist)
+    const hasUptime = typeof exp.uptime_s === 'number' && Number.isFinite(exp.uptime_s) && exp.uptime_s >= 0
+    const hasRem = typeof exp.remaining_s === 'number' && Number.isFinite(exp.remaining_s) && exp.remaining_s >= 0
+    const hasDeterminateBudget = hasUptime && hasRem && exp.uptime_s + exp.remaining_s > 0
+    const budgetPct = hasDeterminateBudget ? clampPctInt((exp.uptime_s / (exp.uptime_s + exp.remaining_s)) * 100) : 0
+    const budgetLabel =
+      hasUptime && hasRem
+        ? `已跑 ${formatDurationCompact(exp.uptime_s)} · 余 ${formatDurationCompact(exp.remaining_s)}`
+        : hasUptime
+          ? `已跑 ${formatDurationCompact(exp.uptime_s)} · 余未知`
+          : '时长未知'
+
+    // Search tree layer capsules + alerts
+    const orchDisplay =
+      (tree && tree.orchestrator_display) ||
+      (tree && tree.orchestrator_model
+        ? tree.thinking_level
+          ? `${tree.orchestrator_model} (${tree.thinking_level})`
+          : tree.orchestrator_model
+        : null) ||
+      exp.brain_model ||
+      ''
+    const flagshipPill = renderCampaignBucketPill('旗舰', tree && tree.flagship, 'is-flagship')
+    const freePill = renderCampaignBucketPill('免费 $0', tree && tree.free, 'is-free')
+    const alerts = Array.isArray(exp.alerts) ? exp.alerts : []
+    const alertTone = health === 'red' ? 'is-red' : 'is-yellow'
+    const visibleAlerts = alerts.slice(0, 1)
+    const extraAlerts = alerts.length > 1 ? alerts.length - 1 : 0
+    const alertsInlineHtml = visibleAlerts
+      .map((a) => `<span class="krb-camp-alert-pill ${alertTone} mono" title="${escapeHtml(alerts.join(', '))}">⚠ ${escapeHtml(a)}${extraAlerts > 0 ? ` +${extraAlerts}` : ''}</span>`)
+      .join('')
+
+    // Paid vs $0 Free token bar (leg priority, fallback cumulative)
+    const tokenSummary = resolveCampaignTokenSummary(exp.campaign_tokens)
+    let tokenBlockHtml = ''
+    if (tokenSummary) {
+      const tilde = tokenSummary.incomplete ? '~' : ''
+      const pctText = `${tilde}${tokenSummary.freeSharePct.toFixed(1)}%`
+      const numsText = tokenSummary.hasCounts
+        ? `${tilde}${formatCompactTokens(tokenSummary.freeTokens)} / ${tilde}${formatCompactTokens(tokenSummary.totalTokens)}`
+        : '明细未知'
+      const tokTip = tokenSummary.hasCounts
+        ? `${tokenSummary.scopeLabel} 付费 ${tilde}${formatCompactTokens(tokenSummary.paidTokens)} · $0 免费 ${tilde}${formatCompactTokens(tokenSummary.freeTokens)} (${pctText})`
+        : `${tokenSummary.scopeLabel} $0 免费占比 ${pctText}（Token 明细未上报）`
+      tokenBlockHtml = `
+        <div class="krb-camp-tok-block">
+          <div class="krb-camp-tok-track" title="${escapeHtml(tokTip)}">
+            <span class="krb-camp-tok-paid w-${tokenSummary.paidPctInt}"></span>
+            <span class="krb-camp-tok-free w-${tokenSummary.freePctInt}"></span>
+          </div>
+          <div class="krb-camp-tok-legend">
+            <span class="krb-camp-tok-share">
+              <span class="krb-tok-swatch is-free"></span>
+              <span>${escapeHtml(tokenSummary.scopeLabel)} $0 免费 <strong class="mono">${escapeHtml(pctText)}</strong></span>
+            </span>
+            <span class="krb-camp-tok-nums mono">${escapeHtml(numsText)}</span>
+          </div>
+        </div>
+      `
+    }
+
+    const gpuLabel = exp.gpu_label || ''
+    const fullSha = exp.snapshot_sha || exp.code_sha || ''
+    const shaShort = fullSha.length > 7 && /^[0-9a-f]+$/i.test(fullSha) ? fullSha.slice(0, 7) : fullSha
+
+    return `
+      <article class="krb-camp-card is-health-${health}${isOpen ? ' is-open' : ''}" data-morph-key="live-camp:${escapeHtml(campKey)}">
+        <div
+          class="krb-camp-summary"
+          role="button"
+          tabindex="0"
+          data-action="toggle-campaign"
+          data-campaign-id="${escapeHtml(campKey)}"
+          aria-expanded="${isOpen ? 'true' : 'false'}"
+        >
+          <div class="krb-camp-head">
+            <div class="krb-camp-head-l">
+              <span class="krb-camp-dot is-${health}" title="健康状态: ${escapeHtml(health)}"></span>
+              <span class="krb-camp-run mono" title="${escapeHtml(runId)}">${escapeHtml(runId)}</span>
+              <span class="krb-camp-comp" title="${escapeHtml((comp && comp.title) || exp.competition)}">${escapeHtml(compShort)}</span>
+            </div>
+            <div class="krb-camp-head-r">
+              ${gpuLabel ? `<span class="krb-camp-pill is-gpu mono" title="${escapeHtml(gpuLabel)}">${escapeHtml(gpuLabel)}</span>` : ''}
+              ${shaShort ? `<span class="krb-camp-pill is-sha mono" title="${escapeHtml(fullSha)}">${escapeHtml(shaShort)}</span>` : ''}
+              <span class="krb-camp-chev" aria-hidden="true">${isOpen ? '▾' : '▸'}</span>
+            </div>
+          </div>
+
+          <div class="krb-camp-hero">
+            <div class="krb-camp-score-col">
+              <div class="krb-camp-score-line">
+                <span class="krb-camp-score mono">${escapeHtml(bestText)}</span>
+                ${gainHtml}
+              </div>
+              <div class="krb-camp-eval-meta mono">${escapeHtml(evalMetaText)}</div>
+            </div>
+            <div class="krb-camp-spark-col">${sparkHtml}</div>
+          </div>
+
+          <div class="krb-camp-budget-row">
+            <div class="krb-camp-budget-track${hasDeterminateBudget ? '' : ' is-indeterminate'}">
+              <span class="krb-camp-budget-fill w-${budgetPct}"></span>
+            </div>
+            <span class="krb-camp-budget-lbl mono">${escapeHtml(budgetLabel)}</span>
+          </div>
+
+          <div class="krb-camp-tree-row">
+            ${orchDisplay ? `<span class="krb-camp-orch mono" title="总控模型">${escapeHtml(orchDisplay)}</span>` : ''}
+            ${flagshipPill}
+            ${freePill}
+            ${alertsInlineHtml}
+          </div>
+
+          ${tokenBlockHtml}
+        </div>
+        ${isOpen ? renderCampaignDrawer(exp, comp, tokenSummary) : ''}
+      </article>
+    `
+  }
+
+  function renderLiveCampaignsSection(liveCampaigns, compBySlug, openCampaignIds) {
+    if (!Array.isArray(liveCampaigns) || liveCampaigns.length === 0) return ''
+    const openMap = openCampaignIds && typeof openCampaignIds === 'object' ? openCampaignIds : {}
+    const cardsHtml = liveCampaigns
+      .map((exp, idx) => {
+        const comp = compBySlug.get(exp.competition) || null
+        const key = exp.id || exp.run_id || `camp-${idx}`
+        return renderLiveCampaignCard(exp, comp, Boolean(openMap[key]), idx)
+      })
+      .join('')
+    return `
+      <section class="krb-camp-live-sec" data-morph-key="live-campaigns-sec">
+        <div class="krb-camp-sec-head">
+          <span class="krb-camp-sec-title">
+            <span class="krb-camp-live-pulse" aria-hidden="true"></span>
+            <span>在跑实战</span>
+          </span>
+          <span class="krb-camp-sec-sub mono">${liveCampaigns.length} LIVE · campaign_v1</span>
+        </div>
+        <div class="krb-camp-grid">${cardsHtml}</div>
+      </section>
+    `
+  }
+
+  function extractCampaignRunIdFromDocker(d) {
+    if (d && d.run_id) return String(d.run_id)
+    const name = String((d && (d.containerName || d.container_name)) || '')
+    const m = /^rsi-camp-(.+?)-[0-9a-f]{6,12}-r\d+$/i.exec(name)
+    return m ? m[1] : clipCompactText(name.replace(/^rsi-camp-/i, ''), 16)
+  }
+
+  function isCampaignDockerRecord(d) {
+    const name = String((d && (d.containerName || d.container_name)) || '').toLowerCase()
+    return name.startsWith('rsi-camp-') || (d && d.engine === 'campaign_v1')
+  }
+
+  function resolveResultsLiveCampaignPillData(snap, expSnap) {
+    const snapTs = snap && typeof snap.collectedAt === 'number' ? snap.collectedAt : 0
+    const expTs = expSnap && typeof expSnap.collectedAt === 'number' ? expSnap.collectedAt : 0
+    const snapDockerAvail = isOptimizationRsiDockerAvailable(snap && snap.optimization)
+    const snapDockers = getOptimizationRsiDockerContainers(snap && snap.optimization).filter(isCampaignDockerRecord)
+    const expIsFresh = Boolean(expSnap && !expSnap.stale && (expTs >= snapTs - 60000 || !snapDockerAvail))
+
+    if (expSnap && expIsFresh) {
+      const liveExps = Array.isArray(expSnap.experiments)
+        ? expSnap.experiments.filter((e) => isRunningCampaignV1Exp(e))
+        : []
+      if (liveExps.length > 0) {
+        let worst = 'green'
+        for (const e of liveExps) {
+          if (e.health === 'red') {
+            worst = 'red'
+            break
+          }
+          if (e.health === 'yellow') worst = 'yellow'
+        }
+        return {
+          count: liveExps.length,
+          runIds: liveExps.map((e) => e.run_id || e.title || e.id).slice(0, 3),
+          health: worst
+        }
+      }
+      const expDockers = Array.isArray(expSnap.liveDockerContainers)
+        ? expSnap.liveDockerContainers.filter(isCampaignDockerRecord)
+        : []
+      if (expDockers.length > 0) {
+        return {
+          count: expDockers.length,
+          runIds: expDockers.map(extractCampaignRunIdFromDocker).filter(Boolean).slice(0, 3),
+          health: 'green'
+        }
+      }
+      if (expSnap.liveDockerAvailable) return null
+    }
+
+    if (snapDockerAvail) {
+      if (snapDockers.length === 0) return null
+      const runIds = snapDockers.map(extractCampaignRunIdFromDocker).filter(Boolean)
+      let worst = 'green'
+      if (expSnap && Array.isArray(expSnap.experiments)) {
+        const byRunId = new Map()
+        for (const e of expSnap.experiments) {
+          if (e && e.run_id) byRunId.set(e.run_id, e)
+        }
+        for (const rid of runIds) {
+          const match = byRunId.get(rid)
+          if (match && match.health === 'red') {
+            worst = 'red'
+            break
+          }
+          if (match && match.health === 'yellow') worst = 'yellow'
+        }
+      }
+      return {
+        count: snapDockers.length,
+        runIds: runIds.slice(0, 3),
+        health: worst
+      }
+    }
+
+    // Final fallback when snap Docker probe is unavailable: check expSnap even if stale
+    if (expSnap) {
+      const liveExps = Array.isArray(expSnap.experiments)
+        ? expSnap.experiments.filter((e) => isRunningCampaignV1Exp(e))
+        : []
+      if (liveExps.length > 0) {
+        return {
+          count: liveExps.length,
+          runIds: liveExps.map((e) => e.run_id || e.title || e.id).slice(0, 3),
+          health: liveExps.some((e) => e.health === 'red')
+            ? 'red'
+            : liveExps.some((e) => e.health === 'yellow')
+              ? 'yellow'
+              : 'green'
+        }
+      }
+      const expDockers = Array.isArray(expSnap.liveDockerContainers)
+        ? expSnap.liveDockerContainers.filter(isCampaignDockerRecord)
+        : []
+      if (expDockers.length > 0) {
+        return {
+          count: expDockers.length,
+          runIds: expDockers.map(extractCampaignRunIdFromDocker).filter(Boolean).slice(0, 3),
+          health: 'green'
+        }
+      }
+    }
+    return null
+  }
+
+  function renderResultsLiveCampaignPill(snap, expSnap) {
+    const info = resolveResultsLiveCampaignPillData(snap, expSnap)
+    if (!info || info.count <= 0) return ''
+    const runsLabel = info.runIds.length > 0 ? info.runIds.join(' · ') : `${info.count} 场实战`
+    const moreText = info.count > info.runIds.length ? ` +${info.count - info.runIds.length}` : ''
+    return `
+      <button
+        type="button"
+        class="krb-live-camp-pill-bar"
+        data-action="jump-live-campaigns"
+        data-morph-key="results-live-camp-pill"
+        title="切换到实验过程查看 campaign_v1 实时搜索树"
+      >
+        <span class="krb-live-camp-pill-l">
+          <span class="krb-camp-dot is-${info.health}"></span>
+          <span class="krb-live-camp-pill-tag">在跑实战</span>
+          <span class="krb-live-camp-pill-runs mono">${escapeHtml(runsLabel + moreText)}</span>
+        </span>
+        <span class="krb-live-camp-pill-cta">搜索树 ↗</span>
+      </button>
+    `
+  }
+
   // ===== Tab 2: Experiments Board Renderer (Plan C CV Auto-Grouping & Empty-Hide) =====
 
   function formatExpDeltaText(exp, comp) {
@@ -5637,6 +6457,29 @@
     const scoreChips = []
     if (typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)) {
       scoreChips.push(`本地 CV: ${formatCompactScore(exp.cv_score)}`)
+    }
+    if (
+      exp.engine === 'campaign_v1' &&
+      !(typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)) &&
+      typeof exp.best_score === 'number' &&
+      Number.isFinite(exp.best_score)
+    ) {
+      scoreChips.push(`最优分: ${formatCampaignScore(exp.best_score)}`)
+    }
+    if (exp.engine === 'campaign_v1' && typeof exp.baseline_score === 'number' && Number.isFinite(exp.baseline_score)) {
+      scoreChips.push(`baseline: ${formatCampaignScore(exp.baseline_score)}`)
+    }
+    if (exp.engine === 'campaign_v1' && typeof exp.n_evals === 'number' && Number.isFinite(exp.n_evals)) {
+      const prom = typeof exp.n_promoted === 'number' && Number.isFinite(exp.n_promoted) ? exp.n_promoted : 0
+      scoreChips.push(`评测 ${exp.n_evals} · 晋级 ${prom}`)
+    }
+    if (exp.engine === 'campaign_v1' && exp.campaign_tokens) {
+      const tokSum = resolveCampaignTokenSummary(exp.campaign_tokens)
+      if (tokSum) {
+        const tilde = tokSum.incomplete ? '~' : ''
+        const totalPart = tokSum.hasCounts ? ` (${tilde}${formatCompactTokens(tokSum.totalTokens)})` : ''
+        scoreChips.push(`${tokSum.scopeLabel} $0 免费 ${tilde}${tokSum.freeSharePct.toFixed(1)}%${totalPart}`)
+      }
     }
     if (typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)) {
       scoreChips.push(`公榜: ${formatCompactScore(exp.public_score)}${exp.public_rank ? ` (#${exp.public_rank})` : ''}`)
@@ -5733,10 +6576,13 @@
       exp.title ||
       exp.run_id ||
       exp.id
-    const cvText =
+    const effCvScore =
       typeof exp.cv_score === 'number' && Number.isFinite(exp.cv_score)
-        ? formatCompactScore(exp.cv_score)
-        : '—'
+        ? exp.cv_score
+        : exp.engine === 'campaign_v1' && typeof exp.best_score === 'number' && Number.isFinite(exp.best_score)
+          ? exp.best_score
+          : null
+    const cvText = effCvScore !== null ? formatCompactScore(effCvScore) : '—'
     const pubText =
       typeof exp.public_score === 'number' && Number.isFinite(exp.public_score)
         ? formatCompactScore(exp.public_score)
@@ -5754,6 +6600,17 @@
     const subParts = []
     if (opts.showCompBadge) subParts.push(clipCompactText(compTitle, 22))
     if (exp.run_id) subParts.push(clipCompactText(exp.run_id, 18))
+    if (exp.engine === 'campaign_v1') {
+      if (typeof exp.n_evals === 'number' && Number.isFinite(exp.n_evals)) {
+        const prom = typeof exp.n_promoted === 'number' && Number.isFinite(exp.n_promoted) ? exp.n_promoted : 0
+        subParts.push(`${exp.n_evals}评/${prom}晋`)
+      }
+      const histTok = resolveCampaignTokenSummary(exp.campaign_tokens)
+      if (histTok) {
+        const tilde = histTok.incomplete ? '~' : ''
+        subParts.push(`$0:${tilde}${histTok.freeSharePct.toFixed(0)}%`)
+      }
+    }
     if (exp.account) subParts.push(formatAccountShortName(exp.account, 10))
     if (exp.timestamp) {
       const md = shortMonthDay(exp.timestamp)
@@ -5761,6 +6618,9 @@
     }
 
     const badgePieces = []
+    if (exp.engine === 'campaign_v1') {
+      badgePieces.push('<span class="krb-camp-engine-badge mono">campaign_v1</span>')
+    }
     if (opts.showRuntimeBadges) {
       badgePieces.push(
         renderRuntimeBadgesHtml(
@@ -6062,19 +6922,25 @@
       liveDockers,
       liveDockerAvail
     )
-    const visibleExps = filteredRes.visible
+    const allRunningCampaigns = filteredRes.visible.filter((e) => isRunningCampaignV1Exp(e))
+    const liveCampaignIdSet = new Set(allRunningCampaigns.map((e) => e.id))
+    const visibleExps = filteredRes.visible.filter((e) => !liveCampaignIdSet.has(e.id))
+    const openCampaignIds = (uiState && uiState.expandedCampaignIds) || {}
+    const liveCampaignsHtml = renderLiveCampaignsSection(allRunningCampaigns, compBySlug, openCampaignIds)
 
-    // For competition version scoreboard strips, keep all versions visible while a strategy chip is active
+    // For competition version scoreboard strips, exclude pinned running campaigns so clicking any
+    // historical chip always yields a visible group in the competition list below.
+    const historicalOnlyExps = (expSnap.experiments || []).filter((e) => !isRunningCampaignV1Exp(e))
     const stripBaseRes =
       expFilters.strategyVersion !== 'all'
         ? filterExperiments(
-            expSnap.experiments || [],
+            historicalOnlyExps,
             { ...expFilters, strategyVersion: 'all' },
             compBySlug,
             liveDockers,
             liveDockerAvail
           )
-        : filteredRes
+        : { visible: visibleExps }
     const stripExpsByComp = new Map()
     for (const e of stripBaseRes.visible) {
       const list = stripExpsByComp.get(e.competition)
@@ -6093,7 +6959,7 @@
           <span class="krb-sum-div">|</span>
           <span class="krb-sum-seg">⏳ <strong class="mono">${pendingCount}</strong>计分</span>
           <span class="krb-sum-div">|</span>
-          <span class="krb-sum-seg">🧪 <strong class="mono">${visibleExps.length}</strong>/${(expSnap.experiments || []).length}条</span>
+          <span class="krb-sum-seg">🧪 <strong class="mono">${visibleExps.length + allRunningCampaigns.length}</strong>/${(expSnap.experiments || []).length}条</span>
         </div>
         <div class="krb-exp-view-seg" role="tablist" aria-label="实验视图模式">
           <button type="button" class="krb-view-btn${expFilters.viewMode === 'grouped' ? ' is-active' : ''}" data-action="set-exp-view" data-view="grouped">按赛题</button>
@@ -6117,7 +6983,7 @@
     const activePillsHtml = renderExperimentsActivePills(expFilters, compBySlug, filteredRes.hiddenEmptyCount)
 
     let bodyHtml = ''
-    if (visibleExps.length === 0) {
+    if (visibleExps.length === 0 && allRunningCampaigns.length === 0) {
       bodyHtml = `
         <div class="krb-empty" data-morph-key="exp-empty">
           <div>${
@@ -6397,10 +7263,11 @@
       ${statusBarHtml}
       ${activePillsHtml}
       ${bannerHtml}
-      <main class="krb-list krb-exp-main-list" data-morph-key="exp-list">${bodyHtml}</main>
+      ${liveCampaignsHtml}
+      ${bodyHtml ? `<main class="krb-list krb-exp-main-list" data-morph-key="exp-list">${bodyHtml}</main>` : ''}
       <footer class="krb-footer" data-morph-key="exp-footer">
         <span>实验分片 · ${escapeHtml(kbBytes)}${expSnap.budget && expSnap.budget.truncated ? ' (已预算裁剪)' : ''}</span>
-        <span class="mono">Kaggle · RSI v1.1.0</span>
+        <span class="mono">Kaggle · RSI v1.2.0</span>
       </footer>
     `
   }
@@ -6598,18 +7465,20 @@
       unboundFooterOpen
     )
 
+    const liveCampPillHtml = renderResultsLiveCampaignPill(snap, expSnap)
     return `
       ${renderTopbar(snap, uiState, hasFilterDot, expBadgeCount)}
       ${renderFilterDrawer(snap, uiState, activeAccountId, defaultRes, accountRows)}
       ${renderKpiStrip(snap, kpi, activeAccountId, defaultRes, optIndex, optSummary, uiState, evaluated)}
       ${renderComputeDrawer(snap, optIndex, optSummary, uiState)}
+      ${liveCampPillHtml}
       ${activePillsHtml}
       ${bannerHtml}
       <main class="krb-list" data-morph-key="comp-list">${listSectionsHtml}</main>
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH 双分片 · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle · RSI v1.1.0</span>
+        <span class="mono">Kaggle · RSI v1.2.0</span>
       </footer>
     `
   }
@@ -6756,6 +7625,7 @@
       expGroupByRevision: 0,
       expFilterOpen: false,
       expandedExpId: null,
+      expandedCampaignIds: Object.create(null),
       openVerGroups: Object.create(null),
       closedSectionOpen: false,
       search: '',
@@ -7018,6 +7888,31 @@
             if (!state.snapshot) void fetchSnapshot(false)
             scheduleWatchdog((state.snapshot && state.snapshot.refreshIntervalSec) || 120)
           }
+        }
+        return
+      }
+
+      if (action === 'jump-live-campaigns') {
+        clearWatchdog()
+        const prevGroupBy = normalizeExpFilters(state.expFilters).groupBy
+        state.expFilters = {
+          ...DEFAULT_EXP_FILTERS,
+          groupBy: prevGroupBy
+        }
+        saveExpFilters(state.expFilters)
+        state.activeTab = 'experiments'
+        saveActiveTab('experiments')
+        render()
+        void fetchExperimentsSnapshot(false)
+        scheduleWatchdog((state.snapshot && state.snapshot.refreshIntervalSec) || 120)
+        return
+      }
+
+      if (action === 'toggle-campaign') {
+        const cid = target.getAttribute('data-campaign-id')
+        if (cid) {
+          state.expandedCampaignIds[cid] = !state.expandedCampaignIds[cid]
+          render()
         }
         return
       }
@@ -7344,6 +8239,17 @@
 
     root.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter' && ev.key !== ' ') return
+      const campTarget =
+        ev.target && ev.target.closest ? ev.target.closest('[data-action="toggle-campaign"]') : null
+      if (campTarget) {
+        const cid = campTarget.getAttribute('data-campaign-id')
+        if (cid) {
+          ev.preventDefault()
+          state.expandedCampaignIds[cid] = !state.expandedCampaignIds[cid]
+          render()
+        }
+        return
+      }
       const expTarget =
         ev.target && ev.target.closest ? ev.target.closest('[data-action="toggle-exp"]') : null
       if (expTarget) {
@@ -7535,6 +8441,15 @@
       groupExperimentsByCvScheme,
       filterExperiments,
       renderRankProgressSvg,
+      resolveCampaignDirection,
+      computeCampaignNetGain,
+      formatDurationCompact,
+      formatCompactTokens,
+      resolveCampaignTokenSummary,
+      renderCampaignSparklineSvg,
+      renderLiveCampaignCard,
+      renderLiveCampaignsSection,
+      renderResultsLiveCampaignPill,
       renderExperimentsTab,
       computeDeadlineInfo,
       compareWithSota,

@@ -10,6 +10,12 @@ import {
 } from './probe'
 import { matchCompetitionSlugFromText } from './scoring'
 import type {
+  CampaignBranchBucket,
+  CampaignBranchItem,
+  CampaignHealth,
+  CampaignRecentEval,
+  CampaignTokens,
+  CampaignTree,
   LiveDockerContainer,
   PluginSettings,
   RsiCompetition,
@@ -19,6 +25,7 @@ import type {
   RsiExperimentDetails,
   RsiExperimentRuntimeMeta,
   RsiExperimentsSnapshot,
+  RsiExperimentsSources,
   RsiExperimentZhSummary,
   RsiMedalCutoffsBoard,
   RsiMedalCutoffTier
@@ -206,8 +213,13 @@ export function normalizeRsiCompetition(raw: unknown): RsiCompetition | null {
   const r = raw as Record<string, unknown>
   const slug = cleanStr(r.slug, 128)
   if (!slug) return null
-  const dirRaw = String(r.direction || '').toLowerCase()
-  const direction = dirRaw === 'minimize' || dirRaw === 'lower' ? 'minimize' : 'maximize'
+  const dirRaw = String(r.direction || '').trim().toLowerCase()
+  const direction =
+    dirRaw === 'minimize' || dirRaw === 'lower'
+      ? 'minimize'
+      : dirRaw === 'maximize' || dirRaw === 'higher'
+        ? 'maximize'
+        : ''
 
   const mcRaw = r.medal_cutoffs && typeof r.medal_cutoffs === 'object' ? (r.medal_cutoffs as Record<string, unknown>) : null
   const pubCutoffs = mcRaw
@@ -353,6 +365,157 @@ function normalizeExperimentDetails(raw: unknown): RsiExperimentDetails | null {
   return out
 }
 
+function nonNegInt(raw: unknown): number | null {
+  const n = finiteNum(raw)
+  if (n === null || n < 0) return null
+  return Math.floor(n)
+}
+
+function normalizeCampaignHealth(raw: unknown): CampaignHealth | null {
+  if (typeof raw !== 'string') return null
+  const s = raw.trim().toLowerCase()
+  if (s === 'green' || s === 'yellow' || s === 'red') return s
+  return null
+}
+
+function normalizeCampaignBranchItem(raw: unknown): CampaignBranchItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const id = cleanStr(r.id, 64)
+  if (!id) return null
+  const state = (cleanStr(r.state, 24) || 'unknown').toLowerCase()
+  const out: CampaignBranchItem = { id, state }
+  const turns = nonNegInt(r.turns)
+  if (turns !== null) out.turns = turns
+  const score = finiteNum(r.score)
+  if (score !== null) out.score = score
+  else if (r.score === null) out.score = null
+  return out
+}
+
+function normalizeCampaignBranchBucket(raw: unknown, preserveAll = false): CampaignBranchBucket | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const bucket: CampaignBranchBucket = {
+    running: nonNegInt(r.running) ?? 0,
+    ok: nonNegInt(r.ok) ?? 0,
+    fail: nonNegInt(r.fail) ?? 0,
+    pruned: nonNegInt(r.pruned) ?? 0,
+    max_turns: nonNegInt(r.max_turns) ?? 0,
+    total: nonNegInt(r.total) ?? 0
+  }
+  if (Array.isArray(r.branches)) {
+    const branches: CampaignBranchItem[] = []
+    for (const item of r.branches) {
+      const b = normalizeCampaignBranchItem(item)
+      if (b) branches.push(b)
+      if (!preserveAll && branches.length >= 48) break
+    }
+    bucket.branches = branches
+  }
+  return bucket
+}
+
+function normalizeCampaignRecentEvals(raw: unknown, preserveAll = false): CampaignRecentEval[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: CampaignRecentEval[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const r = item as Record<string, unknown>
+    const eval_id = cleanStr(r.eval_id, 64)
+    if (!eval_id) continue
+    const score = finiteNum(r.score)
+    const status = cleanStr(r.status, 24) || 'UNKNOWN'
+    const rec: CampaignRecentEval = {
+      eval_id,
+      score: score !== null ? score : null,
+      status
+    }
+    const ts = cleanStr(r.ts, 40)
+    if (ts) rec.ts = ts
+    out.push(rec)
+    if (!preserveAll && out.length >= 32) break
+  }
+  return out
+}
+
+export function normalizeCampaignTree(raw: unknown, preserveAll = false): CampaignTree | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const out: CampaignTree = {}
+  const sessionId = cleanStr(r.session_id, 64)
+  if (sessionId) out.session_id = sessionId
+  const legStartedAt = cleanStr(r.leg_started_at, 40)
+  if (legStartedAt) out.leg_started_at = legStartedAt
+  const legAttribution = cleanStr(r.leg_attribution, 32)
+  if (legAttribution) out.leg_attribution = legAttribution
+  const orchModel = cleanStr(r.orchestrator_model, 64)
+  if (orchModel) out.orchestrator_model = orchModel
+  const thinking = cleanStr(r.thinking_level, 24)
+  if (thinking) out.thinking_level = thinking
+  const orchDisplay = cleanStr(r.orchestrator_display, 80)
+  if (orchDisplay) out.orchestrator_display = orchDisplay
+  const flagship = normalizeCampaignBranchBucket(r.flagship, preserveAll)
+  if (flagship) out.flagship = flagship
+  const free = normalizeCampaignBranchBucket(r.free, preserveAll)
+  if (free) out.free = free
+  const legacyFiltered = nonNegInt(r.legacy_branches_filtered)
+  if (legacyFiltered !== null) out.legacy_branches_filtered = legacyFiltered
+  const recentEvals = normalizeCampaignRecentEvals(r.recent_evals, preserveAll)
+  if (recentEvals !== undefined) out.recent_evals = recentEvals
+  return Object.keys(out).length > 0 ? out : null
+}
+
+export function normalizeCampaignTokens(raw: unknown): CampaignTokens | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const out: CampaignTokens = {}
+  const setInt = (key: keyof CampaignTokens, val: unknown) => {
+    const n = nonNegInt(val)
+    if (n !== null) (out as Record<string, unknown>)[key] = n
+  }
+  const setPct = (key: keyof CampaignTokens, val: unknown) => {
+    const n = finiteNum(val)
+    if (n !== null && n >= 0 && n <= 100) (out as Record<string, unknown>)[key] = n
+  }
+  setInt('paid_tokens', r.paid_tokens)
+  setInt('free_tokens', r.free_tokens)
+  setInt('total_tokens', r.total_tokens)
+  setPct('free_share_pct', r.free_share_pct)
+  setInt('paid_calls', r.paid_calls)
+  setInt('free_calls', r.free_calls)
+  setInt('total_calls', r.total_calls)
+  setInt('leg_paid_tokens', r.leg_paid_tokens)
+  setInt('leg_free_tokens', r.leg_free_tokens)
+  setPct('leg_free_share_pct', r.leg_free_share_pct)
+  setInt('leg_paid_calls', r.leg_paid_calls)
+  setInt('leg_free_calls', r.leg_free_calls)
+  if (typeof r.accounting_incomplete === 'boolean') {
+    out.accounting_incomplete = r.accounting_incomplete
+  }
+  const src = cleanStr(r.source, 48)
+  if (src) out.source = src
+  return Object.keys(out).length > 0 ? out : null
+}
+
+export function normalizeRsiSources(raw: unknown): RsiExperimentsSources | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const out: RsiExperimentsSources = {}
+  if (typeof r.docker_probe_available === 'boolean') {
+    out.docker_probe_available = r.docker_probe_available
+  }
+  if (typeof r.docker_inventory_complete === 'boolean') {
+    out.docker_inventory_complete = r.docker_inventory_complete
+  }
+  const scanned = nonNegInt(r.campaign_v1_scanned)
+  if (scanned !== null) out.campaign_v1_scanned = scanned
+  if (typeof r.truncated_by_byte_budget === 'boolean') {
+    out.truncated_by_byte_budget = r.truncated_by_byte_budget
+  }
+  return Object.keys(out).length > 0 ? out : null
+}
+
 
 const SHORT_GIT_SHA_RE = /^[0-9a-f]{7,12}$/i
 const FULL_GIT_SHA_RE = /^[0-9a-f]{40}$/i
@@ -365,6 +528,17 @@ export function sanitizeCodeSha(raw: unknown): string | null {
   if (SHORT_GIT_SHA_RE.test(trimmed)) return trimmed.toLowerCase()
   if (FULL_GIT_SHA_RE.test(trimmed)) return trimmed.slice(0, 7).toLowerCase()
   return null
+}
+
+const SNAPSHOT_SHA_RE = /^[0-9a-f]{7,40}$/i
+
+export function sanitizeSnapshotSha(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/^@/, '')
+  if (!trimmed) return null
+  if (/[\s_:]/.test(trimmed) || /sha256/i.test(trimmed)) return null
+  if (SNAPSHOT_SHA_RE.test(trimmed)) return trimmed.toLowerCase()
+  return cleanStr(trimmed, 48)
 }
 
 function isTruncatedToken(value: string): boolean {
@@ -691,6 +865,7 @@ export function resolveExperimentRuntimeMeta(
   // 3. code_sha: strict 7-12 hex or 40-char git SHA (truncated to 7), rejecting 64-char sha256 & artifact hashes
   const codeSha =
     sanitizeCodeSha(r.code_sha) ??
+    sanitizeCodeSha(r.snapshot_sha) ??
     sanitizeCodeSha(detailsObj?.commit_id) ??
     sanitizeCodeSha(r.commit_id)
 
@@ -800,6 +975,60 @@ export function normalizeRsiExperiment(
   const details = normalizeExperimentDetails(r.details)
   if (details) exp.details = details
 
+  // Stage 1 campaign_v1 fields (100% backward compatible; omitted when absent on legacy records)
+  const isCampaignV1 = exp.engine === 'campaign_v1'
+  const isRunningCampaign = isCampaignV1 && status === 'running'
+  if (isCampaignV1 && runId && !exp.run_id) exp.run_id = runId
+  const compSlug = cleanStr(r.competition_slug, 128)
+  if (compSlug) exp.competition_slug = compSlug
+  else if (isCampaignV1) exp.competition_slug = competition
+  const bestScore = finiteNum(r.best_score)
+  if (bestScore !== null) exp.best_score = bestScore
+  const baselineScore = finiteNum(r.baseline_score)
+  if (baselineScore !== null) exp.baseline_score = baselineScore
+  const bestCkpt = cleanStr(r.best_checkpoint_id, 64)
+  if (bestCkpt) exp.best_checkpoint_id = bestCkpt
+  const nEvals = nonNegInt(r.n_evals)
+  if (nEvals !== null) exp.n_evals = nEvals
+  const nPromoted = nonNegInt(r.n_promoted)
+  if (nPromoted !== null) exp.n_promoted = nPromoted
+  const startedAt = cleanStr(r.started_at, 40)
+  if (startedAt) exp.started_at = startedAt
+  const updatedAt = cleanStr(r.updated_at, 40)
+  if (updatedAt) exp.updated_at = updatedAt
+  const uptimeS = finiteNum(r.uptime_s)
+  if (uptimeS !== null && uptimeS >= 0) exp.uptime_s = uptimeS
+  const remainingS = finiteNum(r.remaining_s)
+  if (remainingS !== null && remainingS >= 0) exp.remaining_s = remainingS
+  const snapshotSha = sanitizeSnapshotSha(r.snapshot_sha)
+  if (snapshotSha) exp.snapshot_sha = snapshotSha
+  const gpuLabel = cleanStr(r.gpu_label, 48)
+  if (gpuLabel) exp.gpu_label = gpuLabel
+  const campaignTree = normalizeCampaignTree(r.campaign_tree, isRunningCampaign)
+  if (campaignTree) exp.campaign_tree = campaignTree
+  const campaignTokens = normalizeCampaignTokens(r.campaign_tokens)
+  if (campaignTokens) exp.campaign_tokens = campaignTokens
+  const health = normalizeCampaignHealth(r.health)
+  if (health) exp.health = health
+  if (Array.isArray(r.alerts)) {
+    const alerts = cleanStrArray(r.alerts, isRunningCampaign ? Number.MAX_SAFE_INTEGER : 16, 96) ?? []
+    if (alerts.length > 0 || isCampaignV1) exp.alerts = alerts
+  }
+  if (isCampaignV1) {
+    if (!exp.direction) {
+      const dir = cleanStr(r.direction, 16)
+      if (dir) exp.direction = dir
+    }
+    const rawMetric = cleanStr(r.metric, 64)
+    if (rawMetric && (!compMeta || !compMeta.metric || compMeta.metric !== rawMetric)) {
+      exp.metric = rawMetric
+    }
+    const rawCompTitle = cleanStr(r.competition_title, 120)
+    if (rawCompTitle && (!compMeta || !compMeta.title || compMeta.title !== rawCompTitle)) {
+      exp.competition_title = rawCompTitle
+    }
+  }
+
   return exp
 }
 
@@ -839,10 +1068,24 @@ export function normalizeLiveDockerContainer(
     const cleanRound = cleanStr(r.round, 24)
     if (cleanRound) out.round = cleanRound
   }
+  const runId = cleanStr(r.run_id, 96)
+  if (runId) out.run_id = runId
   const brain = cleanStr(r.brain_model, 40)
   if (brain) out.brain_model = brain
   const worker = cleanStr(r.worker_model, 40)
   if (worker) out.worker_model = worker
+  const startedAt = cleanStr(r.started_at, 40)
+  if (startedAt) out.started_at = startedAt
+  const engine = cleanStr(r.engine, 32)
+  if (engine) out.engine = engine
+  const snapshotSha = sanitizeSnapshotSha(r.snapshot_sha)
+  if (snapshotSha) out.snapshot_sha = snapshotSha
+  const gpuSlot = cleanStr(r.gpu_slot, 32)
+  if (gpuSlot) out.gpu_slot = gpuSlot
+  const gpuUuid = cleanStr(r.gpu_uuid, 64)
+  if (gpuUuid) out.gpu_uuid = gpuUuid
+  const gpuLabel = cleanStr(r.gpu_label, 48)
+  if (gpuLabel) out.gpu_label = gpuLabel
   return out
 }
 
@@ -855,6 +1098,44 @@ function sortExperimentsDesc(a: RsiExperiment, b: RsiExperiment): number {
   const tb = b.timestamp || ''
   if (ta !== tb) return tb.localeCompare(ta)
   return b.id.localeCompare(a.id)
+}
+
+export function isRunningCampaignV1(exp: RsiExperiment): boolean {
+  return exp.engine === 'campaign_v1' && (exp.status || '').toLowerCase() === 'running'
+}
+
+function slimHistoricalCampaignV1(exp: RsiExperiment, dropTreeCompletely = false): RsiExperiment {
+  if (exp.engine !== 'campaign_v1' || isRunningCampaignV1(exp)) return exp
+  if (!exp.campaign_tree) return exp
+  if (dropTreeCompletely) {
+    const { campaign_tree: _ct, ...rest } = exp
+    return rest
+  }
+  const ct = exp.campaign_tree
+  const slimBucket = (b: CampaignBranchBucket | null | undefined): CampaignBranchBucket | undefined => {
+    if (!b) return undefined
+    const { branches: _br, ...counts } = b
+    return counts
+  }
+  const nextTree: CampaignTree = {}
+  if (ct.session_id) nextTree.session_id = ct.session_id
+  if (ct.leg_started_at) nextTree.leg_started_at = ct.leg_started_at
+  if (ct.leg_attribution) nextTree.leg_attribution = ct.leg_attribution
+  if (ct.orchestrator_model) nextTree.orchestrator_model = ct.orchestrator_model
+  if (ct.thinking_level) nextTree.thinking_level = ct.thinking_level
+  if (ct.orchestrator_display) nextTree.orchestrator_display = ct.orchestrator_display
+  const sf = slimBucket(ct.flagship)
+  if (sf) nextTree.flagship = sf
+  const sfr = slimBucket(ct.free)
+  if (sfr) nextTree.free = sfr
+  if (typeof ct.legacy_branches_filtered === 'number') {
+    nextTree.legacy_branches_filtered = ct.legacy_branches_filtered
+  }
+  // Drop verbose recent_evals[] and branches[] on non-running historical campaign_v1
+  return {
+    ...exp,
+    campaign_tree: Object.keys(nextTree).length > 0 ? nextTree : null
+  }
 }
 
 function isPriorityExperiment(exp: RsiExperiment): boolean {
@@ -902,22 +1183,41 @@ export function enforceExperimentsPayloadBudget(
   const totalCount = Math.max(prevTotal, snapshot.experiments.length)
   const prevTruncated = Boolean(snapshot.budget && snapshot.budget.truncated)
 
-  const boundMeta = (snap: RsiExperimentsSnapshot): RsiExperimentsSnapshot => ({
-    ...snap,
-    error: snap.error ? cleanStr(snap.error, 512) : null,
-    attemptedTargets: Array.isArray(snap.attemptedTargets)
-      ? snap.attemptedTargets.slice(0, 8).map((t) => cleanStr(t, 64) || 'ssh')
-      : [],
-    accounts: Array.isArray(snap.accounts)
-      ? snap.accounts.slice(0, 32).map((a) => cleanStr(a, 48) || '').filter(Boolean)
-      : [],
-    liveDockerContainers: Array.isArray(snap.liveDockerContainers)
-      ? snap.liveDockerContainers
-          .slice(0, 24)
-          .map((d) => normalizeLiveDockerContainer(d))
-          .filter((d): d is LiveDockerContainer => Boolean(d))
-      : []
-  })
+  const markDockerIncompleteIfTrimmed = (
+    sources: RsiExperimentsSources | undefined,
+    wasTrimmed: boolean
+  ): RsiExperimentsSources | undefined => {
+    if (!wasTrimmed) return sources
+    if (!sources) return { docker_inventory_complete: false }
+    return { ...sources, docker_inventory_complete: false }
+  }
+
+  const boundMeta = (snap: RsiExperimentsSnapshot): RsiExperimentsSnapshot => {
+    const rawDockers = Array.isArray(snap.liveDockerContainers) ? snap.liveDockerContainers : []
+    const normalizedDockers = rawDockers
+      .map((d) => normalizeLiveDockerContainer(d))
+      .filter((d): d is LiveDockerContainer => Boolean(d))
+    const cappedDockers = normalizedDockers.length > 24 ? normalizedDockers.slice(0, 24) : normalizedDockers
+    const dockerTrimmed = cappedDockers.length < normalizedDockers.length
+    const baseSources = normalizeRsiSources(snap.sources) ?? undefined
+    const sources = markDockerIncompleteIfTrimmed(baseSources, dockerTrimmed)
+    const out: RsiExperimentsSnapshot = {
+      ...snap,
+      connectedVia: snap.connectedVia ? cleanStr(snap.connectedVia, 64) : null,
+      generatedAt: snap.generatedAt ? cleanStr(snap.generatedAt, 40) : null,
+      error: snap.error ? cleanStr(snap.error, 512) : null,
+      attemptedTargets: Array.isArray(snap.attemptedTargets)
+        ? snap.attemptedTargets.slice(0, 8).map((t) => cleanStr(t, 64) || 'ssh')
+        : [],
+      accounts: Array.isArray(snap.accounts)
+        ? snap.accounts.slice(0, 32).map((a) => cleanStr(a, 48) || '').filter(Boolean)
+        : [],
+      liveDockerContainers: cappedDockers
+    }
+    if (sources) out.sources = sources
+    else delete out.sources
+    return out
+  }
 
   const boundedBase = boundMeta(snapshot)
 
@@ -940,8 +1240,17 @@ export function enforceExperimentsPayloadBudget(
   let current = finalize(boundedBase, false)
   if (current.budget.bytes <= maxBytes) return current
 
-  // Stage 1: trim verbose details text while keeping zh_summary & all experiments intact
-  const stage1Exps = boundedBase.experiments.map((e) => {
+  // Stage 0 (campaign_v1 priority guard): slim verbose branches[] & recent_evals[] on NON-RUNNING
+  // historical campaign_v1 runs FIRST while keeping compact counts, token totals, and ALL running
+  // campaign_v1 records 100% untouched.
+  const stage0Exps = boundedBase.experiments.map((e) => slimHistoricalCampaignV1(e, false))
+  current = finalize({ ...boundedBase, experiments: stage0Exps }, true)
+  if (current.budget.bytes <= maxBytes) return current
+
+  // Stage 1: trim verbose details text on non-running-campaign experiments while keeping
+  // zh_summary, running campaign_v1 full payloads, & all experiments intact
+  const stage1Exps = stage0Exps.map((e) => {
+    if (isRunningCampaignV1(e)) return e
     const next: RsiExperiment = { ...e }
     if (next.details) {
       const d: RsiExperimentDetails = {}
@@ -962,16 +1271,19 @@ export function enforceExperimentsPayloadBudget(
   current = finalize({ ...boundedBase, experiments: stage1Exps }, true)
   if (current.budget.bytes <= maxBytes) return current
 
-  // Stage 2: drop English details & tags while keeping zh_summary + all experiments
+  // Stage 2: drop English details & tags on non-running-campaign experiments while keeping
+  // zh_summary + running campaign_v1 full payloads + all experiments
   const stage2Exps = stage1Exps.map((e) => {
+    if (isRunningCampaignV1(e)) return e
     const { details: _d, optimization_tags: _t, method_summary: _m, ...rest } = e
     return rest
   })
   current = finalize({ ...boundedBase, experiments: stage2Exps }, true)
   if (current.budget.bytes <= maxBytes) return current
 
-  // Stage 3: compact zh_summary to headline + takeaway on experiments
+  // Stage 3: compact zh_summary to headline + takeaway on non-running-campaign experiments
   const stage3Exps = stage2Exps.map((e) => {
+    if (isRunningCampaignV1(e)) return e
     if (!e.zh_summary) return e
     const zh: RsiExperimentZhSummary = {}
     if (e.zh_summary.headline) zh.headline = cleanStr(e.zh_summary.headline, 80)
@@ -985,82 +1297,163 @@ export function enforceExperimentsPayloadBudget(
   current = finalize({ ...boundedBase, experiments: stage3Exps }, true)
   if (current.budget.bytes <= maxBytes) return current
 
-  // Stage 4: binary-search slice experiments (preserving priority + round-robin newest per competition)
-  const priority: RsiExperiment[] = []
+  // Stage 4: binary-search slice experiments (NEVER dropping running campaign_v1 when they fit,
+  // preserving priority + round-robin newest per competition)
+  const protectedLiveCampaigns: RsiExperiment[] = []
+  const otherPriority: RsiExperiment[] = []
   const others: RsiExperiment[] = []
   for (const exp of stage3Exps) {
-    if (isPriorityExperiment(exp)) priority.push(exp)
+    if (isRunningCampaignV1(exp)) protectedLiveCampaigns.push(exp)
+    else if (isPriorityExperiment(exp)) otherPriority.push(exp)
     else others.push(exp)
   }
-  priority.sort(sortExperimentsDesc)
-  const ordered = [...priority, ...interleaveByCompetition(others)]
+  protectedLiveCampaigns.sort(sortExperimentsDesc)
+  otherPriority.sort(sortExperimentsDesc)
+  const ordered = [...protectedLiveCampaigns, ...otherPriority, ...interleaveByCompetition(others)]
 
-  let lo = 0
-  let hi = ordered.length
-  let best: RsiExperimentsSnapshot | null = null
-  while (lo <= hi) {
-    const mid = Math.floor((lo + hi) / 2)
-    const slice = ordered.slice(0, mid).sort(sortExperimentsDesc)
-    const cand = finalize({ ...boundedBase, experiments: slice }, true)
-    if (cand.budget.bytes <= maxBytes) {
-      best = cand
-      lo = mid + 1
-    } else {
-      hi = mid - 1
+  // Check if protected running campaigns fit on boundedBase; if not, proceed directly to Stage 5 slimComps
+  const protectedCheck =
+    protectedLiveCampaigns.length > 0
+      ? finalize({ ...boundedBase, experiments: protectedLiveCampaigns }, true)
+      : null
+  const protectedFitBase = !protectedCheck || protectedCheck.budget.bytes <= maxBytes
+
+  if (protectedFitBase) {
+    let lo = protectedLiveCampaigns.length
+    let hi = ordered.length
+    let best: RsiExperimentsSnapshot | null = protectedCheck
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      const slice = ordered.slice(0, mid).sort(sortExperimentsDesc)
+      const cand = finalize({ ...boundedBase, experiments: slice }, true)
+      if (cand.budget.bytes <= maxBytes) {
+        best = cand
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    if (best && best.budget.bytes <= maxBytes && (best.experiments.length > 0 || ordered.length === 0)) {
+      return best
     }
   }
-  if (best && best.budget.bytes <= maxBytes && (best.experiments.length > 0 || ordered.length === 0)) {
-    return best
-  }
 
-  // Stage 5 (fail-closed ceiling): strip heavy competition metadata & Docker containers, then retry priority binary search
+  // Stage 5 (fail-closed ceiling): progressively strip competition metadata & Docker containers,
+  // reserving space for ALL protected running campaign_v1 records FIRST before adding non-protected rows.
   const slimComps = boundedBase.competitions.map((c) => {
     const { zh_summary: _z, account_bests: _a, medal_cutoffs: _m, private_medal_cutoffs: _pm, ...rest } = c
     return rest
   })
-  const slimBase: RsiExperimentsSnapshot = {
-    ...boundedBase,
-    competitions: slimComps,
-    liveDockerContainers: boundedBase.liveDockerContainers.slice(0, 8),
-    experiments: []
-  }
-  const slimEmptyCand = finalize(slimBase, true)
-  if (slimEmptyCand.budget.bytes <= maxBytes) {
-    let slo = 0
-    let shi = ordered.length
-    let slimBest: RsiExperimentsSnapshot = slimEmptyCand
-    while (slo <= shi) {
-      const smid = Math.floor((slo + shi) / 2)
-      const slice = ordered.slice(0, smid).sort(sortExperimentsDesc)
-      const cand = finalize({ ...slimBase, experiments: slice }, true)
-      if (cand.budget.bytes <= maxBytes) {
-        slimBest = cand
-        slo = smid + 1
-      } else {
-        shi = smid - 1
-      }
+  const dockerSlice8 = boundedBase.liveDockerContainers.slice(0, 8)
+  const dockerTrimmed8 = dockerSlice8.length < boundedBase.liveDockerContainers.length
+  const dockerTrimmed0 = boundedBase.liveDockerContainers.length > 0
+
+  const stage5Bases: RsiExperimentsSnapshot[] = [
+    {
+      ...boundedBase,
+      competitions: slimComps,
+      liveDockerContainers: dockerSlice8,
+      ...(markDockerIncompleteIfTrimmed(boundedBase.sources ?? undefined, dockerTrimmed8)
+        ? { sources: markDockerIncompleteIfTrimmed(boundedBase.sources ?? undefined, dockerTrimmed8) }
+        : {}),
+      experiments: []
+    },
+    {
+      ...boundedBase,
+      competitions: [],
+      liveDockerContainers: dockerSlice8,
+      ...(markDockerIncompleteIfTrimmed(boundedBase.sources ?? undefined, dockerTrimmed8)
+        ? { sources: markDockerIncompleteIfTrimmed(boundedBase.sources ?? undefined, dockerTrimmed8) }
+        : {}),
+      experiments: []
+    },
+    {
+      ...boundedBase,
+      competitions: [],
+      liveDockerContainers: [],
+      ...(markDockerIncompleteIfTrimmed(boundedBase.sources ?? undefined, dockerTrimmed0)
+        ? { sources: markDockerIncompleteIfTrimmed(boundedBase.sources ?? undefined, dockerTrimmed0) }
+        : {}),
+      experiments: []
     }
-    return slimBest
+  ]
+
+  // Pass A: find the richest Stage 5 base where ALL protected running campaigns fit intact
+  for (const baseCand of stage5Bases) {
+    const protCand =
+      protectedLiveCampaigns.length > 0
+        ? finalize({ ...baseCand, experiments: protectedLiveCampaigns }, true)
+        : finalize(baseCand, true)
+    if (protCand.budget.bytes <= maxBytes) {
+      let slo = protectedLiveCampaigns.length
+      let shi = ordered.length
+      let slimBest: RsiExperimentsSnapshot = protCand
+      while (slo <= shi) {
+        const smid = Math.floor((slo + shi) / 2)
+        const slice = ordered.slice(0, smid).sort(sortExperimentsDesc)
+        const cand = finalize({ ...baseCand, experiments: slice }, true)
+        if (cand.budget.bytes <= maxBytes) {
+          slimBest = cand
+          slo = smid + 1
+        } else {
+          shi = smid - 1
+        }
+      }
+      return slimBest
+    }
   }
 
-  // Absolute fail-closed fallback (strictly <= maxBytes)
+  // Pass B (protected-only overflow): if protected running campaigns alone exceed maxBytes,
+  // keep as many complete running campaigns as fit under the barest base without dropping metadata bounds.
+  if (protectedLiveCampaigns.length > 0) {
+    const bareBase = stage5Bases[stage5Bases.length - 1]
+    const bareEmpty = finalize(bareBase, true)
+    if (bareEmpty.budget.bytes <= maxBytes) {
+      let plo = 1
+      let phi = protectedLiveCampaigns.length
+      let protBest: RsiExperimentsSnapshot | null = null
+      while (plo <= phi) {
+        const pmid = Math.floor((plo + phi) / 2)
+        const slice = protectedLiveCampaigns.slice(0, pmid)
+        const cand = finalize({ ...bareBase, experiments: slice }, true)
+        if (cand.budget.bytes <= maxBytes) {
+          protBest = cand
+          plo = pmid + 1
+        } else {
+          phi = pmid - 1
+        }
+      }
+      if (protBest) return protBest
+    }
+  }
+
+  // Absolute fail-closed fallback (strictly <= maxBytes, bounded metadata)
+  const fallbackBase: RsiExperimentsSnapshot = {
+    ok: false,
+    stale: false,
+    error: `Experiments snapshot exceeded strict IPC budget (${maxBytes} bytes).`,
+    collectedAt: boundedBase.collectedAt,
+    lastAttemptAt: boundedBase.lastAttemptAt,
+    durationMs: boundedBase.durationMs,
+    connectedVia: boundedBase.connectedVia ? cleanStr(boundedBase.connectedVia, 32) : null,
+    attemptedTargets: boundedBase.attemptedTargets.slice(0, 2).map((t) => cleanStr(t, 32) || 'ssh'),
+    generatedAt: boundedBase.generatedAt ? cleanStr(boundedBase.generatedAt, 32) : null,
+    liveDockerAvailable: false,
+    liveDockerContainers: [],
+    competitions: [],
+    experiments: [],
+    accounts: [],
+    budget: boundedBase.budget
+  }
+  const fallbackFull = finalize(fallbackBase, true)
+  if (fallbackFull.budget.bytes <= maxBytes) return fallbackFull
   return finalize(
     {
-      ok: false,
-      stale: false,
-      error: `Experiments snapshot exceeded strict IPC budget (${maxBytes} bytes).`,
-      collectedAt: boundedBase.collectedAt,
-      lastAttemptAt: boundedBase.lastAttemptAt,
-      durationMs: boundedBase.durationMs,
-      connectedVia: boundedBase.connectedVia,
-      attemptedTargets: boundedBase.attemptedTargets.slice(0, 4),
-      generatedAt: boundedBase.generatedAt,
-      liveDockerAvailable: false,
-      liveDockerContainers: [],
-      competitions: [],
-      experiments: [],
-      accounts: [],
-      budget: boundedBase.budget
+      ...fallbackBase,
+      error: 'Budget exceeded',
+      connectedVia: null,
+      attemptedTargets: [],
+      generatedAt: null
     },
     true
   )
@@ -1119,6 +1512,12 @@ export function normalizeRsiExperimentsPayload(
   const shmAgeSec = finiteNum(obj._shm_fallback_age_sec)
   const isStaleShm = shmAgeSec !== null && shmAgeSec > 300
 
+  const sources = normalizeRsiSources(obj.sources)
+  const liveDockerAvailable =
+    sources && typeof sources.docker_probe_available === 'boolean'
+      ? sources.docker_probe_available
+      : Array.isArray(obj.live_docker_containers)
+
   const snapshot: RsiExperimentsSnapshot = {
     ok: true,
     stale: isStaleShm,
@@ -1129,7 +1528,8 @@ export function normalizeRsiExperimentsPayload(
     connectedVia: meta.connectedVia,
     attemptedTargets: meta.attemptedTargets,
     generatedAt: cleanStr(obj.generated_at, 40),
-    liveDockerAvailable: Array.isArray(obj.live_docker_containers),
+    ...(sources ? { sources } : {}),
+    liveDockerAvailable,
     liveDockerContainers,
     competitions,
     experiments,
