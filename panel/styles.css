@@ -7060,7 +7060,7 @@ html.dark .krb-camp-card.is-open {
 }
 
 .krb-camp-summary {
-  padding: 11px 12px 10px 12px;
+  padding: 7px 12px 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -7068,34 +7068,126 @@ html.dark .krb-camp-card.is-open {
   outline: none;
   min-width: 0;
 }
-.krb-camp-summary:focus-visible {
-  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.45) inset;
-  border-radius: 9px;
-}
 
-/* 1. Header line */
+/* 1. Single-line Header (toggle + sibling tree button + chevron button) */
 .krb-camp-head {
+  padding: 10px 10px 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+}
+.krb-camp-head-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  cursor: pointer;
+  border-radius: 5px;
+  outline: none;
+}
+.krb-camp-head-toggle:focus-visible {
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.45);
 }
 .krb-camp-head-l {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
 }
+.krb-camp-head-badges {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
 .krb-camp-head-r {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex: 0 1 auto;
-  max-width: 52%;
+  gap: 3px;
+  flex: 0 0 auto;
   min-width: 0;
+}
+.krb-camp-chev-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.krb-camp-chev-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+}
+html.dark .krb-camp-chev-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.krb-camp-chev-btn:focus-visible {
+  outline: 2px solid rgba(96, 165, 250, 0.55);
+  outline-offset: 1px;
+}
+.krb-camp-tree-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  padding: 2px 5.5px;
+  border-radius: 5px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.08);
+  color: #047857;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.krb-camp-tree-btn:hover {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #065f46;
+}
+.krb-camp-tree-btn:focus-visible {
+  outline: 2px solid rgba(16, 185, 129, 0.55);
+  outline-offset: 1px;
+}
+html.dark .krb-camp-tree-btn {
+  border-color: rgba(52, 211, 153, 0.26);
+  background: rgba(52, 211, 153, 0.09);
+  color: #6ee7b7;
+}
+html.dark .krb-camp-tree-btn:hover {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.16);
+  color: #a7f3d0;
+}
+html.dark .krb-camp-tree-btn:focus-visible {
+  outline-color: rgba(52, 211, 153, 0.65);
+}
+.krb-camp-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid rgba(15, 23, 42, 0.07);
+}
+html.dark .krb-camp-drawer-actions {
+  border-top-color: rgba(255, 255, 255, 0.07);
 }
 .krb-camp-dot {
   width: 6px;
@@ -7117,40 +7209,43 @@ html.dark .krb-camp-card.is-open {
   box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.2);
 }
 .krb-camp-run {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   letter-spacing: -0.015em;
   color: #0f172a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 120px;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 110px;
 }
 html.dark .krb-camp-run {
   color: #f3f5f8;
 }
 .krb-camp-comp {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   color: #64748b;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+  flex: 1 1 0;
 }
 html.dark .krb-camp-comp {
   color: #828c9b;
 }
 .krb-camp-pill {
-  font-size: 10px;
-  line-height: 1.35;
-  padding: 1.5px 5.5px;
-  border-radius: 5px;
+  font-size: 9.5px;
+  line-height: 1.3;
+  padding: 1px 4.5px;
+  border-radius: 4px;
   border: 1px solid rgba(15, 23, 42, 0.1);
   background: #f1f5f9;
   color: #334155;
   white-space: nowrap;
-  max-width: 96px;
+  max-width: 64px;
   overflow: hidden;
   text-overflow: ellipsis;
 }

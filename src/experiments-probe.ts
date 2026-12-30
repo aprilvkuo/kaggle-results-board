@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import {
   buildExecEnv,
   buildSshArgs,
@@ -32,6 +33,13 @@ import type {
 } from './types'
 
 export const DEFAULT_RSI_API_URL = 'http://127.0.0.1:8000/api/rsi-experiments'
+const _nodeRequire = createRequire(import.meta.url)
+const _panelPararsiShared = _nodeRequire('../panel/app.js') as {
+  PARARSI_TREE_URL: string
+  safeHttpsUrl: (raw: unknown) => string | null
+}
+export const PARARSI_TREE_URL = _panelPararsiShared.PARARSI_TREE_URL
+export const safeHttpsUrl = _panelPararsiShared.safeHttpsUrl
 export const DEFAULT_RSI_COMPACT_SHM_PATH = '/dev/shm/kaggle-dashboard/rsi-experiments-compact.json'
 export const DEFAULT_RSI_EXPERIMENT_LIMIT = 150
 /** Target <= 156 KiB (strictly < 180 KiB Orca IPC ceiling). */

@@ -13,6 +13,9 @@
   const SNAPSHOT_CACHE_MAX_CHARS = 280000
   const SCORE_EPS = 1e-12
   const KAGGLE_SLUG_SAFE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/
+  const PARARSI_TREE_URL = 'https://tree-gpu.egguo.com'
+  const PARARSI_TREE_LABEL = '↗ 全屏实验树'
+  const PARARSI_TREE_TOOLTIP = '在 ParaRSI 实验树全屏查看分支、代码 Diff、深度研究报告与 6 项健康门禁'
 
   const STRATEGY_UNLABELED_KEY = '__unlabeled__'
   const DOCKER_UNRECORDED_KEY = '__unrecorded__'
@@ -77,6 +80,55 @@
     const trimmed = raw.trim()
     if (!/^https?:\/\/[^\s<>"']+$/i.test(trimmed)) return null
     return trimmed
+  }
+
+  function isValidHostname(host) {
+    if (!host || typeof host !== 'string') return false
+    if (/^\[[0-9a-f:.]+\]$/i.test(host)) return true
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+      return host.split('.').every((part) => {
+        const n = Number(part)
+        return n >= 0 && n <= 255 && String(n) === part
+      })
+    }
+    if (host.length > 253 || host.startsWith('.') || host.endsWith('.') || host.includes('..')) {
+      return false
+    }
+    const labels = host.split('.')
+    for (const label of labels) {
+      if (label.length < 1 || label.length > 63) return false
+      if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label)) return false
+      if (label.toLowerCase().startsWith('xn--') && label.length <= 4) return false
+    }
+    return true
+  }
+
+  function safeHttpsUrl(raw) {
+    if (typeof raw !== 'string') return null
+    // Reject control chars, tabs, newlines, and CR anywhere BEFORE trimming.
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return null
+    const trimmed = raw.replace(/^ +| +$/g, '')
+    if (!trimmed || /[\s<>"'`\\]/.test(trimmed)) return null
+    const authMatch = /^https:\/\/([^/?#]+)/i.exec(trimmed)
+    if (!authMatch) return null
+    const authority = authMatch[1]
+    if (!authority || authority.includes('@') || authority.startsWith(':')) return null
+    try {
+      const parsed = new URL(trimmed)
+      if (parsed.protocol !== 'https:') return null
+      if (!parsed.hostname || parsed.username || parsed.password) return null
+      if (!isValidHostname(parsed.hostname)) return null
+      return trimmed
+    } catch {
+      return null
+    }
+  }
+
+  function renderPararsiTreeButton(variant) {
+    const safeUrl = safeHttpsUrl(PARARSI_TREE_URL)
+    if (!safeUrl) return ''
+    const cls = variant === 'drawer' ? 'krb-camp-tree-btn is-drawer' : 'krb-camp-tree-btn is-hero'
+    return `<button type="button" class="${cls}" data-open-url="${escapeHtml(safeUrl)}" data-url-scheme="https" title="${escapeHtml(PARARSI_TREE_TOOLTIP)}" aria-label="${escapeHtml(PARARSI_TREE_TOOLTIP)}">${escapeHtml(PARARSI_TREE_LABEL)}</button>`
   }
 
   function buildKaggleCompetitionUrl(rawSlug) {
@@ -6170,29 +6222,44 @@
     const gpuLabel = exp.gpu_label || ''
     const fullSha = exp.snapshot_sha || exp.code_sha || ''
     const shaShort = fullSha.length > 7 && /^[0-9a-f]+$/i.test(fullSha) ? fullSha.slice(0, 7) : fullSha
-
     return `
       <article class="krb-camp-card is-health-${health}${isOpen ? ' is-open' : ''}" data-morph-key="live-camp:${escapeHtml(campKey)}">
-        <div
-          class="krb-camp-summary"
-          role="button"
-          tabindex="0"
-          data-action="toggle-campaign"
-          data-campaign-id="${escapeHtml(campKey)}"
-          aria-expanded="${isOpen ? 'true' : 'false'}"
-        >
-          <div class="krb-camp-head">
+        <div class="krb-camp-head">
+          <div
+            class="krb-camp-head-toggle"
+            role="button"
+            tabindex="0"
+            data-action="toggle-campaign"
+            data-campaign-id="${escapeHtml(campKey)}"
+            aria-expanded="${isOpen ? 'true' : 'false'}"
+          >
             <div class="krb-camp-head-l">
               <span class="krb-camp-dot is-${health}" title="健康状态: ${escapeHtml(health)}"></span>
               <span class="krb-camp-run mono" title="${escapeHtml(runId)}">${escapeHtml(runId)}</span>
               <span class="krb-camp-comp" title="${escapeHtml((comp && comp.title) || exp.competition)}">${escapeHtml(compShort)}</span>
             </div>
-            <div class="krb-camp-head-r">
+            <div class="krb-camp-head-badges">
               ${gpuLabel ? `<span class="krb-camp-pill is-gpu mono" title="${escapeHtml(gpuLabel)}">${escapeHtml(gpuLabel)}</span>` : ''}
               ${shaShort ? `<span class="krb-camp-pill is-sha mono" title="${escapeHtml(fullSha)}">${escapeHtml(shaShort)}</span>` : ''}
-              <span class="krb-camp-chev" aria-hidden="true">${isOpen ? '▾' : '▸'}</span>
             </div>
           </div>
+          <div class="krb-camp-head-r">
+            ${renderPararsiTreeButton('hero')}
+            <button
+              type="button"
+              class="krb-camp-chev-btn"
+              data-action="toggle-campaign"
+              data-campaign-id="${escapeHtml(campKey)}"
+              aria-expanded="${isOpen ? 'true' : 'false'}"
+              aria-label="${isOpen ? '收起详情' : '展开详情'}"
+            ><span class="krb-camp-chev" aria-hidden="true">${isOpen ? '▾' : '▸'}</span></button>
+          </div>
+        </div>
+        <div
+          class="krb-camp-summary"
+          data-action="toggle-campaign"
+          data-campaign-id="${escapeHtml(campKey)}"
+        >
 
           <div class="krb-camp-hero">
             <div class="krb-camp-score-col">
@@ -6554,6 +6621,14 @@
             : ''
         }
         ${metaParts.length > 0 ? `<div class="krb-exp-drawer-meta mono">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+        ${
+          exp.engine === 'campaign_v1'
+            ? (() => {
+                const treeBtn = renderPararsiTreeButton('drawer')
+                return treeBtn ? `<div class="krb-camp-drawer-actions">${treeBtn}</div>` : ''
+              })()
+            : ''
+        }
       </div>
     `
   }
@@ -7267,7 +7342,7 @@
       ${bodyHtml ? `<main class="krb-list krb-exp-main-list" data-morph-key="exp-list">${bodyHtml}</main>` : ''}
       <footer class="krb-footer" data-morph-key="exp-footer">
         <span>实验分片 · ${escapeHtml(kbBytes)}${expSnap.budget && expSnap.budget.truncated ? ' (已预算裁剪)' : ''}</span>
-        <span class="mono">Kaggle · RSI v1.2.0</span>
+        <span class="mono">Kaggle · RSI v1.2.1</span>
       </footer>
     `
   }
@@ -7478,7 +7553,7 @@
       ${unboundHtml}
       <footer class="krb-footer" data-morph-key="footer">
         <span>只读 SSH 双分片 · ${escapeHtml(snap.durationMs != null ? `${snap.durationMs}ms` : '缓存')}</span>
-        <span class="mono">Kaggle · RSI v1.2.0</span>
+        <span class="mono">Kaggle · RSI v1.2.1</span>
       </footer>
     `
   }
@@ -7754,8 +7829,8 @@
       syncLoadingUi()
     }
 
-    function openExternalUrl(url) {
-      const safe = safeHttpUrl(url)
+    function openExternalUrl(url, requireHttps) {
+      const safe = requireHttps ? safeHttpsUrl(url) : safeHttpUrl(url)
       if (!safe) return
       if (window.orca && window.orca.shell && typeof window.orca.shell.openExternal === 'function') {
         void window.orca.shell.openExternal(safe).catch(() => {})
@@ -7855,10 +7930,10 @@
 
       const openUrl = target.getAttribute('data-open-url')
       if (openUrl) {
-        // Never let nested links (e.g. the Round/清榜 badge inside an accordion row) toggle the row.
+        // Never let nested links (e.g. the Round/清榜 badge or ParaRSI tree button inside an accordion row) toggle the row.
         ev.preventDefault()
         ev.stopPropagation()
-        openExternalUrl(openUrl)
+        openExternalUrl(openUrl, target.getAttribute('data-url-scheme') === 'https')
         return
       }
 
@@ -8239,6 +8314,7 @@
 
     root.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter' && ev.key !== ' ') return
+      if (ev.target && ev.target.closest && ev.target.closest('[data-open-url]')) return
       const campTarget =
         ev.target && ev.target.closest ? ev.target.closest('[data-action="toggle-campaign"]') : null
       if (campTarget) {
@@ -8400,6 +8476,11 @@
       SORT_OPTIONS,
       escapeHtml,
       safeHttpUrl,
+      safeHttpsUrl,
+      PARARSI_TREE_URL,
+      PARARSI_TREE_LABEL,
+      PARARSI_TREE_TOOLTIP,
+      renderPararsiTreeButton,
       buildKaggleCompetitionUrl,
       shortMonthDay,
       roundBadgeLabel,

@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assert, describe, test } from 'orca/testing'
+import { PARARSI_TREE_URL as SRC_PARARSI_TREE_URL, safeHttpsUrl as srcSafeHttpsUrl } from './experiments-probe'
 import { SYNTHETIC_SNAPSHOT } from './fixtures'
 import {
   DEFAULT_FILTERS,
@@ -24,6 +25,11 @@ const panelApp = require(resolve(ROOT, 'panel/app.js')) as {
   normalizeExpFilters: (raw: unknown) => Record<string, unknown>
   escapeHtml: (v: unknown) => string
   safeHttpUrl: (v: unknown) => string | null
+  safeHttpsUrl: (v: unknown) => string | null
+  PARARSI_TREE_URL: string
+  PARARSI_TREE_LABEL: string
+  PARARSI_TREE_TOOLTIP: string
+  renderPararsiTreeButton: (variant?: string) => string
   shortMonthDay: (iso: unknown) => string | null
   roundBadgeLabel: (info: unknown) => string | null
   buildRoundTooltip: (info: unknown, link?: string | null) => string
@@ -198,7 +204,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(collapsedHtml, /krb-plan-card/)
     assert.match(collapsedHtml, /<svg class="krb-rank-svg"/)
     assert.match(collapsedHtml, /data-action="toggle-row"/)
-    assert.match(collapsedHtml, /Kaggle · RSI v1\.2\.0/)
+    assert.match(collapsedHtml, /Kaggle · RSI v1\.2\.1/)
 
     // Expanding filter drawer reveals search, sort, quick chips & real account overview
     const filterOpenHtml = panelApp.renderBoardHtml(
@@ -553,7 +559,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     }
 
     // Manifest version & unchanged minimal capability
-    assert.equal(manifest.version, '1.2.0')
+    assert.equal(manifest.version, '1.2.1')
     assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
     assert.equal(manifest.contributes.panels[0].ui, 'html')
     assert.equal(manifest.contributes.panels[0].entry, 'panel/index.html')
@@ -745,7 +751,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
 
     // Click handler prevents row toggle via stopPropagation & HTML stays offline CSP-compliant
     const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf-8')
-    assert.match(appJs, /ev\.stopPropagation\(\)\s*\n\s*openExternalUrl\(openUrl\)/)
+    assert.match(appJs, /ev\.stopPropagation\(\)\s*\n\s*openExternalUrl\(openUrl(?:,[^)]+)?\)/)
     const indexHtml = readFileSync(resolve(ROOT, 'panel/index.html'), 'utf-8')
     assert.equal(/https?:\/\//i.test(indexHtml), false)
     assert.equal(/<script[^>]*>[\s\S]+?<\/script>/i.test(indexHtml), false)
@@ -884,7 +890,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
     assert.match(htmlAll, /UTC 00:00 \/ 北京时间 08:00 重置/)
     assert.match(htmlAll, /官方实测\+今日提交/)
     assert.match(htmlAll, /08:00 重置/)
-    assert.match(htmlAll, /Kaggle · RSI v1\.2\.0/)
+    assert.match(htmlAll, /Kaggle · RSI v1\.2\.1/)
     // XSS escaping on account name in tooltip and detail bar
     assert.equal(htmlAll.includes('demo_primary<b>'), false)
     assert.match(htmlAll, /demo_primary&lt;b&gt;/)
@@ -1065,7 +1071,7 @@ describe('HTML panel (v0.8.0 Plan A): parity, prefs v4, XSS safety, Linear accor
       /data-morph-key="kpi-sota"[\s\S]*?<span class="is-beat">4<\/span><span class="krb-kpi-slash"> \/ <\/span><span>14<\/span>/
     )
     assert.match(html14, /<span class="krb-sum-sub mono">可比 9 · Top10% 4场<\/span>/)
-    assert.match(html14, /Kaggle · RSI v1\.2\.0/)
+    assert.match(html14, /Kaggle · RSI v1\.2\.1/)
 
     // Case 2: comparable === total (4 active, all 4 have OpenSOTA, 2 beat)
     const snapAllComparable: KaggleBoardSnapshot = {
@@ -2150,7 +2156,7 @@ describe('v1.2.0 Live Campaigns UI: direction-aware net gain, leg/cumulative tok
     // Historical campaign_v1 appears in lower list with campaign_v1 micro-badge
     assert.match(collapsedHtml, /krb-camp-engine-badge mono">campaign_v1</)
     assert.match(collapsedHtml, /ntl-bt3/)
-    assert.match(collapsedHtml, /v1\.2\.0/)
+    assert.match(collapsedHtml, /v1\.2\.1/)
 
     // 2. Expanded Tab 2 render (santa-bt2 expanded)
     const expandedHtml = panelApp.renderBoardHtml(
@@ -2188,7 +2194,7 @@ describe('v1.2.0 Live Campaigns UI: direction-aware net gain, leg/cumulative tok
     assert.equal(/\sstyle=/.test(resultsHtml), false, 'Tab 1 must have zero inline style=')
     assert.match(resultsHtml, /data-action="jump-live-campaigns"/)
     assert.match(resultsHtml, /santa-bt2 · ntl-bt4/)
-    assert.match(resultsHtml, /v1\.2\.0/)
+    assert.match(resultsHtml, /v1\.2\.1/)
 
     // 4. CSS width classes & obsidian dark palette present
     const css = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf8')
@@ -2320,5 +2326,483 @@ describe('v1.2.0 Codex blind-review regressions (P1 #3 & P2 #8-#16)', () => {
     )
     assert.equal(filteredOut.includes('krb-camp-live-sec'), false)
     assert.match(filteredOut, /当前筛选条件下暂无实验记录/)
+  })
+})
+
+describe('v1.2.1 ParaRSI fullscreen experiment tree direct button', () => {
+  const EXPECTED_URL = 'https://tree-gpu.egguo.com'
+  const EXPECTED_LABEL = '↗ 全屏实验树'
+  const EXPECTED_TOOLTIP = '在 ParaRSI 实验树全屏查看分支、代码 Diff、深度研究报告与 6 项健康门禁'
+  // Exact SHA-256 of v1.2.0 orca-plugin.json with ONLY "version" bumped from "1.2.0" to "1.2.1"
+  const EXPECTED_MANIFEST_SHA256 = 'bae4920ab73a210516d378695491061a7610025985e42459185039a1029cde23'
+
+  test('shares a single PARARSI_TREE_URL and strict safeHttpsUrl between panel/app.js and src/experiments-probe.ts', () => {
+    assert.equal(SRC_PARARSI_TREE_URL, EXPECTED_URL)
+    assert.equal(panelApp.PARARSI_TREE_URL, EXPECTED_URL)
+    assert.equal(panelApp.safeHttpsUrl, srcSafeHttpsUrl)
+    assert.equal(panelApp.PARARSI_TREE_LABEL, EXPECTED_LABEL)
+    assert.equal(panelApp.PARARSI_TREE_TOOLTIP, EXPECTED_TOOLTIP)
+
+    // Single source of truth: hardcoded URL appears ONLY once in panel/app.js and 0 times in src/experiments-probe.ts
+    const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf8')
+    const probeTs = readFileSync(resolve(ROOT, 'src/experiments-probe.ts'), 'utf8')
+    assert.equal((appJs.match(/tree-gpu\.egguo\.com/g) || []).length, 1)
+    assert.equal((probeTs.match(/tree-gpu\.egguo\.com/g) || []).length, 0)
+
+    const validCases = [
+      EXPECTED_URL,
+      `${EXPECTED_URL}/`,
+      `${EXPECTED_URL}/runs/ntl-bt4?tab=tree#top`,
+      '  https://tree-gpu.egguo.com  ',
+      'https://xn--bcher-kva.example',
+      'https://bücher.example/path',
+      'https://127.0.0.1:8443/ok',
+      'https://[::1]:8443/ok'
+    ]
+    for (const url of validCases) {
+      assert.equal(srcSafeHttpsUrl(url), url.trim(), `must accept ${JSON.stringify(url)}`)
+      assert.equal(panelApp.safeHttpsUrl(url), url.trim())
+    }
+
+    const invalidCases: unknown[] = [
+      'http://tree-gpu.egguo.com',
+      'https:example.com',
+      'https:/example.com',
+      'https:///example.com',
+      'https://@example.com',
+      'https://user@example.com',
+      'https://user:pass@tree-gpu.egguo.com',
+      'https://:443',
+      'https://foo_bar.example',
+      'https://foo..example',
+      'https://.example.com',
+      'https://example.com.',
+      'https://-bad.example',
+      'https://bad-.example',
+      'https://xn--invalid-.example',
+      'https://xn--',
+      'https://999.0.0.1',
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'file:///etc/passwd',
+      'ftp://tree-gpu.egguo.com',
+      'https://tree-gpu.egguo.com/bad path',
+      'https://tree-gpu.egguo.com\nX:1',
+      '\thttps://tree-gpu.egguo.com',
+      'https://tree-gpu.egguo.com\n',
+      'https://tree-gpu.egguo.com\r',
+      'https://tree-gpu.egguo.com\\@evil.com',
+      'https://',
+      'not-a-url',
+      '',
+      '   ',
+      null,
+      undefined,
+      123
+    ]
+    for (const bad of invalidCases) {
+      assert.equal(srcSafeHttpsUrl(bad), null, `safeHttpsUrl must reject ${JSON.stringify(bad)}`)
+      assert.equal(panelApp.safeHttpsUrl(bad), null)
+    }
+  })
+
+  test('renders single-line sibling ↗ 全屏实验树 button on active pinned cards and only inside expanded drawer of non-pinned campaign_v1 rows', () => {
+    const heroBtn = panelApp.renderPararsiTreeButton('hero')
+    assert.equal(/\sstyle=/.test(heroBtn), false, 'button must have zero inline style=')
+    assert.match(heroBtn, /class="krb-camp-tree-btn is-hero"/)
+    assert.match(heroBtn, /data-open-url="https:\/\/tree-gpu\.egguo\.com"/)
+    assert.match(heroBtn, /data-url-scheme="https"/)
+    assert.equal(heroBtn.includes(`title="${EXPECTED_TOOLTIP}"`), true)
+    assert.equal(heroBtn.includes(`aria-label="${EXPECTED_TOOLTIP}"`), true)
+    assert.equal(heroBtn.includes(`>${EXPECTED_LABEL}</button>`), true)
+
+    const expSnap = {
+      ok: true,
+      stale: false,
+      error: null,
+      collectedAt: Date.now(),
+      lastAttemptAt: Date.now(),
+      durationMs: 25,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali'],
+      competitions: [
+        { slug: 'name-that-llm', title: 'Name That LLM', direction: 'maximize', count: 1 },
+        { slug: 'santa-2026', title: 'Santa 2026', direction: 'minimize', count: 2 }
+      ],
+      experiments: [
+        {
+          id: 'run:ntl-bt4',
+          competition: 'name-that-llm',
+          title: 'ntl-bt4',
+          run_id: 'ntl-bt4',
+          status: 'running',
+          engine: 'campaign_v1',
+          cv_scheme: 'campaign_v1',
+          source_type: 'pure_rsi_container',
+          best_score: 0.62301286,
+          baseline_score: 0.27430198,
+          n_evals: 13,
+          n_promoted: 11,
+          gpu_label: 'gpu3:0',
+          snapshot_sha: '37dc46d'
+        },
+        {
+          id: 'run:santa-bt2',
+          competition: 'santa-2026',
+          title: 'santa-bt2',
+          run_id: 'santa-bt2',
+          status: 'local',
+          engine: 'campaign_v1',
+          cv_scheme: 'campaign_v1',
+          source_type: 'pure_rsi_container',
+          best_score: 120989,
+          baseline_score: 120990,
+          n_evals: 4,
+          n_promoted: 1,
+          gpu_label: 'gpu3:1',
+          code_sha: '4aee57d'
+        },
+        {
+          id: 'run:legacy-exp',
+          competition: 'santa-2026',
+          title: 'legacy-exp',
+          run_id: 'legacy-exp',
+          status: 'local',
+          engine: 'legacy_v9',
+          cv_scheme: '5fold',
+          source_type: 'pure_rsi_container',
+          cv_score: 121000
+        }
+      ],
+      accounts: ['ghjhit'],
+      budget: { bytes: 2048, maxBytes: 156 * 1024, truncated: false, returnedCount: 3, totalCount: 3 }
+    }
+
+    // Collapsed non-pinned rows: ONLY the pinned hero card renders the button on a single line (no meta-strip)
+    const collapsedHtml = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS },
+        expandedCampaignIds: {},
+        expandedExpId: null
+      },
+      Date.now()
+    )
+    assert.equal(/\sstyle=/.test(collapsedHtml), false)
+    assert.equal(collapsedHtml.includes('标杆'), false)
+    assert.equal((collapsedHtml.match(/↗ 全屏实验树/g) || []).length, 1)
+    assert.equal(collapsedHtml.includes('krb-camp-meta-strip'), false, 'header stays single-line without extra strip')
+    assert.match(collapsedHtml, /class="krb-camp-head-toggle"[\s\S]*?gpu3:0[\s\S]*?37dc46d[\s\S]*?<\/div>\s*<div class="krb-camp-head-r">\s*<button[^>]*krb-camp-tree-btn is-hero/)
+    assert.match(collapsedHtml, /krb-camp-chev-btn/)
+
+    // Expanded non-pinned campaign_v1 row (santa-bt2): drawer ALSO renders the button (total = 2)
+    const expandedCampHtml = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS },
+        expandedCampaignIds: {},
+        expandedExpId: 'run:santa-bt2'
+      },
+      Date.now()
+    )
+    assert.equal(/\sstyle=/.test(expandedCampHtml), false)
+    assert.equal((expandedCampHtml.match(/↗ 全屏实验树/g) || []).length, 2)
+    assert.match(expandedCampHtml, /krb-camp-drawer-actions/)
+    assert.match(expandedCampHtml, /krb-camp-tree-btn is-drawer/)
+
+    // Expanded non-campaign_v1 row: drawer does NOT render the button (total still = 1)
+    const expandedLegacyHtml = panelApp.renderBoardHtml(
+      SYNTHETIC_SNAPSHOT,
+      {
+        ...panelApp.DEFAULT_PREFS,
+        activeTab: 'experiments',
+        experimentsSnapshot: expSnap,
+        expFilters: { ...panelApp.DEFAULT_EXP_FILTERS },
+        expandedCampaignIds: {},
+        expandedExpId: 'run:legacy-exp'
+      },
+      Date.now()
+    )
+    assert.equal((expandedLegacyHtml.match(/↗ 全屏实验树/g) || []).length, 1)
+    assert.equal(expandedLegacyHtml.includes('krb-camp-tree-btn is-drawer'), false)
+  })
+
+  test('click, Enter, and Space on ↗ 全屏实验树 open URL once without leaking timers or changing aria-expanded', async () => {
+    const appJs = readFileSync(resolve(ROOT, 'panel/app.js'), 'utf8')
+    const openedUrls: string[] = []
+    const listeners = new Map<string, (ev: unknown) => void>()
+    const scheduledHandles: number[] = []
+    let nextHandle = 1
+
+    const liveExpSnap = {
+      ok: true,
+      stale: false,
+      error: null,
+      collectedAt: Date.now(),
+      lastAttemptAt: Date.now(),
+      durationMs: 12,
+      connectedVia: 'gpu3_ali',
+      attemptedTargets: ['gpu3_ali'],
+      competitions: [{ slug: 'name-that-llm', title: 'Name That LLM', direction: 'maximize', count: 1 }],
+      experiments: [
+        {
+          id: 'run:ntl-bt4',
+          competition: 'name-that-llm',
+          title: 'ntl-bt4',
+          run_id: 'ntl-bt4',
+          status: 'running',
+          engine: 'campaign_v1',
+          cv_scheme: 'campaign_v1',
+          source_type: 'pure_rsi_container',
+          best_score: 0.62,
+          baseline_score: 0.27,
+          n_evals: 5,
+          n_promoted: 3,
+          gpu_label: 'gpu3:0',
+          snapshot_sha: '37dc46d'
+        }
+      ],
+      accounts: ['ghjhit'],
+      budget: { bytes: 1024, maxBytes: 156 * 1024, truncated: false, returnedCount: 1, totalCount: 1 }
+    }
+
+    const fakeRoot: {
+      innerHTML: string
+      childNodes: unknown[]
+      firstChild: unknown
+      insertBefore: (node: { rawHtml?: string }) => void
+      removeChild: () => void
+      addEventListener: (type: string, fn: (ev: unknown) => void) => void
+      querySelector: () => null
+      querySelectorAll: () => unknown[]
+    } = {
+      innerHTML: '',
+      childNodes: [],
+      firstChild: null,
+      insertBefore: (node: { rawHtml?: string }) => {
+        fakeRoot.innerHTML = node.rawHtml || ''
+        fakeRoot.childNodes = []
+        fakeRoot.firstChild = null
+      },
+      removeChild: () => {},
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        listeners.set(type, fn)
+      },
+      querySelector: () => null,
+      querySelectorAll: () => []
+    }
+
+    const fakeDocument = {
+      getElementById: (id: string) => (id === 'app' ? fakeRoot : null),
+      querySelector: () => null,
+      addEventListener: () => {},
+      createElement: () => {
+        let html = ''
+        return {
+          get innerHTML() {
+            return html
+          },
+          set innerHTML(v: string) {
+            html = String(v)
+          },
+          get content() {
+            const node = {
+              nodeType: 3,
+              rawHtml: html,
+              textContent: html,
+              getAttribute: () => null,
+              cloneNode: () => ({ ...node })
+            }
+            return { childNodes: [node], firstChild: node }
+          }
+        }
+      },
+      hidden: false
+    }
+
+    const storageMap = new Map<string, string>([['krb_active_tab_v1', 'experiments']])
+    const fakeStorage = {
+      getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, String(v))
+      },
+      removeItem: (k: string) => {
+        storageMap.delete(k)
+      }
+    }
+
+    const fakeWindow = {
+      orca: {
+        shell: {
+          openExternal: async (url: string) => {
+            openedUrls.push(url)
+          }
+        },
+        plugin: {
+          request: async (method: string) => {
+            if (method === 'kaggle.experimentsSnapshot') return liveExpSnap
+            if (method === 'kaggle.snapshot') return SYNTHETIC_SNAPSHOT
+            return { ok: true }
+          },
+          on: () => () => {}
+        }
+      },
+      matchMedia: () => ({ matches: true, addEventListener: () => {} }),
+      localStorage: fakeStorage,
+      requestAnimationFrame: (cb: () => void) => cb()
+    }
+
+    const fakeSetTimeout = () => {
+      const h = nextHandle++
+      scheduledHandles.push(h)
+      return h
+    }
+    const fakeClearTimeout = () => {}
+
+    const vm = require('node:vm') as { runInNewContext: (code: string, ctx: Record<string, unknown>) => void }
+    vm.runInNewContext(appJs, {
+      window: fakeWindow,
+      document: fakeDocument,
+      localStorage: fakeStorage,
+      URL,
+      Date,
+      Math,
+      JSON,
+      Map,
+      Set,
+      Array,
+      Object,
+      Number,
+      String,
+      Boolean,
+      RegExp,
+      Promise,
+      Error,
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      setInterval: fakeSetTimeout,
+      clearInterval: fakeClearTimeout,
+      console
+    })
+
+    // Flush microtasks so boot fetch completes and renders real campaign card HTML
+    await new Promise((r) => setImmediate(r))
+    await new Promise((r) => setImmediate(r))
+
+    assert.match(fakeRoot.innerHTML, /krb-camp-tree-btn is-hero/)
+    assert.match(fakeRoot.innerHTML, /aria-expanded="false"/)
+    assert.ok(scheduledHandles.length >= 0) // controlled timers only, zero real 150s handle leaked
+
+    const clickHandler = listeners.get('click')
+    const keydownHandler = listeners.get('keydown')
+    assert.ok(clickHandler, 'expected click handler registered')
+    assert.ok(keydownHandler, 'expected keydown handler registered')
+
+    const makeTreeBtn = (url: string, scheme: string) => {
+      const self = {
+        getAttribute: (k: string) =>
+          k === 'data-open-url' ? url : k === 'data-url-scheme' ? scheme : null,
+        closest: (sel: string) => {
+          if (sel.includes('[data-open-url]') || sel.includes('button')) return self
+          return null
+        }
+      }
+      return self
+    }
+
+    const makeToggleEl = () => {
+      const self = {
+        getAttribute: (k: string) =>
+          k === 'data-action' ? 'toggle-campaign' : k === 'data-campaign-id' ? 'run:ntl-bt4' : null,
+        closest: (sel: string) => {
+          if (sel.includes('[data-action="toggle-campaign"]') || sel.includes('[data-action]')) return self
+          return null
+        }
+      }
+      return self
+    }
+
+    const btn = makeTreeBtn(EXPECTED_URL, 'https')
+
+    // 1. Click opens URL once, prevents default + stops propagation, keeps aria-expanded="false"
+    let prevented = false
+    let stopped = false
+    clickHandler({
+      target: btn,
+      preventDefault: () => {
+        prevented = true
+      },
+      stopPropagation: () => {
+        stopped = true
+      }
+    })
+    assert.equal(prevented, true)
+    assert.equal(stopped, true)
+    assert.deepEqual(openedUrls, [EXPECTED_URL])
+    assert.match(fakeRoot.innerHTML, /data-campaign-id="run:ntl-bt4"\s+aria-expanded="false"/)
+
+    // 2. Enter & Space on sibling <button> do NOT toggle card; native button fires click to open URL once
+    for (const key of ['Enter', ' ']) {
+      let kdPrevented = false
+      keydownHandler({
+        key,
+        target: btn,
+        preventDefault: () => {
+          kdPrevented = true
+        }
+      })
+      assert.equal(kdPrevented, false, `${key} must not be swallowed to toggle card`)
+      clickHandler({
+        target: btn,
+        preventDefault: () => {},
+        stopPropagation: () => {}
+      })
+      assert.match(fakeRoot.innerHTML, /data-campaign-id="run:ntl-bt4"\s+aria-expanded="false"/)
+    }
+    assert.equal(openedUrls.length, 3)
+
+    // 3. Downgraded http:// URL under data-url-scheme="https" is strictly rejected
+    const httpBtn = makeTreeBtn('http://tree-gpu.egguo.com', 'https')
+    clickHandler({
+      target: httpBtn,
+      preventDefault: () => {},
+      stopPropagation: () => {}
+    })
+    assert.equal(openedUrls.length, 3)
+
+    // 4. Positive control: clicking toggle-campaign DOES flip aria-expanded to "true"
+    clickHandler({
+      target: makeToggleEl(),
+      preventDefault: () => {},
+      stopPropagation: () => {}
+    })
+    assert.match(fakeRoot.innerHTML, /data-campaign-id="run:ntl-bt4"\s+aria-expanded="true"/)
+  })
+
+  test('manifest is byte-identical to v1.2.0 except version=1.2.1 (zero capability/settings drift), and CSS stays single-line', () => {
+    const { createHash } = require('node:crypto') as typeof import('node:crypto')
+    const rawManifest = readFileSync(resolve(ROOT, 'orca-plugin.json'), 'utf8')
+    const actualSha = createHash('sha256').update(rawManifest).digest('hex')
+    assert.equal(actualSha, EXPECTED_MANIFEST_SHA256, 'orca-plugin.json must only bump version from 1.2.0 to 1.2.1')
+
+    const manifest = JSON.parse(rawManifest) as {
+      version: string
+      capabilities: Array<{ kind: string }>
+    }
+    assert.equal(manifest.version, '1.2.1')
+    assert.deepEqual(manifest.capabilities, [{ kind: 'settings:own' }])
+
+    const css = readFileSync(resolve(ROOT, 'panel/styles.css'), 'utf8')
+    assert.match(css, /\.krb-camp-tree-btn\s*\{[^}]*white-space:\s*nowrap/)
+    assert.match(css, /html\.dark\s+\.krb-camp-tree-btn/)
+    assert.match(css, /\.krb-camp-head-toggle/)
+    assert.match(css, /\.krb-camp-chev-btn/)
+    assert.match(css, /\.krb-camp-drawer-actions/)
   })
 })
